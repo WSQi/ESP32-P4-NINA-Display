@@ -478,6 +478,7 @@
       if (!spot) { showToast("No room for a " + w + "×" + h + " tile", "error"); return; }
       t.x = spot.x; t.y = spot.y; t.w = w; t.h = h;
     }
+    haMarkDirty();
     haRenderGrid(); haRenderPreview();
   }
 
@@ -489,6 +490,7 @@
       return;
     }
     t.x = x; t.y = y;
+    haMarkDirty();
     haRenderGrid(); haRenderPreview();
   }
 
@@ -497,15 +499,17 @@
     const spot = findFree(1, 1, null);
     if (!spot) { showToast("Grid is full", "error"); return; }
     const t = { id: uid(), entity_id: "", label: "", icon: "", unit: "",
-                attribute: "", color: "", x: spot.x, y: spot.y, w: 1, h: 1 };
+                attribute: "", color: "", bg: "", x: spot.x, y: spot.y, w: 1, h: 1 };
     haTiles.push(t);
     haSelectedId = t.id;
+    haMarkDirty();
     haRenderGrid(); haRenderInspector(); haRenderPreview();
   }
 
   function haDeleteTile(id){
     haTiles = haTiles.filter(t => t.id !== id);
     if (haSelectedId === id) haSelectedId = null;
+    haMarkDirty();
     haRenderGrid(); haRenderInspector(); haRenderPreview();
   }
 
@@ -822,6 +826,13 @@
     if (!haLoaded) return;
     clearTimeout(haPrevTimer);
     haPrevTimer = setTimeout(() => { haPreviewNow(null); }, 600);
+  }
+
+  /* Structural edits happen on button clicks (resize/move/add/delete), which
+   * the shell's input/change listener never sees. Ask the shell to re-probe
+   * dirty state so the Save bar appears. */
+  function haMarkDirty(){
+    if (window.checkDirty) window.checkDirty();
   }
 
   function haPreviewLayout(){

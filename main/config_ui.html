@@ -4688,6 +4688,10 @@
       var dirty=_deviceDirty||pageFragmentsDirty()||Object.keys(touchedPayload(getConfigData())).length>0;
       $('saveBar').classList.toggle('visible',dirty);
     }
+    /* Fragments drive structural edits (add/move/resize/delete tiles) through
+     * buttons, not form inputs, so the global input/change listener never sees
+     * them. Expose the dirty probe for those paths. */
+    window.checkDirty = checkDirty;
 
     /* === Live Apply (Debounced) === */
     let _applyTimer=null;

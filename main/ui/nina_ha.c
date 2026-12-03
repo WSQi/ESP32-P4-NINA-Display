@@ -28,6 +28,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include "app_config.h"
 #include "display_defs.h"
@@ -183,6 +184,8 @@ typedef struct {
     ha_tile_cfg_t     cfg;
     ha_entity_view_t  view;
     bool              view_valid;
+    bool              has_rendered;
+    int64_t           action_ms;   /* last local action; briefly suppresses poll overwrite */
 
     uint32_t cached_value_color;
     uint32_t cached_accent;
@@ -223,6 +226,23 @@ static void queue_service(ha_domain_t domain, const char *service,
 
 /* ── Tile callbacks ───────────────────────────────────────────────────── */
 
+static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
+                        bool valid, int gb);
+
+/* Optimistic feedback: after queuing a control, update the cached view so the
+ * tile reflects the action immediately instead of waiting for the next poll.
+ * ha_page_update() skips this tile for a short hold window so a poll that
+ * returns the pre-action state cannot flash the old value back. */
+static void ha_optimistic_apply(ha_tile_w_t *tw) {
+    if (!tw) return;
+    tw->action_ms = esp_timer_get_time() / 1000;
+    tw->view.available = true;
+    tw->view_valid = true;
+    tw->has_rendered = true;
+    ha_entity_view_t v = tw->view;
+    render_tile(tw, &v, true, app_config_get()->color_brightness);
+}
+
 static void tile_clicked_cb(lv_event_t *e) {
     ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
     if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
@@ -252,7 +272,36 @@ static void tile_clicked_cb(lv_event_t *e) {
         break;
     }
     if (!service || !service[0]) return;
+
+    /* Optimistic feedback before the network round-trip. */
+    switch (tw->cfg.domain) {
+    case HA_DOMAIN_COVER:
+        tw->view.on = (strcmp(service, "open_cover") == 0);
+        snprintf(tw->view.value, sizeof(tw->view.value), "%s",
+                 (strcmp(service, "open_cover") == 0) ? "Opening" :
+                 (strcmp(service, "close_cover") == 0) ? "Closing" : "Stopped");
+        break;
+    case HA_DOMAIN_MEDIA_PLAYER:
+        tw->view.on = (strcmp(service, "media_play") == 0);
+        break;
+    case HA_DOMAIN_VACUUM:
+    case HA_DOMAIN_LAWN_MOWER:
+        tw->view.on = (strcmp(service, "start") == 0 ||
+                       strcmp(service, "start_mowing") == 0);
+        break;
+    case HA_DOMAIN_BUTTON:
+        snprintf(tw->view.value, sizeof(tw->view.value), "Pressed");
+        break;
+    case HA_DOMAIN_ALARM:
+        break;
+    default:
+        tw->view.on = !tw->view.on;
+        snprintf(tw->view.value, sizeof(tw->view.value), "%s",
+                 tw->view.on ? "On" : "Off");
+        break;
+    }
     queue_service(tw->cfg.domain, service, tw->cfg.entity_id);
+    ha_optimistic_apply(tw);
 }
 
 static void slider_released_cb(lv_event_t *e) {
@@ -300,8 +349,28 @@ static void slider_released_cb(lv_event_t *e) {
     default:
         return;
     }
+    /* Optimistic feedback: reflect the new level now; the action hold stops
+     * the next poll from flashing the pre-drag value back. */
+    tw->view.percent = pct;
+    switch (tw->cfg.domain) {
+    case HA_DOMAIN_LIGHT:
+        tw->view.on = (pct > 0);
+        snprintf(tw->view.value, sizeof(tw->view.value), "%s", tw->view.on ? "On" : "Off");
+        snprintf(tw->view.secondary, sizeof(tw->view.secondary),
+                 "Brightness %d%%", pct);
+        break;
+    case HA_DOMAIN_HUMIDIFIER:
+        snprintf(tw->view.secondary, sizeof(tw->view.secondary), "%d%%", pct);
+        break;
+    case HA_DOMAIN_FAN:
+        snprintf(tw->view.secondary, sizeof(tw->view.secondary), "%d%%", pct);
+        break;
+    default:
+        break;
+    }
     ha_client_request_service(&call);
     ha_kick_poll();
+    ha_optimistic_apply(tw);
 }
 
 static void temp_step(ha_tile_w_t *tw, float delta) {
@@ -511,36 +580,80 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
 
     bool room = (cfg->w * cfg->h) >= 2;
     bool is_cover = (cfg->domain == HA_DOMAIN_COVER);
+    lv_obj_t *body = NULL;
 
     if (is_cover) {
-        /* Compact action row: small status text on the left, open/stop/close
-         * on the right. Matches the design instead of a big value + slider. */
-        tw->cover_row = lv_obj_create(tw->tile);
-        lv_obj_remove_style_all(tw->cover_row);
-        lv_obj_clear_flag(tw->cover_row, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(tw->cover_row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_width(tw->cover_row, LV_PCT(100));
-        lv_obj_set_height(tw->cover_row, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(tw->cover_row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(tw->cover_row, LV_FLEX_ALIGN_START,
-                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(tw->cover_row, 8, 0);
+        /* Bottom block: state + position on the left, open/stop/close on the
+         * right for wide tiles or beneath for narrow (1x2) tiles. ASCII only:
+         * the device font has no "·" glyph, so no dot separators here. */
+        lv_obj_t *crow = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(crow);
+        lv_obj_clear_flag(crow, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(crow, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(crow, LV_PCT(100));
+        lv_obj_set_height(crow, 0);
+        lv_obj_set_flex_grow(crow, 1);
+        lv_obj_set_flex_flow(crow, (cfg->w >= 2) ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(crow,
+                              (cfg->w >= 2) ? LV_FLEX_ALIGN_SPACE_BETWEEN : LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_CENTER,
+                              (cfg->w >= 2) ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(crow, 8, 0);
+        lv_obj_set_style_pad_row(crow, 6, 0);
 
-        tw->value = make_label(tw->cover_row, "--", &lv_font_montserrat_16,
-                               theme_text(gb));
-        lv_obj_set_flex_grow(tw->value, 1);
+        lv_obj_t *text = lv_obj_create(crow);
+        lv_obj_remove_style_all(text);
+        lv_obj_clear_flag(text, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(text, LV_PCT(100));
+        lv_obj_set_height(text, LV_SIZE_CONTENT);
+        lv_obj_set_flex_grow(text, 1);
+        lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(text, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_row(text, 2, 0);
+
+        tw->value = make_label(text, "--", &lv_font_montserrat_20, theme_text(gb));
         lv_obj_set_width(tw->value, LV_PCT(100));
         lv_label_set_long_mode(tw->value, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(tw->value, LV_TEXT_ALIGN_LEFT, 0);
+
+        tw->secondary = make_label(text, "", &lv_font_montserrat_14, theme_label(gb));
+        lv_obj_set_width(tw->secondary, LV_PCT(100));
+        lv_label_set_long_mode(tw->secondary, LV_LABEL_LONG_DOT);
 
         if (room) {
-            tw->cover_open  = make_round_btn(tw->cover_row, LV_SYMBOL_UP,   accent, cover_open_cb,  tw);
-            tw->cover_stop  = make_round_btn(tw->cover_row, LV_SYMBOL_STOP, accent, cover_stop_cb,  tw);
-            tw->cover_close = make_round_btn(tw->cover_row, LV_SYMBOL_DOWN, accent, cover_close_cb, tw);
+            lv_obj_t *btns = lv_obj_create(crow);
+            lv_obj_remove_style_all(btns);
+            lv_obj_clear_flag(btns, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_clear_flag(btns, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_size(btns, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER,
+                                  LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_column(btns, 8, 0);
+
+            tw->cover_open  = make_round_btn(btns, LV_SYMBOL_UP,   accent, cover_open_cb,  tw);
+            tw->cover_stop  = make_round_btn(btns, LV_SYMBOL_STOP, accent, cover_stop_cb,  tw);
+            tw->cover_close = make_round_btn(btns, LV_SYMBOL_DOWN, accent, cover_close_cb, tw);
         }
+        tw->cover_row = crow;
     } else {
+        /* Body pins value/secondary/slider to the bottom so every size aligns
+         * the same way; the header stays anchored at the top. */
+        body = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(body);
+        lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(body, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(body, LV_PCT(100));
+        lv_obj_set_height(body, 0);
+        lv_obj_set_flex_grow(body, 1);
+        lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(body, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_row(body, 4, 0);
+
         /* Value row. */
-        lv_obj_t *vrow = lv_obj_create(tw->tile);
+        lv_obj_t *vrow = lv_obj_create(body);
         lv_obj_remove_style_all(vrow);
         lv_obj_clear_flag(vrow, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_clear_flag(vrow, LV_OBJ_FLAG_CLICKABLE);
@@ -560,7 +673,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         tw->unit = make_label(vrow, "", &lv_font_montserrat_16, theme_label(gb));
         lv_label_set_long_mode(tw->unit, LV_LABEL_LONG_DOT);
 
-        tw->secondary = make_label(tw->tile, "", &lv_font_montserrat_14, theme_label(gb));
+        tw->secondary = make_label(body, "", &lv_font_montserrat_14, theme_label(gb));
         lv_obj_set_width(tw->secondary, LV_PCT(100));
         lv_label_set_long_mode(tw->secondary, LV_LABEL_LONG_DOT);
     }
@@ -587,7 +700,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
                           cfg->domain == HA_DOMAIN_FAN ||
                           cfg->domain == HA_DOMAIN_HUMIDIFIER);
     if (room && slider_domain) {
-        tw->slider = lv_slider_create(tw->tile);
+        tw->slider = lv_slider_create(body ? body : tw->tile);
         lv_obj_set_width(tw->slider, LV_PCT(100));
         lv_obj_set_height(tw->slider, 10);
         lv_slider_set_range(tw->slider, 0, 100);
@@ -603,7 +716,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     /* Optional temperature stepper for climate/water_heater on 2x2. */
     if ((cfg->domain == HA_DOMAIN_CLIMATE || cfg->domain == HA_DOMAIN_WATER_HEATER) &&
         cfg->w == 2 && cfg->h == 2) {
-        tw->temp_row = lv_obj_create(tw->tile);
+        tw->temp_row = lv_obj_create(body ? body : tw->tile);
         lv_obj_remove_style_all(tw->temp_row);
         lv_obj_clear_flag(tw->temp_row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_clear_flag(tw->temp_row, LV_OBJ_FLAG_CLICKABLE);
@@ -655,6 +768,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         memset(&tw->view, 0, sizeof(tw->view));
         tw->view_valid = false;
     }
+    tw->has_rendered = true;
 
     if (tw->cfg.domain == HA_DOMAIN_CAMERA || tw->cfg.domain == HA_DOMAIN_IMAGE) {
         if (tw->cam_hint) {
@@ -701,16 +815,9 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
     }
 
     if (tw->cfg.domain == HA_DOMAIN_COVER) {
-        /* One compact line: "Open · 100% open" (or "Unavailable"). */
-        if (!valid || !view->available) {
-            set_text_if_changed(tw->value, "Unavailable");
-        } else if (view->secondary[0]) {
-            char buf[192];
-            snprintf(buf, sizeof(buf), "%.60s · %.90s", view->value, view->secondary);
-            set_text_if_changed(tw->value, buf);
-        } else {
-            set_text_if_changed(tw->value, view->value);
-        }
+        /* Two compact lines: state, then position ("Open" / "100% open"). */
+        set_text_if_changed(tw->value, view->value);
+        set_text_if_changed(tw->secondary, view->secondary);
     } else {
         set_text_if_changed(tw->value, view->value);
         set_text_if_changed(tw->unit, view->unit);
@@ -972,10 +1079,24 @@ void ha_page_update(const ha_data_t *data) {
     overlay_hide();
 
     int gb = cfg->color_brightness;
+    int64_t now_ms = esp_timer_get_time() / 1000;
     int n = data->tile_count < s_tile_count ? data->tile_count : s_tile_count;
     for (int i = 0; i < n; i++) {
+        ha_tile_w_t *tw = &s_tiles[i];
         bool valid = data->view_valid[i];
-        render_tile(&s_tiles[i], valid ? &data->views[i] : NULL, valid, gb);
+        const ha_entity_view_t *nv = valid ? &data->views[i] : NULL;
+
+        /* Hold the optimistic value briefly after a control so an in-flight
+         * poll cannot flash the pre-action state back onto the tile. */
+        if (tw->action_ms && now_ms - tw->action_ms < 3000) continue;
+
+        bool changed = !tw->has_rendered || (valid != tw->view_valid);
+        if (!changed && nv) {
+            changed = memcmp(nv, &tw->view, sizeof(*nv)) != 0;
+        }
+        if (changed) {
+            render_tile(tw, nv, valid, gb);
+        }
     }
 }
 

@@ -592,7 +592,7 @@ static void set_secondary_temp(char *out, size_t out_len, const char *mode,
     if (has_target) {
         char tbuf[24];
         fmt_num(target, tbuf, sizeof(tbuf), 1);
-        snprintf(out, out_len, "%s · →%s%s", human, tbuf, unit ? unit : "");
+        snprintf(out, out_len, "%s - %s%s", human, tbuf, unit ? unit : "");
     } else {
         snprintf(out, out_len, "%s", human);
     }
