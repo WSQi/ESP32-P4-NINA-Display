@@ -162,11 +162,23 @@ void nav_arbiter_get_web_status(nav_arbiter_web_status_t *out)
 /** Home Page: the configured active_page_override (a page_ref id) resolved to
  *  an absolute page index. Never Settings, never out of range, never
  *  unavailable: any of those fall back to Summary. */
+/** First page that is actually navigable (never Settings; Summary only when a
+ *  NINA rig exists). Fallback when the configured Home Page is unavailable. */
+static int first_navigable_page(void) {
+    int total = nina_dashboard_get_total_page_count();
+    for (int i = 0; i < total; i++) {
+        if (i == SETTINGS_PAGE_IDX(page_count)) continue;
+        if (i == PAGE_IDX_SUMMARY) continue;
+        if (nina_dashboard_page_is_available(i)) return i;
+    }
+    return PAGE_IDX_SUMMARY;
+}
+
 static int home_page(void) {
     page_ref_t id = (page_ref_t)app_config_get()->active_page_override;
     int idx = -1;
-    if (!page_ref_resolve(id, &idx)) return PAGE_IDX_SUMMARY;
-    if (idx == SETTINGS_PAGE_IDX(page_count)) return PAGE_IDX_SUMMARY;
+    if (!page_ref_resolve(id, &idx)) return first_navigable_page();
+    if (idx == SETTINGS_PAGE_IDX(page_count)) return first_navigable_page();
     return idx;
 }
 
@@ -228,7 +240,7 @@ static bool idle_condition(void) {
 static int idle_target_resolve(void) {
     page_ref_t id = (page_ref_t)app_config_get()->idle_page_override_target;
     int idx = -1;
-    if (!page_ref_resolve(id, &idx)) return PAGE_IDX_SUMMARY;
+    if (!page_ref_resolve(id, &idx)) return first_navigable_page();
     return idx;
 }
 

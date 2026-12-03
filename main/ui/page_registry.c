@@ -151,7 +151,11 @@ bool page_ref_is_available(page_ref_t id)
         case PAGE_REF_OVL_THUMBNAIL:
         case PAGE_REF_OVL_EVENTLOG:
             return false;
-        default:                          /* summary, sysinfo, clock */
+        /* Summary only exists while at least one NINA rig is usable. With no
+         * NINA PCs configured/online there is nothing to summarise, so the
+         * page is not offered in navigation, the slideshow or the web lists. */
+        case PAGE_REF_SUMMARY: avail = (nina_available_count > 0); break;
+        default:                          /* sysinfo, clock */
             avail = true;
             break;
     }

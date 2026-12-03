@@ -531,6 +531,8 @@ static lv_obj_t *get_page_obj(int idx) {
  * demand by show_page_at(), so it is always navigable. */
 static bool page_is_navigable(int idx) {
     if (idx == SETTINGS_PAGE_IDX(page_count)) return true;
+    /* Summary is only reachable while at least one NINA rig is usable. */
+    if (idx == PAGE_IDX_SUMMARY && nina_available_count == 0) return false;
     return get_page_obj(idx) != NULL;
 }
 

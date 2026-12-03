@@ -594,19 +594,22 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
     lv_obj_set_style_border_opa(tw->tile, LV_OPA_30, 0);
 
-    /* Light tiles: a horizontal fill behind the card shows brightness; the
-     * card is dragged to dim/brighten (light_*_cb) and tapped to toggle. */
+    /* Light tiles: a full-bleed accent fill behind the card shows brightness;
+     * the card is dragged to dim/brighten (light_*_cb) and tapped to toggle. */
     if (cfg->domain == HA_DOMAIN_LIGHT) {
+        lv_obj_set_style_clip_corner(tw->tile, true, 0);
         tw->fill = lv_obj_create(tw->tile);
         lv_obj_remove_style_all(tw->fill);
         lv_obj_add_flag(tw->fill, LV_OBJ_FLAG_FLOATING);
         lv_obj_clear_flag(tw->fill, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_clear_flag(tw->fill, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_pos(tw->fill, 0, 0);
-        lv_obj_set_size(tw->fill, 0, LV_PCT(100));
-        lv_obj_set_style_radius(tw->fill, 16, 0);
+        /* Children sit inside the tile padding; shift by the pad so the fill
+         * spans the whole card instead of an inset block. */
+        lv_obj_set_pos(tw->fill, -HA_TILE_PAD, -HA_TILE_PAD);
+        lv_obj_set_size(tw->fill, w, h);
+        lv_obj_set_style_radius(tw->fill, lv_obj_get_style_radius(tw->tile, 0), 0);
         lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
-        lv_obj_set_style_bg_opa(tw->fill, LV_OPA_20, 0);
+        lv_obj_set_style_bg_opa(tw->fill, LV_OPA_40, 0);
     }
 
     bool camera = (cfg->domain == HA_DOMAIN_CAMERA || cfg->domain == HA_DOMAIN_IMAGE);
@@ -993,15 +996,16 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
     if (tw->pill) lv_obj_set_style_text_color(tw->pill, lv_color_hex(value_color), 0);
     set_color_if_changed(tw->value, &tw->cached_value_color, value_color);
 
-    /* Light brightness fill: width tracks the level, tinted by the accent. */
+    /* Light brightness fill: full-height, edge-to-edge from the left. */
     if (tw->fill) {
-        int tw_w = lv_obj_get_content_width(tw->tile);
+        int tw_w = lv_obj_get_width(tw->tile);
+        int tw_h = lv_obj_get_height(tw->tile);
         int pct = view->available ? view->percent : 0;
         if (pct < 0) pct = 0;
         if (pct > 100) pct = 100;
         int fw = (tw_w * pct) / 100;
         if (fw < 0) fw = 0;
-        lv_obj_set_width(tw->fill, fw);
+        lv_obj_set_size(tw->fill, fw, tw_h);
         lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
     }
 
