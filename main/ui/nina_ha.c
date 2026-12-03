@@ -605,9 +605,16 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         lv_obj_remove_style_all(text);
         lv_obj_clear_flag(text, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_width(text, LV_PCT(100));
-        lv_obj_set_height(text, LV_SIZE_CONTENT);
         lv_obj_set_flex_grow(text, 1);
+        if (cfg->w >= 2) {
+            /* Row flow: shrink-to-grow horizontally, content height. */
+            lv_obj_set_width(text, 0);
+            lv_obj_set_height(text, LV_SIZE_CONTENT);
+        } else {
+            /* Column flow: full width, grow vertically. */
+            lv_obj_set_width(text, LV_PCT(100));
+            lv_obj_set_height(text, 0);
+        }
         lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(text, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START,
                               LV_FLEX_ALIGN_START);
