@@ -1326,6 +1326,7 @@
     function populatePageControls(){
       updatePageSelectOptions(); /* rebuild + keep the pick (registry retry path) */
       buildIdleTargetList();
+      buildDefaultTapTargetSelect();
       refreshArpAvailability();
     }
 
@@ -2245,6 +2246,29 @@
       });
     }
 
+    /* v83: Default Screen Shortcut target — a plain <select> fed by the page
+       registry so it stays in lockstep with the other page pickers. */
+    function buildDefaultTapTargetSelect(){
+      var sel=$('default_tap_target_page'); if(!sel) return;
+      var prev=parseInt(sel.value,10);
+      var pages=targetablePages();
+      sel.innerHTML='';
+      pages.forEach(function(p){
+        var o=document.createElement('option');
+        o.value=String(p.id);
+        o.textContent=p.label+(p.cat?' · '+p.cat:'');
+        if(p.available===false) o.disabled=true;
+        sel.appendChild(o);
+      });
+      if(prev>=0 && pages.some(function(p){return p.id===prev;})) sel.value=String(prev);
+      else if(sel.options.length) sel.selectedIndex=0;
+    }
+
+    function onDefaultTapToggle(){
+      var f=$('default_tap_fields');
+      if(f) f.style.display=($('default_tap_enabled')&&$('default_tap_enabled').checked)?'':'none';
+    }
+
     function getIdleTargetValue(){
       var checked=document.querySelector('input[name="idle_page_target"]:checked');
       return checked?parseInt(checked.value):-1;
@@ -2741,6 +2765,9 @@
       data.idle_page_override_enabled=!!$('idle_page_override_enabled').checked;
       data.idle_page_override_target=getIdleTargetValue();
       data.idle_indicator_enabled=!!$('idle_indicator_enabled').checked;
+      data.default_tap_enabled=!!$('default_tap_enabled') && !!$('default_tap_enabled').checked;
+      data.default_tap_target_page=$('default_tap_target_page')?parseInt($('default_tap_target_page').value,10)||0:0;
+      data.default_tap_return_s=$('default_tap_return_s')?parseInt($('default_tap_return_s').value,10)||30:30;
     }
 
     function collectTab_system(data){
@@ -3421,6 +3448,13 @@
       setIdleTargetValue(data.idle_page_override_target!=null?data.idle_page_override_target:0);
       if($('idle_indicator_enabled')) $('idle_indicator_enabled').checked=data.idle_indicator_enabled!==false;
       toggleIdleOverride();
+
+      /* v83 default-screen tap shortcut */
+      if($('default_tap_enabled')) $('default_tap_enabled').checked=!!data.default_tap_enabled;
+      buildDefaultTapTargetSelect();
+      if($('default_tap_target_page')) $('default_tap_target_page').value=String(data.default_tap_target_page!=null?data.default_tap_target_page:25);
+      if($('default_tap_return_s')) $('default_tap_return_s').value=(data.default_tap_return_s||30);
+      onDefaultTapToggle();
 
       // Home Page lock — raw state from data, set after toggleAutoCycle()/
       // toggleIdleOverride() so the mutual-exclusion handlers cannot clear it

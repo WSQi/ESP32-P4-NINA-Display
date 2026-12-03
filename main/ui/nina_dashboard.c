@@ -1406,6 +1406,59 @@ static void gesture_event_cb(lv_event_t *e) {
     lv_indev_wait_release(lv_indev_active());
 }
 
+/* ── Default-screen tap shortcut (v83) ─────────────────────────────────
+ * Tapping the Home (default) page jumps to a configured target page for a
+ * user-set number of seconds, then returns to the Home page. The hold lives in
+ * the nav arbiter, so an automatic rung cannot yank the page back early; a
+ * manual swipe cancels it (nav_arbiter_submit_user clears a hold for a
+ * different page). Taps on interactive controls are consumed by them and never
+ * reach this handler. */
+static lv_timer_t *s_tap_return_timer = NULL;
+static int         s_tap_return_target = -1;
+
+static void default_tap_return_cb(lv_timer_t *t) {
+    LV_UNUSED(t);
+    if (s_tap_return_target < 0) return;
+    if (active_page != s_tap_return_target) {
+        /* User navigated away; the arbiter already cleared the hold. */
+        s_tap_return_target = -1;
+        return;
+    }
+    if (!app_config_get()->default_tap_enabled) {
+        s_tap_return_target = -1;
+        return;
+    }
+    int home = nav_arbiter_home_page();
+    if (home >= 0 && home != active_page) {
+        nina_dashboard_show_page_animated(home, 0, 0);
+        nav_arbiter_submit_user(home, esp_timer_get_time() / 1000);
+    }
+    s_tap_return_target = -1;
+}
+
+static void default_tap_click_cb(lv_event_t *e) {
+    LV_UNUSED(e);
+    const app_config_t *cfg = app_config_get();
+    if (!cfg->default_tap_enabled) return;
+
+    int home = nav_arbiter_home_page();
+    if (home < 0 || active_page != home) return;
+
+    int target = -1;
+    if (!page_ref_resolve((page_ref_t)cfg->default_tap_target_page, &target)) return;
+    if (target == home || target == SETTINGS_PAGE_IDX(page_count)) return;
+    if (!nina_dashboard_page_is_available(target)) return;
+
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    nina_dashboard_show_page_animated(target, 0, 0);
+    nav_arbiter_submit_user(target, now_ms);
+    nav_arbiter_notify_tap_hold(target, now_ms + (int64_t)cfg->default_tap_return_s * 1000);
+    s_tap_return_target = target;
+    if (!s_tap_return_timer) {
+        s_tap_return_timer = lv_timer_create(default_tap_return_cb, 1000, NULL);
+    }
+}
+
 /* Target name: click to request thumbnail */
 static void target_name_click_cb(lv_event_t *e) {
     LV_UNUSED(e);
@@ -1648,6 +1701,9 @@ static void optional_page_set_enabled(const page_ops_t *ops, lv_obj_t **created,
             *created = ops->create(main_cont);
             if (!*created) return;              /* create failed: stay disabled */
             lv_obj_add_flag(*created, LV_OBJ_FLAG_HIDDEN);
+            /* v83: let a tap on this page root bubble to main_cont's
+             * default-screen shortcut handler. */
+            lv_obj_add_flag(*created, LV_OBJ_FLAG_EVENT_BUBBLE);
             /* Boot-created pages get themed by the apply_theme sweep at the end
              * of create_nina_dashboard(); a page created later needs it here. */
             if (ops->apply_theme) ops->apply_theme();
@@ -1811,6 +1867,18 @@ void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
     /* Page indicator dots — one dot per available NINA slot (not allsky, spotify, summary, settings, or sysinfo) */
     create_page_indicator(scr_dashboard, nina_available_count);
 
+    /* v83: catch taps on the Home page. Page roots bubble their CLICKED here so
+     * a tap anywhere on the currently-shown Home page triggers the shortcut;
+     * taps on interactive widgets/tiles are consumed by them and do not bubble. */
+    lv_obj_add_event_cb(main_cont, default_tap_click_cb, LV_EVENT_CLICKED, NULL);
+    {
+        uint32_t nchild = lv_obj_get_child_count(main_cont);
+        for (uint32_t ci = 0; ci < nchild; ci++) {
+            lv_obj_t *child = lv_obj_get_child(main_cont, (int32_t)ci);
+            if (child) lv_obj_add_flag(child, LV_OBJ_FLAG_EVENT_BUBBLE);
+        }
+    }
+
     /* Always enable swipe gestures */
     lv_obj_add_event_cb(scr_dashboard, gesture_event_cb, LV_EVENT_GESTURE, NULL);
     lv_obj_add_event_cb(scr_dashboard, screen_press_cb, LV_EVENT_PRESSED, NULL);
@@ -1901,6 +1969,10 @@ void nina_dashboard_rebuild_slot(int instance) {
          * defaults, so force the next poll to repaint the offline layout. */
         nina_dashboard_invalidate_disconnect_gate(instance);
         create_dashboard_page(&pages[instance], main_cont, instance);
+        /* v83: keep taps on this page root bubbling to main_cont's shortcut
+         * handler after a runtime rebuild. */
+        if (pages[instance].page)
+            lv_obj_add_flag(pages[instance].page, LV_OBJ_FLAG_EVENT_BUBBLE);
         pages[instance].arc_timer =
             lv_timer_create(arc_interp_timer_cb, ARC_TIMER_MS, &pages[instance]);
         if (swap_in_place) {

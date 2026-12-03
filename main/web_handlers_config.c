@@ -392,6 +392,9 @@ static cJSON *serialize_config_to_json(const app_config_t *cfg)
     // Idle override (target excluded from the table: cross-field page-registry semantics)
     cJSON_AddNumberToObject(obj, "idle_page_override_target", cfg->idle_page_override_target);
 
+    // Default-screen tap shortcut target (excluded from the table for the same reason)
+    cJSON_AddNumberToObject(obj, "default_tap_target_page", cfg->default_tap_target_page);
+
     // Home Page lock (always show the Home Page regardless of connection state)
     cJSON_AddBoolToObject(obj, "home_page_lock", cfg->home_page_lock);
 
@@ -1590,6 +1593,20 @@ static app_config_t *parse_config_from_json(cJSON *root, unsigned *skipped_nodes
         int v = ipt_item->valueint;
         if (v < 0 || v >= PAGE_REF_ID_MAX) v = 0;
         cfg->idle_page_override_target = (int8_t)v;
+    }
+
+    /* Default-screen tap shortcut target: a page_ref id; out-of-range or the
+     * Settings page collapse to HA (or Summary if HA is not a valid id). */
+    cJSON *dtt_item = cJSON_GetObjectItem(root, "default_tap_target_page");
+    if (cJSON_IsNumber(dtt_item)) {
+        int v = dtt_item->valueint;
+        if (v < 0 || v >= PAGE_REF_ID_MAX) {
+            v = PAGE_REF_HA;
+        } else {
+            const page_ref_entry_t *e = page_ref_by_id((page_ref_t)v);
+            if (e == NULL || !e->targetable) v = PAGE_REF_HA;
+        }
+        cfg->default_tap_target_page = (uint8_t)v;
     }
 
     // Home Page lock (always show the Home Page). app_config_save() normalizes

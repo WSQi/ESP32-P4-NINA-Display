@@ -1093,6 +1093,7 @@ static void set_defaults(app_config_t *cfg) {
         strcpy(cfg->hfr_thresholds[i], DEFAULT_HFR_THRESHOLDS);
     }
     cfg->active_page_override = PAGE_REF_SUMMARY;  /* Home Page = Summary (page_ref_t registry id) */
+    cfg->default_tap_target_page = PAGE_REF_HA;    /* v83: tap the Home page -> HA dashboard */
     /* Retired legacy rotation fields (auto_rotate_pages/_hi, auto_rotate_order[])
      * are left at their memset(0) value: nothing outside the migration chain
      * reads them, and every migration that does read them takes the values from
@@ -3506,6 +3507,24 @@ static void migrate_from_v81(const void *raw, size_t raw_size, app_config_t *cfg
     ESP_LOGI(TAG, "Migrated config from v81 to v%d", APP_CONFIG_VERSION);
 }
 
+/* --- v82 -> v83 migration: appends the default-screen tap shortcut
+ * (default_tap_enabled / default_tap_target_page / default_tap_return_s). The
+ * prefix through nina_layout_cycle_s is the v82 layout byte for byte. --- */
+static void migrate_from_v82(const void *raw, size_t raw_size, app_config_t *cfg)
+{
+    set_defaults(cfg);
+    size_t v82_size = offsetof(app_config_t, default_tap_enabled);
+    size_t copy = raw_size < v82_size ? raw_size : v82_size;
+    memcpy(cfg, raw, copy);
+    /* The three new fields sit past the copied prefix; set_defaults() already
+     * holds their defaults. Re-assert for documentation. */
+    cfg->default_tap_enabled     = false;
+    cfg->default_tap_target_page = PAGE_REF_HA;
+    cfg->default_tap_return_s    = 30;
+    cfg->config_version = APP_CONFIG_VERSION;
+    ESP_LOGI(TAG, "Migrated config from v82 to v%d", APP_CONFIG_VERSION);
+}
+
 static void migrate_from_v77(const void *raw, size_t raw_size, app_config_t *cfg)
 {
     set_defaults(cfg);
@@ -4159,6 +4178,17 @@ static bool validate_config(app_config_t *cfg) {
             fixed = true;
         }
     }
+    /* Default-screen tap shortcut target (v83): same page_ref_t rules — never
+     * Settings, never a non-targetable id. Invalid -> HA if it exists, else
+     * Summary. canonicalize the bool. */
+    cfg->default_tap_enabled = cfg->default_tap_enabled ? true : false;
+    {
+        const page_ref_entry_t *e = page_ref_by_id((page_ref_t)cfg->default_tap_target_page);
+        if (e == NULL || !e->targetable) {
+            cfg->default_tap_target_page = PAGE_REF_HA;
+            fixed = true;
+        }
+    }
     /* auto_rotate_pages/_hi and auto_rotate_order[]/_ext are retired: read only
      * by the migration chain, which sources them from the stored blob. No
      * repair here — validate_config runs after migration, so a repair could
@@ -4537,6 +4567,13 @@ void app_config_init(void) {
             nvs_commit(handle);
         }
         /* tiles_loaded stays false -> tail loads "json_tiles"/"ha_tiles" keys */
+    } else if (version_check == 82) {
+        /* v82 -> v83: appended the default-screen tap shortcut fields.
+         * tiles_loaded stays false: tiles already live in NVS keys. */
+        migrate_from_v82(raw, stored_size, &s_config);
+        validate_config(&s_config);
+        nvs_set_blob(handle, "config", &s_config, sizeof(app_config_t));
+        nvs_commit(handle);
     } else if (version_check == 81) {
         /* v81 -> v82: appended nina_layout_list and nina_layout_cycle_s.
          * tiles_loaded stays false: the tiles already live in NVS keys. */

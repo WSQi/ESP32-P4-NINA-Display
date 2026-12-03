@@ -85,7 +85,7 @@ extern "C" {
 #define ARP_ORDER_CAPACITY_RETIRED 16
 
 // Current config struct version — bump on every layout change.
-#define APP_CONFIG_VERSION 82
+#define APP_CONFIG_VERSION 83
 
 /* Tiles-config blobs no longer live inside app_config_t (v52 split them out to
  * dedicated NVS string keys "json_tiles"/"ha_tiles"). These bound the value
@@ -617,6 +617,15 @@ typedef struct {
     uint16_t nina_layout_cycle_s[MAX_NINA_INSTANCES];
                                        // v82: seconds each listed layout stays
                                        // on screen, 15..3600 (default 60).
+
+    // Added after v82 (default-screen tap shortcut) -- must stay at end to preserve NVS binary compatibility
+    bool     default_tap_enabled;      // v83: tapping the default (Home) page jumps
+                                       // to default_tap_target_page for
+                                       // default_tap_return_s seconds, then returns.
+    uint8_t  default_tap_target_page;  // v83: page_ref registry id to show on tap.
+                                       // 0..PAGE_REF_ID_MAX-1, never Settings.
+    uint16_t default_tap_return_s;     // v83: seconds to stay on the target page
+                                       // before returning (5..600, default 30).
 } app_config_t;
 
 /* ── Version 43 config struct — used only for NVS migration to v44 ────── */
@@ -6031,6 +6040,18 @@ _Static_assert(offsetof(app_config_t, nina_layout_list) ==
                    offsetof(app_config_t, radar_palette) +
                        sizeof(((app_config_t *)0)->radar_palette),
                "nina_layout_list must directly follow radar_palette (v82 append rule)");
+_Static_assert(offsetof(app_config_t, default_tap_enabled) ==
+                   offsetof(app_config_t, nina_layout_cycle_s) +
+                       sizeof(((app_config_t *)0)->nina_layout_cycle_s),
+               "default_tap_enabled must directly follow nina_layout_cycle_s (v83 append rule)");
+_Static_assert(offsetof(app_config_t, default_tap_target_page) ==
+                   offsetof(app_config_t, default_tap_enabled) +
+                       sizeof(((app_config_t *)0)->default_tap_enabled),
+               "default_tap_target_page must directly follow default_tap_enabled (v83 append rule)");
+_Static_assert(offsetof(app_config_t, default_tap_return_s) ==
+                   offsetof(app_config_t, default_tap_target_page) +
+                       sizeof(((app_config_t *)0)->default_tap_target_page),
+               "default_tap_return_s must directly follow default_tap_target_page (v83 append rule)");
 
 
 

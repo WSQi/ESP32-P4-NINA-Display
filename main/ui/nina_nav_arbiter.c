@@ -53,6 +53,9 @@ static struct {
                                        * one dwell restart per visit */
     _Atomic bool dwell_restart;    /* restart requested; drained by tasks.c via
                                     * nav_arbiter_take_dwell_restart */
+    _Atomic int32_t tap_hold_page; /* v83: default-screen tap shortcut target
+                                    * (-1 = inactive); holds until ..._until_ms */
+    _Atomic int64_t tap_hold_until_ms;
 } s_arb;
 
 void nav_arbiter_init(void) {
@@ -67,11 +70,18 @@ void nav_arbiter_init(void) {
     s_arb.last_level = (uint8_t)NAV_SRC_DEFAULT;
     s_arb.content_ready_armed = false;
     s_arb.dwell_restart = false;
+    s_arb.tap_hold_page = -1;
+    s_arb.tap_hold_until_ms = 0;
     s_arb.current_committed = nina_dashboard_get_active_page();
     ESP_LOGI(TAG, "nav arbiter init (committed page=%d)", s_arb.current_committed);
 }
 
 void nav_arbiter_submit_user(int abs_page, int64_t now_ms) {
+    /* A manual navigation away from a pending tap-shortcut target cancels the
+     * pending return; re-submitting the same target does not. */
+    if (s_arb.tap_hold_page >= 0 && abs_page != s_arb.tap_hold_page) {
+        s_arb.tap_hold_page = -1;
+    }
     s_arb.user_page = abs_page;
     s_arb.user_stamp_ms = now_ms;
     /* Wake the data task so the arbiter resolves this claim on the next loop
@@ -82,6 +92,18 @@ void nav_arbiter_submit_user(int abs_page, int64_t now_ms) {
 }
 
 void nav_arbiter_notify_topology_changed(void) { s_arb.topology_dirty = true; }
+
+/* v83: hold a page until @p until_ms, then let the normal ladder resume.
+ * Cancelled by any manual nav to a different page. Used by the default-screen
+ * tap shortcut: tap the Home page -> show the configured target for a custom
+ * period -> resolve back to the Home page. */
+void nav_arbiter_notify_tap_hold(int page_idx, int64_t until_ms) {
+    s_arb.tap_hold_page = page_idx;
+    s_arb.tap_hold_until_ms = until_ms;
+    if (data_task_handle) {
+        xTaskNotifyGive(data_task_handle);
+    }
+}
 
 void nav_arbiter_notify_modal_open(void)  { s_arb.modal_depth++; }
 
@@ -180,6 +202,10 @@ static int home_page(void) {
     if (!page_ref_resolve(id, &idx)) return first_navigable_page();
     if (idx == SETTINGS_PAGE_IDX(page_count)) return first_navigable_page();
     return idx;
+}
+
+int nav_arbiter_home_page(void) {
+    return home_page();
 }
 
 /** SESSION target: pinned rig online -> that rig; else lone online rig -> it;
@@ -334,10 +360,26 @@ void nav_arbiter_resolve(int64_t now_ms) {
     bool user_active = (user_page >= 0)
         && ((now_ms - s_arb.user_stamp_ms) < (int64_t)c->nav_grace_s * 1000);
 
+    /* v83 tap shortcut hold: while active, the target wins over every automatic
+     * rung. It self-clears at the deadline (then the normal ladder resumes) or
+     * if the target became unavailable. */
+    bool tap_hold_active = false;
+    if (s_arb.tap_hold_page >= 0) {
+        if (now_ms < s_arb.tap_hold_until_ms &&
+            nina_dashboard_page_is_available(s_arb.tap_hold_page)) {
+            tap_hold_active = true;
+        } else {
+            s_arb.tap_hold_page = -1;
+        }
+    }
+
     /* Tie-break: auto-rotate wins if both flags are somehow set. */
     bool auto_rotate = c->auto_rotate_enabled;
 
-    if (s_arb.pinned) {
+    if (tap_hold_active) {
+        desired = s_arb.tap_hold_page;
+        src = NAV_SRC_USER;
+    } else if (s_arb.pinned) {
         /* PIN rung: hold the USER selection with no grace expiry; slideshow,
          * session, idle, and default are all skipped. Manual navigation while
          * pinned updates s_arb.user_page via nav_arbiter_submit_user(), so the

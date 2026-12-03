@@ -35,11 +35,20 @@ typedef enum {
 /** One-time init. Call from app_main after the dashboard is created. */
 void nav_arbiter_init(void);
 
+/** Absolute page index the arbiter would settle on as the Home Page (never
+ *  Settings; falls back to the first navigable page when the configured home
+ *  is unavailable). Runs the same resolution the DEFAULT rung uses. */
+int nav_arbiter_home_page(void);
+
 /** USER claim: manual navigation (swipe, BOOT, web goto, summary tap, Home
  *  Page change) to @p abs_page at @p now_ms. Wakes the data task so resolve()
  *  runs on the next loop iteration. Does NOT itself move the page; resolve()
  *  does. */
 void nav_arbiter_submit_user(int abs_page, int64_t now_ms);
+
+/** v83 tap shortcut: hold @p page_idx until @p until_ms, then let the normal
+ *  ladder resume. Cancelled by a manual nav to a different page. */
+void nav_arbiter_notify_tap_hold(int page_idx, int64_t until_ms);
 
 /** Raise the topology-rebuild flag (instance enable/disable, URL, demo, mode
  *  toggles). The next resolve() consumes it and rebuilds affected slots. */

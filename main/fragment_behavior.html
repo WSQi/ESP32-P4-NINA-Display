@@ -18,6 +18,29 @@
         </div>
 
         <div class="subsection">
+        <div class="subsection-title">Default Screen Shortcut</div>
+        <div class="toggle-row">
+          <div>
+            <span class="toggle-label">Jump to a page when the Home screen is tapped</span>
+            <div class="field-hint" style="margin-top:2px">Tap the Home Page (the one chosen above) to switch straight to the target page; after the set time it returns to the Home Page on its own. A swipe cancels the return.</div>
+          </div>
+          <label class="toggle"><input type="checkbox" id="default_tap_enabled" onchange="onDefaultTapToggle();checkDirty()"><span class="toggle-track"></span></label>
+        </div>
+        <div class="row stack-mobile" id="default_tap_fields" style="margin-top:12px;display:none">
+          <div class="field">
+            <label class="field-label" for="default_tap_target_page">Target page</label>
+            <select class="input" id="default_tap_target_page" onchange="checkDirty()"></select>
+            <div class="field-hint">Page shown when the Home screen is tapped.</div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="default_tap_return_s">Return after (seconds)</label>
+            <input type="number" class="input" id="default_tap_return_s" min="5" max="600" value="30">
+            <div class="field-hint">How long to stay on the target page before returning to the Home Page (5 to 600 seconds).</div>
+          </div>
+        </div>
+        </div>
+
+        <div class="subsection">
         <div class="subsection-title">Auto Cycle</div>
         <div class="toggle-row">
           <div>
