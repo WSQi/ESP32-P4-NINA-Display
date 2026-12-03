@@ -251,6 +251,21 @@ static void ha_optimistic_apply(ha_tile_w_t *tw) {
     render_tile(tw, &v, true, app_config_get()->color_brightness);
 }
 
+/* An action is confirmed once the poll shows a different on/off state or a
+ * brightness level that moved by at least 2 points from the pre-action
+ * snapshot. Text/secondary churn alone must NOT count: a stale poll that still
+ * reports the old state but the previous brightness would otherwise look like
+ * confirmation and revert the tile. */
+static bool ha_action_confirmed(const ha_entity_view_t *nv,
+                                const ha_entity_view_t *pre) {
+    if (!nv || !pre) return false;
+    if (nv->available != pre->available) return true;
+    if (nv->on != pre->on) return true;
+    int d = nv->percent - pre->percent;
+    if (d < 0) d = -d;
+    return d >= 2;
+}
+
 static void tile_clicked_cb(lv_event_t *e) {
     ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
     if (!tw) return;
@@ -452,7 +467,8 @@ static void light_send_percent(ha_tile_w_t *tw, int pct)
     snprintf(call.domain, sizeof(call.domain), "light");
     snprintf(call.entity_id, sizeof(call.entity_id), "%s", tw->cfg.entity_id);
 
-    tw->pre_view = tw->view;
+    /* pre_view was captured on PRESSED (before the live drag changed the
+     * percent); do not recapture it here or the confirmation test is fooled. */
     if (pct <= 0) {
         snprintf(call.service, sizeof(call.service), "turn_off");
         tw->view.on = false;
@@ -481,6 +497,9 @@ static void light_pressed_cb(lv_event_t *e) {
     tw->dragging = false;
     tw->dragged  = false;
     tw->drag_pct = tw->view.percent;
+    /* Snapshot the last poll-confirmed view BEFORE the live drag mutates
+     * percent, so confirmation compares against the real pre-action state. */
+    tw->pre_view = tw->view;
 }
 
 static void light_pressing_cb(lv_event_t *e) {
@@ -1223,12 +1242,16 @@ void ha_page_update(const ha_data_t *data) {
         bool valid = data->view_valid[i];
         const ha_entity_view_t *nv = valid ? &data->views[i] : NULL;
 
+        /* Don't repaint over a live drag; the filling bar is being driven by
+         * the press handlers and the poll must not fight it. */
+        if (tw->dragging) continue;
+
         /* A control was just sent: keep the optimistic value until the poll
          * reflects a change from the pre-action snapshot. A stale poll (still
          * carrying the pre-action value) must not flash the old state back.
          * Give up after 15 s in case the entity never changes. */
         if (tw->pending) {
-            bool confirmed = nv && (memcmp(nv, &tw->pre_view, sizeof(*nv)) != 0);
+            bool confirmed = ha_action_confirmed(nv, &tw->pre_view);
             if (!confirmed && (now_ms - tw->action_ms) < 15000) continue;
             tw->pending = false;
         }
