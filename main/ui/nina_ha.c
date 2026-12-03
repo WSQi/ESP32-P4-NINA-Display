@@ -492,7 +492,7 @@ static void light_pressing_cb(lv_event_t *e) {
     if (abs(dx) > 14) tw->dragging = true;
     if (!tw->dragging) return;
 
-    int w = lv_obj_get_width(tw->tile);
+    int w = lv_obj_get_content_width(tw->tile);
     if (w <= 0) return;
     int np = tw->drag_pct + (dx * 100) / w;
     if (np < 0) np = 0;
@@ -995,7 +995,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
 
     /* Light brightness fill: width tracks the level, tinted by the accent. */
     if (tw->fill) {
-        int tw_w = lv_obj_get_width(tw->tile);
+        int tw_w = lv_obj_get_content_width(tw->tile);
         int pct = view->available ? view->percent : 0;
         if (pct < 0) pct = 0;
         if (pct > 100) pct = 100;
