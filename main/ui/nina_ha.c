@@ -133,6 +133,10 @@ typedef struct {
     lv_obj_t *slider;
     lv_obj_t *temp_row;
     lv_obj_t *temp_value;
+    lv_obj_t *cover_row;
+    lv_obj_t *cover_open;
+    lv_obj_t *cover_stop;
+    lv_obj_t *cover_close;
     lv_obj_t *img;
     lv_obj_t *cam_hint;
     lv_obj_t *alarm_btn;
@@ -303,6 +307,17 @@ static void alarm_btn_cb(lv_event_t *e) {
                   tw->cfg.entity_id);
 }
 
+/* Covers get explicit open / stop / close buttons. A slider is wrong here:
+ * it reads like a scrollbar and a horizontal drag fights the page-swipe
+ * gesture, which is exactly the reported symptom. */
+static void cover_send(ha_tile_w_t *tw, const char *service) {
+    if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+    queue_service(HA_DOMAIN_COVER, service, tw->cfg.entity_id);
+}
+static void cover_open_cb(lv_event_t *e)  { cover_send((ha_tile_w_t *)lv_event_get_user_data(e), "open_cover"); }
+static void cover_stop_cb(lv_event_t *e)  { cover_send((ha_tile_w_t *)lv_event_get_user_data(e), "stop_cover"); }
+static void cover_close_cb(lv_event_t *e) { cover_send((ha_tile_w_t *)lv_event_get_user_data(e), "close_cover"); }
+
 /* ── Build helpers ────────────────────────────────────────────────────── */
 
 static void grid_metrics(int *cell_w, int *cell_h) {
@@ -318,6 +333,25 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
     lv_label_set_text(l, text ? text : "");
     return l;
+}
+
+/* Round tinted action button with a centred symbol. LVGL gives every child
+ * the GESTURE_BUBBLE flag by default (lv_obj.c), so a horizontal drag on a
+ * control bubbles up to the screen and flips the page. Clearing it here keeps
+ * button/slider interaction inside the tile. */
+static lv_obj_t *make_round_btn(lv_obj_t *parent, const char *symbol,
+                                uint32_t accent, lv_event_cb_t cb, ha_tile_w_t *tw) {
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_size(btn, 40, 40);
+    lv_obj_set_style_radius(btn, 12, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(accent), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_20, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_clear_flag(btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, tw);
+    lv_obj_t *l = make_label(btn, symbol, &lv_font_montserrat_20, accent);
+    lv_obj_center(l);
+    return btn;
 }
 
 static const lv_font_t *value_font_for(const ha_tile_cfg_t *cfg) {
@@ -467,13 +501,35 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         lv_obj_add_event_cb(tw->alarm_btn, alarm_btn_cb, LV_EVENT_CLICKED, tw);
         tw->alarm_lbl = make_label(tw->alarm_btn, "ARM", &lv_font_montserrat_16, accent);
         lv_obj_center(tw->alarm_lbl);
+        lv_obj_clear_flag(tw->alarm_btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
     }
 
-    /* Optional slider (room permitting). */
+    /* Cover: explicit open / stop / close buttons (matches the design's three
+     * round controls). Works for any tile with room; 1x1 covers stay tap-only
+     * (tile_clicked_cb opens/closes). */
     bool room = (cfg->w * cfg->h) >= 2;
+    if (cfg->domain == HA_DOMAIN_COVER && room) {
+        tw->cover_row = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(tw->cover_row);
+        lv_obj_clear_flag(tw->cover_row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(tw->cover_row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(tw->cover_row, LV_PCT(100));
+        lv_obj_set_height(tw->cover_row, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(tw->cover_row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(tw->cover_row, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(tw->cover_row, 10, 0);
+
+        tw->cover_open  = make_round_btn(tw->cover_row, LV_SYMBOL_UP,   accent, cover_open_cb,  tw);
+        tw->cover_stop  = make_round_btn(tw->cover_row, LV_SYMBOL_STOP, accent, cover_stop_cb,  tw);
+        tw->cover_close = make_round_btn(tw->cover_row, LV_SYMBOL_DOWN, accent, cover_close_cb, tw);
+    }
+
+    /* Optional slider (room permitting). Covers are excluded: they use the
+     * button row above, and a slider drag reads like a scrollbar and fights
+     * the page-swipe gesture. */
     bool slider_domain = (cfg->domain == HA_DOMAIN_LIGHT ||
                           cfg->domain == HA_DOMAIN_FAN ||
-                          cfg->domain == HA_DOMAIN_COVER ||
                           cfg->domain == HA_DOMAIN_HUMIDIFIER);
     if (room && slider_domain) {
         tw->slider = lv_slider_create(tw->tile);
@@ -483,6 +539,9 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         lv_slider_set_value(tw->slider, 0, LV_ANIM_OFF);
         lv_obj_set_style_bg_color(tw->slider, lv_color_hex(accent), LV_PART_INDICATOR);
         lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, LV_PART_INDICATOR);
+        /* Keep a horizontal drag inside the slider instead of flipping the
+         * page (children inherit GESTURE_BUBBLE by default). */
+        lv_obj_clear_flag(tw->slider, LV_OBJ_FLAG_GESTURE_BUBBLE);
         lv_obj_add_event_cb(tw->slider, slider_released_cb, LV_EVENT_RELEASED, tw);
     }
 
@@ -500,28 +559,15 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
                               LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_column(tw->temp_row, 10, 0);
 
-        lv_obj_t *down = lv_button_create(tw->temp_row);
-        lv_obj_set_size(down, 40, 40);
-        lv_obj_set_style_radius(down, 12, 0);
-        lv_obj_set_style_bg_color(down, lv_color_hex(accent), 0);
-        lv_obj_set_style_bg_opa(down, LV_OPA_20, 0);
-        lv_obj_add_event_cb(down, temp_down_cb, LV_EVENT_CLICKED, tw);
-        lv_obj_t *dl = make_label(down, LV_SYMBOL_MINUS, &lv_font_montserrat_20, accent);
-        lv_obj_center(dl);
-
+        lv_obj_t *down = make_round_btn(tw->temp_row, LV_SYMBOL_MINUS, accent, temp_down_cb, tw);
+        (void)down;
         tw->temp_value = make_label(tw->temp_row, "--", &lv_font_montserrat_24,
                                     theme_text(gb));
         lv_obj_set_flex_grow(tw->temp_value, 1);
         lv_obj_set_style_text_align(tw->temp_value, LV_TEXT_ALIGN_CENTER, 0);
 
-        lv_obj_t *up = lv_button_create(tw->temp_row);
-        lv_obj_set_size(up, 40, 40);
-        lv_obj_set_style_radius(up, 12, 0);
-        lv_obj_set_style_bg_color(up, lv_color_hex(accent), 0);
-        lv_obj_set_style_bg_opa(up, LV_OPA_20, 0);
-        lv_obj_add_event_cb(up, temp_up_cb, LV_EVENT_CLICKED, tw);
-        lv_obj_t *ul = make_label(up, LV_SYMBOL_PLUS, &lv_font_montserrat_20, accent);
-        lv_obj_center(ul);
+        lv_obj_t *up = make_round_btn(tw->temp_row, LV_SYMBOL_PLUS, accent, temp_up_cb, tw);
+        (void)up;
     }
 
     if (actionable) {
@@ -574,6 +620,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         if (tw->slider) lv_obj_add_flag(tw->slider, LV_OBJ_FLAG_HIDDEN);
         if (tw->temp_row) lv_obj_add_flag(tw->temp_row, LV_OBJ_FLAG_HIDDEN);
         if (tw->alarm_btn) lv_obj_add_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
+        if (tw->cover_row) lv_obj_add_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
         set_color_if_changed(tw->value, &tw->cached_value_color, theme_text(gb_now));
         return;
     }
@@ -596,6 +643,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
     if (!valid || !view->available) {
         pill = "";
         value_color = theme_text(gb_now);
+        if (tw->cover_row) lv_obj_add_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
     } else if (tw->cfg.domain == HA_DOMAIN_LIGHT ||
                tw->cfg.domain == HA_DOMAIN_SWITCH ||
                tw->cfg.domain == HA_DOMAIN_INPUT_BOOLEAN ||
@@ -611,8 +659,12 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         pill = view->on ? "PLAY" : "PAUSE";
         value_color = view->on ? accent : theme_text(gb_now);
     } else if (tw->cfg.domain == HA_DOMAIN_COVER) {
-        pill = view->supports_position ? "" : "";
         value_color = accent;
+        /* Explicit open/stop/close row — shown only when the entity is usable. */
+        if (tw->cover_row) {
+            if (view->available) lv_obj_remove_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
+        }
     } else if (tw->cfg.domain == HA_DOMAIN_ALARM) {
         value_color = accent;
         if (tw->alarm_btn) {
