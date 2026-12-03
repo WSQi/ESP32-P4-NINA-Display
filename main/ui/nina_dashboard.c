@@ -1450,9 +1450,13 @@ static void default_tap_click_cb(lv_event_t *e) {
     if (!nina_dashboard_page_is_available(target)) return;
 
     int64_t now_ms = esp_timer_get_time() / 1000;
+    /* Arm the hold BEFORE navigating: showing the target fires the page-change
+     * callback, which wakes the data task; if the arbiter resolves in that
+     * window before the hold exists it sees the default rung (Home) and yanks
+     * the page straight back. */
+    nav_arbiter_notify_tap_hold(target, now_ms + (int64_t)cfg->default_tap_return_s * 1000);
     nina_dashboard_show_page_animated(target, 0, 0);
     nav_arbiter_submit_user(target, now_ms);
-    nav_arbiter_notify_tap_hold(target, now_ms + (int64_t)cfg->default_tap_return_s * 1000);
     s_tap_return_target = target;
     if (!s_tap_return_timer) {
         s_tap_return_timer = lv_timer_create(default_tap_return_cb, 1000, NULL);
