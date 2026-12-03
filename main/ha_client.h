@@ -2,20 +2,34 @@
 
 /**
  * @file ha_client.h
- * @brief Home Assistant client for the HA page.
+ * @brief Home Assistant client for the customizable HA dashboard page.
  *
- * Per-tile entity+attribute model. Each poll: parse ha_tiles_config into a
- * row-major (entity_id, attr) list; DE-DUPE unique entity_ids; fetch
- * GET {base}/api/states/{entity_id} for each UNIQUE entity SEQUENTIALLY (never
- * concurrent -- respect the ~9-socket ceiling), reusing one keep-alive slot;
- * parse each entity once; resolve every tile's value (state or attributes.<attr>)
- * into a raw scalar string. "unavailable"/"unknown"/missing => resolved=false
- * (renderer shows "--"). Auth: build "Authorization: Bearer <token>" and pass via
- * http_fetch_opts_t.extra_header (mirrors json_client's extra_header path exactly,
+ * The dashboard layout is parsed with main/ha_dashboard.c (pure schema/grid
+ * module). Each poll:
+ *   1. parse the saved layout (new 4x4 grid schema, legacy rows migrated),
+ *   2. DE-DUPE unique entity_ids,
+ *   3. fetch GET {base}/api/states/{entity_id} for each UNIQUE entity
+ *      SEQUENTIALLY (never concurrent -- respect the ~9-socket ceiling),
+ *      reusing one keep-alive slot,
+ *   4. project every tile's entity into a presentation-ready ha_entity_view_t.
+ * "unavailable"/"unknown"/missing => view.available=false (renderer shows --).
+ * Auth: build "Authorization: Bearer <token>" and pass via
+ * http_fetch_opts_t.extra_header (mirrors json_client's extra_header path,
  * avoiding any dependency on http_fetch's internal bearer buffer size).
  *
- * Single-owner: only ha_poll_task calls ha_client_poll(); the keep-alive slot
- * needs no locking. Data publish is mutex-protected. Modeled 1:1 on json_client.
+ * Service calls (tile taps / sliders) are queued from the LVGL task with
+ * ha_client_request_service() and drained by ha_client_process_pending() on the
+ * poll task, so networking never runs on the LVGL task.
+ *
+ * Single-owner: only ha_poll_task calls ha_client_poll()/process_pending(); the
+ * keep-alive slot needs no locking. Data publish is mutex-protected.
+ *
+ * Transport choice: REST polling, not WebSocket. The device already runs a
+ * REST client for this page and the ~9-socket ceiling, TLS handshake memory on
+ * the poll task and the extra ~30 KB websocket client stack make a persistent
+ * HA WebSocket a poor fit for this firmware. Polling every 5-300 s (config)
+ * gives the same state freshness for a wall dashboard at a fraction of the RAM
+ * and connection cost; service calls still POST immediately after a tap.
  */
 
 #include <stdbool.h>
@@ -23,80 +37,120 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "cJSON.h"
-#include "json_client.h"   /* JSON_MAX_TILES, JSON_TILE_VALUE_LEN */
+#include "ha_dashboard.h"
 
 typedef struct {
-    bool    connected;                                   /* last poll reached host + parsed >=1 entity */
-    char    values[JSON_MAX_TILES][JSON_TILE_VALUE_LEN]; /* raw scalar; [i][0]=='\0' => unresolved */
-    bool    resolved[JSON_MAX_TILES];
-    int     tile_count;
+    bool    connected;                                 /* last poll reached host + parsed >=1 entity */
+    bool    ever_ok;                                   /* latched true on the first successful poll */
+    uint16_t fail_count;                               /* consecutive failed polls, saturates */
     int64_t last_poll_ms;
-    bool     ever_ok;      /* latched true on the first successful poll; never cleared */
-    uint16_t fail_count;   /* consecutive failed polls, 0 on success, saturates at UINT16_MAX */
     SemaphoreHandle_t mutex;
+
+    /* Parsed layout snapshot + one projected view per tile (index-aligned with
+     * layout.tiles). Published together under the mutex. */
+    ha_dashboard_t  layout;
+    ha_entity_view_t views[HA_DASH_MAX_TILES];
+    bool             view_valid[HA_DASH_MAX_TILES];
+    int              tile_count;
+    uint32_t         layout_gen;   /* bumped whenever a new layout is published */
 } ha_data_t;
 
-/*
- * connected/ever_ok/fail_count feed page_conn_eval() (main/page_conn.h) so the
- * page can tell "never polled yet" (CONNECTING) from "was up, missed a poll"
- * (STALE) from "gone" (DOWN). A failed poll leaves values[]/resolved[]/
- * tile_count at their last good contents so STALE can keep showing them dimmed.
- */
+/** A queued service call. Built by the LVGL tile callbacks, executed by the
+ *  poll task. Only the fields with a has_* flag set are sent. */
+typedef struct {
+    char domain[32];
+    char service[40];
+    char entity_id[HA_DASH_ENTITY_LEN];
+    bool has_brightness;
+    int  brightness;        /* 0..255 */
+    bool has_temperature;
+    float temperature;
+    bool has_percentage;
+    int  percentage;        /* 0..100 */
+    bool has_hvac_mode;
+    char hvac_mode[24];
+    bool has_position;
+    int  position;          /* 0..100 */
+} ha_service_call_t;
 
-/** Init ha_data_t (creates mutex). Call once before polling. Mirrors json_client_init. */
+/** Callback used by ha_client_poll_cameras() to hand a fetched JPEG to the UI
+ *  task. @p jpg is a PSRAM buffer owned by the client for the duration of the
+ *  call only; the callback must copy or decode it before returning. */
+typedef void (*ha_camera_offer_cb)(const char *entity_id,
+                                   const uint8_t *jpg, size_t len, void *ctx);
+
+/** Init ha_data_t (creates mutex + service queue). Call once before polling. */
 void ha_client_init(ha_data_t *data);
 
-/** Lock the data struct. Returns true if acquired within timeout_ms. */
+/** Lock/unlock the data struct. */
 bool ha_client_lock(ha_data_t *data, int timeout_ms);
-
-/** Unlock the data struct. */
 void ha_client_unlock(ha_data_t *data);
 
 /**
- * Poll all configured HA entities and resolve every tile value.
+ * Poll all configured HA entities and project every tile.
  *  - base_url: scheme+host+port (no path); appends "/api/states/<entity_id>".
  *  - token: RAW long-lived token; wrapped as Authorization: Bearer.
- *  - tiles_config_json: ha_tiles_config (rows/tiles; each tile has entity_id+attr).
- * On any transport/parse failure of ALL entities, sets data->connected=false and
- * bumps data->fail_count, leaving the last good values in place. A poll that
+ *  - tiles_config_json: ha_tiles NVS blob (new grid schema or legacy rows).
+ * On any transport/parse failure of ALL entities, sets data->connected=false
+ * and bumps fail_count, leaving the last good views in place. A poll that
  * fetches at least one entity sets connected=true, latches ever_ok and clears
- * fail_count.
+ * fail_count. An empty layout publishes a clean healthy zero-tile state.
  */
 void ha_client_poll(const char *base_url, const char *token,
                     const char *tiles_config_json, ha_data_t *data);
 
-/** Drop the cached parsed tiles_config. Call when ha_tiles_config changes. */
+/** Drop the cached parsed layout. Call when the ha_tiles config changes. */
 void ha_client_invalidate_config_cache(void);
 
 /**
  * Page-active gate for keep-alive teardown. Call on every HA page enter/leave
- * transition (tasks.c, mirrors octoprint_client_set_page_active). On leave,
- * destroys the keep-alive conn slot -- a drained-parked slot holds an OPEN
- * socket, and the page-gated poll loop stops running, so the slot would
- * otherwise hold a dead socket against the ~9-connection ceiling indefinitely.
- * Safe against a poll in flight (internal mutex + zero-wait try-take).
+ * transition (tasks.c). On leave, destroys the keep-alive conn slot.
  */
 void ha_client_set_page_active(bool active);
 
 /**
  * Single-entity live fetch -- used by the /api/ha-probe handler (one-shot, safe
- * from the httpd worker task). Fetches GET {base_url}/api/states/{entity_id} with
- * Bearer auth; returns the parsed entity JSON (caller must cJSON_Delete) or NULL
- * on transport/status/parse failure. @p base_url/@p token may come from saved
- * config or from X-HA-BASE/X-HA-TOKEN request headers.
+ * from the httpd worker task). Returns the parsed entity JSON (caller must
+ * cJSON_Delete) or NULL on failure.
  */
 cJSON *ha_client_fetch_entity(const char *base_url, const char *token,
                               const char *entity_id);
 
 /**
- * Credentials check -- used by the /api/ha-test handler (one-shot, safe from the
- * httpd worker task). Fetches GET {base_url}/api/config with Bearer auth.
- *
- * Returns the upstream HTTP status code, or 0 when no response ever arrived
- * (DNS/connect/timeout) -- ha_client_fetch_entity collapses all of those into
- * NULL, which is why this variant exists. On HTTP 200 with a parseable body,
- * *out_json receives the parsed JSON (caller must cJSON_Delete); in every other
- * case *out_json is set to NULL. @p out_json may be NULL (body discarded).
+ * GET /api/states -- the full entity list, for the web builder's dropdown.
+ * One-shot, safe from the httpd worker task. Returns the parsed array (caller
+ * must cJSON_Delete) or NULL on failure.
+ */
+cJSON *ha_client_fetch_states(const char *base_url, const char *token);
+
+/**
+ * Credentials check -- used by /api/ha-test (one-shot, safe from httpd worker).
+ * Fetches GET {base_url}/api/config with Bearer auth. Returns the upstream HTTP
+ * status code, or 0 when no response ever arrived. On HTTP 200 with a parseable
+ * body, *out_json receives the parsed JSON (caller must cJSON_Delete).
  */
 int ha_client_fetch_config(const char *base_url, const char *token,
                            cJSON **out_json);
+
+/**
+ * Queue a service call for the poll task. Safe to call from the LVGL task:
+ * never blocks on the network, drops the call (with a warning) if the queue is
+ * full. The caller should also wake the poll task (ha_kick_poll in tasks.h).
+ */
+void ha_client_request_service(const ha_service_call_t *call);
+
+/**
+ * Drain queued service calls and POST each to
+ * {base}/api/services/<domain>/<service>. Runs on the poll task only.
+ * Returns the number of calls successfully delivered.
+ */
+int ha_client_process_pending(const char *base_url, const char *token);
+
+/**
+ * Fetch periodic JPEG snapshots for every camera/image tile in the layout and
+ * hand each to @p offer. Runs on the poll task only; no LVGL calls. @p data is
+ * read under its mutex only long enough to copy the layout.
+ */
+void ha_client_poll_cameras(const char *base_url, const char *token,
+                            ha_data_t *data, ha_camera_offer_cb offer,
+                            void *ctx);

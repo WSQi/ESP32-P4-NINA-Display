@@ -2,19 +2,24 @@
 
 /**
  * @file nina_ha.h
- * @brief Home Assistant page — thin adapter over the shared nina_tile_grid renderer.
+ * @brief Home Assistant dashboard page — absolute 4x4 grid renderer.
  *
- * Mirrors nina_json.h 1:1. The page is created once (hidden), fed by the shared
- * ha_data_t (populated by ha_poll_task via ha_client_poll), and re-themed /
- * rebuilt on config change. All functions run with the LVGL display lock held
- * by the CALLER (matches nina_json.c); this module never takes the lock itself.
+ * The layout comes from main/ha_dashboard.c (shared with the web builder and
+ * the host tests). Each tile is a bento card positioned on a fixed 4x4 grid
+ * scaled to the panel; sizes are 1x1, 2x1, 1x2 and 2x2. The page is created
+ * once (hidden), fed by the shared ha_data_t (populated by ha_poll_task via
+ * ha_client_poll), and re-themed / rebuilt on config change.
+ *
+ * All functions run with the LVGL display lock held by the CALLER, except
+ * ha_page_camera_offer(), which is called from the HA poll task and takes the
+ * display lock itself.
  */
 
 #include "lvgl.h"
 #include "ha_client.h"
 
 /**
- * @brief Build the Home Assistant page (row-based tile grid, full-screen).
+ * @brief Build the Home Assistant page (4x4 absolute tile grid, full-screen).
  * @param parent Parent LVGL container (main_cont)
  * @return The page root object (caller hides it initially).
  */
@@ -30,8 +35,19 @@ void ha_page_update(const ha_data_t *data);
 void ha_page_apply_theme(void);
 
 /**
- * @brief Re-read ha_tiles_config and rebuild the row/tile widget tree.
+ * @brief Re-read ha_tiles_config and rebuild the tile widget tree.
  * Call after ha_tiles_config changes (from the config POST handler, under the
  * display lock). Mirrors json_page_refresh_config.
  */
 void ha_page_refresh_config(void);
+
+/**
+ * @brief Offer a fetched camera JPEG to the page.
+ *
+ * Called from the HA poll task (NOT the LVGL task) by tasks.c after
+ * ha_client_poll_cameras(). Decodes the JPEG into PSRAM and swaps it into the
+ * matching camera/image tile under the display lock. No-op if the entity has no
+ * camera tile. @p jpg is borrowed for the duration of the call.
+ */
+void ha_page_camera_offer(const char *entity_id, const uint8_t *jpg,
+                          size_t len, void *ctx);

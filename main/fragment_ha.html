@@ -1,13 +1,10 @@
-<!-- Home Assistant settings fragment: markup, scoped styles, and the tab's own
-     builder JS (see the script block at the end of this file -- it used to live
-     in config_ui.html and now downloads only when this tab is opened).
-     Injected into #tab-ha via GET /ui/fragment?tab=ha. Styles are scoped under
-     #ha-root so builder-only classes never leak to other tabs. Each tile names
-     one entity + attribute; the per-tile Entity-ID + Probe + attribute
-     dropdown are built in JS. -->
+<!-- Home Assistant settings fragment: connection fields + a drag-and-drop 4x4
+     dashboard builder. Injected into #tab-ha via GET /ui/fragment?tab=ha.
+     The builder edits the same ha_tiles_config blob the firmware parses in
+     main/ha_dashboard.c, so validation rules match exactly: 4x4 canvas, tile
+     sizes 1x1 / 2x1 / 1x2 / 2x2, no overlap, no out-of-bounds. -->
 <div id="ha-root">
   <style>
-    /* on-device Default-theme colors used by the live preview */
     #ha-root { --ha-bg:#050505; --ha-bento:#0a0a0a; --ha-border:#222; --ha-label:#6b7280; --ha-text:#a3a3a3; }
 
     #ha-root .ha-count {
@@ -16,159 +13,107 @@
       border:1px solid var(--border, rgba(255,255,255,0.12)); padding:3px 10px; border-radius:999px;
     }
     #ha-root .ha-count.full { color:var(--warning,#fbbf24); border-color:rgba(251,191,36,0.4); }
-
     #ha-root .input.mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:0.78rem; }
     #ha-root .input.sm { min-height:38px; padding:8px 11px; font-size:0.8rem; }
     #ha-root .btn.sm { min-height:34px; padding:6px 12px; font-size:0.76rem; }
     #ha-root .btn.full { width:100%; }
     #ha-root .row2 { display:flex; gap:12px; flex-wrap:wrap; }
     #ha-root .row2 > div { flex:1 1 120px; }
-
-    /* row builder */
-    #ha-root .rb-row {
-      border:1px solid var(--border,rgba(255,255,255,0.12)); border-radius:var(--radius-sm,10px);
-      background:rgba(255,255,255,0.02); padding:12px; margin-bottom:12px;
-    }
-    #ha-root .rb-row-head {
-      display:flex; align-items:center; gap:10px; margin-bottom:10px; cursor:pointer;
-      border-radius:8px; padding:4px; margin:-4px -4px 6px; user-select:none;
-    }
-    #ha-root .rb-row-head:hover, #ha-root .rb-tile-head:hover { background:rgba(255,255,255,0.03); }
-    #ha-root .rb-row-head:focus-visible, #ha-root .rb-tile-head:focus-visible { outline:none; box-shadow:0 0 0 2px rgba(122,162,247,0.4); }
-    #ha-root .rb-row:not([open]) .rb-row-head { margin-bottom:-4px; }
-    /* collapsible sections use native details/summary; the marker is drawn by
-       ::before because a flex summary drops the built-in one */
-    #ha-root summary { cursor:pointer; list-style:none; }
-    #ha-root summary::-webkit-details-marker { display:none; }
-    #ha-root summary::before {
-      content:"\25B8"; display:inline-block; width:12px; flex-shrink:0;
-      font-size:0.7rem; color:var(--text-muted,#94a3b8);
-    }
-    #ha-root details[open] > summary::before { content:"\25BE"; }
-    #ha-root .rb-name { font-size:0.72rem; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:var(--text-muted,#94a3b8); }
-    #ha-root .rb-fill { margin-left:auto; font-size:0.68rem; color:var(--text-hint,#7a8ba4); }
-    #ha-root .rb-tiles { display:grid; gap:10px; }
-    #ha-root .rb-tile {
-      border:1px solid var(--border,rgba(255,255,255,0.12)); border-radius:var(--radius-sm,10px);
-      background:var(--elevated,rgba(48,54,72,0.96)); padding:12px;
-    }
-    #ha-root .rb-tile-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; border-radius:8px; padding:2px 4px; margin-left:-4px; margin-right:-4px; }
-    #ha-root .rb-tile-head .idx {
-      width:20px; height:20px; border-radius:6px; flex-shrink:0; background:rgba(122,162,247,0.16);
-      color:var(--accent,#7aa2f7); font-size:0.66rem; font-weight:700; display:grid; place-items:center;
-    }
-    #ha-root .rb-tile-head .path-preview {
-      font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:0.7rem;
-      color:var(--text-hint,#7a8ba4); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-    }
-    #ha-root .rb-tile-head .x {
-      margin-left:auto; background:none; border:none; color:var(--text-hint,#7a8ba4); cursor:pointer;
-      font-size:1.1rem; line-height:1; padding:2px 6px; border-radius:6px;
-    }
-    #ha-root .rb-tile-head .x:hover { color:var(--danger,#f87171); background:rgba(239,68,68,0.08); }
     #ha-root .mini-label { font-size:0.66rem; color:var(--text-hint,#7a8ba4); margin:0 0 4px; text-transform:uppercase; letter-spacing:0.04em; }
-    #ha-root .type-fields { margin-top:10px; padding-top:10px; border-top:1px dashed var(--border,rgba(255,255,255,0.12)); }
 
-    /* probe row (entity_id + Probe button) */
-    #ha-root .probe-row { display:flex; gap:8px; align-items:stretch; }
-    #ha-root .probe-row .input { flex:1 1 auto; }
-    #ha-root .probe-row .btn { flex:0 0 auto; }
-    #ha-root .probe-status { font-size:0.7rem; margin-top:6px; line-height:1.4; }
-    #ha-root .probe-status.ok { color:var(--success,#4ade80); }
-    #ha-root .probe-status.err { color:var(--danger,#f87171); }
-    #ha-root .probe-status .dom { color:var(--text-hint,#7a8ba4); }
+    /* editor grid */
+    #ha-root .ha-editor {
+      display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:repeat(4,1fr);
+      gap:6px; aspect-ratio:1/1; padding:6px; background:var(--ha-bg);
+      border:1px solid var(--ha-border); border-radius:12px; position:relative;
+    }
+    #ha-root .ha-cell {
+      border:1px dashed rgba(255,255,255,0.10); border-radius:8px; pointer-events:none;
+    }
+    #ha-root .ha-gtile {
+      position:relative; z-index:2; border-radius:10px; background:var(--ha-bento);
+      border:1px solid var(--ha-border); padding:8px; cursor:grab; overflow:hidden;
+      display:flex; flex-direction:column; gap:3px; min-width:0; min-height:0;
+      transition:border-color .12s, box-shadow .12s;
+    }
+    #ha-root .ha-gtile:hover { border-color:rgba(122,162,247,0.5); }
+    #ha-root .ha-gtile.selected { border-color:var(--accent,#7aa2f7); box-shadow:0 0 0 2px rgba(122,162,247,0.35); }
+    #ha-root .ha-gtile.dragover { border-color:var(--success,#4ade80); }
+    #ha-root .ha-gtile .gt-head { display:flex; align-items:center; gap:6px; min-width:0; }
+    #ha-root .ha-gtile .gt-chip {
+      width:20px; height:20px; border-radius:6px; display:grid; place-items:center;
+      font-size:0.72rem; flex-shrink:0; background:rgba(122,162,247,0.18);
+    }
+    #ha-root .ha-gtile .gt-name {
+      font-size:0.68rem; font-weight:600; color:var(--ha-label); white-space:nowrap;
+      overflow:hidden; text-overflow:ellipsis; letter-spacing:0.02em;
+    }
+    #ha-root .ha-gtile .gt-value {
+      font-size:1.05rem; font-weight:700; color:var(--ha-text); line-height:1.1;
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    }
+    #ha-root .ha-gtile .gt-sub { font-size:0.62rem; color:var(--ha-label); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    #ha-root .ha-gtile .gt-size {
+      margin-top:auto; display:flex; gap:3px; opacity:0; transition:opacity .12s;
+    }
+    #ha-root .ha-gtile:hover .gt-size, #ha-root .ha-gtile.selected .gt-size { opacity:1; }
+    #ha-root .gt-size button {
+      flex:1; min-width:0; font-size:0.55rem; padding:2px 0; border-radius:5px; cursor:pointer;
+      background:rgba(255,255,255,0.06); color:var(--text-secondary,#b8c2d0);
+      border:1px solid var(--border,rgba(255,255,255,0.12));
+    }
+    #ha-root .gt-size button:hover { background:rgba(122,162,247,0.2); color:var(--accent,#7aa2f7); }
+    #ha-root .gt-size button.on { background:rgba(122,162,247,0.3); color:#fff; border-color:rgba(122,162,247,0.6); }
 
-    #ha-root .swatch-row { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+    /* inspector */
+    #ha-root .ha-inspector {
+      border:1px solid var(--border,rgba(255,255,255,0.12)); border-radius:10px;
+      background:rgba(255,255,255,0.02); padding:12px; margin-top:12px;
+    }
+    #ha-root .ha-inspector.empty { color:var(--text-hint,#7a8ba4); font-size:0.78rem; text-align:center; padding:18px; }
     #ha-root .swatch {
-      -webkit-appearance:none; appearance:none; width:34px; height:30px; padding:0;
-      border:1px solid var(--border,rgba(255,255,255,0.12)); border-radius:8px; background:none; cursor:pointer; flex-shrink:0;
+      -webkit-appearance:none; appearance:none; width:38px; height:34px; padding:0;
+      border:1px solid var(--border,rgba(255,255,255,0.12)); border-radius:8px; background:none; cursor:pointer;
     }
     #ha-root .swatch::-webkit-color-swatch-wrapper { padding:3px; }
     #ha-root .swatch::-webkit-color-swatch { border:none; border-radius:5px; }
-    #ha-root .swatch-row .lab { font-size:0.74rem; color:var(--text-secondary,#b8c2d0); flex:1; }
-    /* compact color chips: one horizontal strip per tile, wraps when narrow */
-    #ha-root .swatch-strip { display:flex; flex-wrap:wrap; gap:8px; }
-    #ha-root .swatch-row.chip {
-      flex:1 1 150px; margin-bottom:0; gap:6px; padding:4px 7px;
-      border:1px solid var(--border,rgba(255,255,255,0.12)); border-radius:8px; background:rgba(255,255,255,0.02);
-    }
-    #ha-root .chip .swatch { width:26px; height:24px; }
-    #ha-root .chip .lab { font-size:0.68rem; }
-    #ha-root .sw-def {
-      font-size:0.58rem; letter-spacing:0.05em; text-transform:uppercase; color:var(--text-hint,#7a8ba4);
-      border:1px solid var(--border,rgba(255,255,255,0.12)); border-radius:999px; padding:1px 7px; flex-shrink:0;
-    }
-    #ha-root .sw-reset {
-      background:none; border:none; color:var(--text-hint,#7a8ba4); cursor:pointer;
-      font-size:1rem; line-height:1; padding:1px 6px; border-radius:6px; flex-shrink:0;
-    }
-    #ha-root .sw-reset:hover { color:var(--danger,#f87171); background:rgba(239,68,68,0.08); }
-    #ha-root .ha-defaults {
-      border:1px solid var(--border,rgba(255,255,255,0.12)); border-radius:var(--radius-sm,10px);
-      background:rgba(255,255,255,0.02); padding:12px; margin-bottom:12px;
-    }
-    #ha-root .map-row { display:grid; grid-template-columns:1fr auto; gap:8px; margin-bottom:8px; align-items:center; }
-
-    /* legend */
-    #ha-root .legend { font-size:0.74rem; color:var(--text-secondary,#b8c2d0); line-height:1.7; }
-    #ha-root .legend code {
-      font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#f4f4f5;
-      background:rgba(0,0,0,0.4); border:1px solid var(--border,rgba(255,255,255,0.12));
-      padding:1px 7px; border-radius:6px; font-size:0.72rem; margin-right:8px;
-    }
-    #ha-root .legend .l-item { display:flex; gap:4px; padding:5px 0; border-bottom:1px solid rgba(255,255,255,0.05); }
-    #ha-root .legend .l-item:last-child { border-bottom:none; }
-    #ha-root .legend .l-desc { color:var(--text-muted,#94a3b8); }
 
     /* live preview: square 720x720 canvas scaled to fit */
     #ha-root .ha-device {
       position:relative; width:100%; max-width:720px; margin:0 auto; aspect-ratio:1/1;
       container-type:size; background:var(--ha-bg); border-radius:12px; overflow:hidden;
-      display:flex; flex-direction:column; padding:2.2cqmin; gap:1.6cqmin; border:1px solid var(--ha-border);
+      padding:2.2cqmin; border:1px solid var(--ha-border);
     }
-    #ha-root .ha-dev-page { flex:1 1 auto; display:flex; flex-direction:column; gap:1.6cqmin; min-height:0; }
-    #ha-root .dev-row { flex:1 1 0; display:flex; gap:1.6cqmin; min-height:0; }
+    #ha-root .ha-dev-grid {
+      position:relative; width:100%; height:100%;
+      display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:repeat(4,1fr);
+      gap:1.6cqmin;
+    }
     #ha-root .dev-tile {
-      flex:1 1 0; min-width:0; background:var(--ha-bento); border:1px solid var(--ha-border);
-      border-radius:3.3cqmin; padding:2.2cqmin; display:flex; flex-direction:column;
-      align-items:center; justify-content:center; gap:0.8cqmin; text-align:center; overflow:hidden;
+      background:var(--ha-bento); border:1px solid var(--ha-border); border-radius:3.3cqmin;
+      padding:2.2cqmin; display:flex; flex-direction:column; justify-content:space-between;
+      min-width:0; min-height:0; overflow:hidden;
+    }
+    #ha-root .dev-tile .t-head { display:flex; align-items:center; gap:1.4cqmin; min-width:0; }
+    #ha-root .dev-tile .t-chip {
+      width:5.2cqmin; height:5.2cqmin; border-radius:1.6cqmin; display:grid; place-items:center;
+      font-size:3cqmin; flex-shrink:0;
     }
     #ha-root .dev-tile .t-label {
-      font-size:2.6cqmin; font-weight:600; letter-spacing:0.14em; text-transform:uppercase;
-      color:var(--ha-label); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%;
+      font-size:2.4cqmin; font-weight:600; letter-spacing:0.08em; text-transform:uppercase;
+      color:var(--ha-label); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
     }
     #ha-root .dev-tile .t-value {
       font-size:7.4cqmin; font-weight:700; line-height:1.02; color:var(--ha-text);
-      font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%;
+      font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
     }
-    #ha-root .dev-tile.banner .t-value { font-size:9cqmin; }
-    #ha-root .dev-tile .t-unit { font-size:3cqmin; color:var(--ha-label); font-weight:500; margin-top:-0.2cqmin; }
+    #ha-root .dev-tile .t-value.sm { font-size:4.6cqmin; }
+    #ha-root .dev-tile .t-sub { font-size:2.6cqmin; color:var(--ha-label); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     #ha-root .ha-device-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
       color:var(--ha-label); font-size:3.4cqmin; text-align:center; padding:8cqmin; }
 
-    /* reorder buttons (rows: ▲▼ in the row header; tiles: ◀▶ in the tile header) */
-    #ha-root .rb-move {
-      background:rgba(255,255,255,0.04); border:1px solid var(--border,rgba(255,255,255,0.12));
-      color:var(--text-secondary,#b8c2d0); cursor:pointer; border-radius:6px; padding:0;
-      width:26px; height:26px; font-size:0.6rem; line-height:1; flex-shrink:0;
-      display:inline-grid; place-items:center;
-    }
-    #ha-root .rb-move:hover:not(:disabled) { background:rgba(122,162,247,0.16); color:var(--accent,#7aa2f7); border-color:rgba(122,162,247,0.35); }
-    #ha-root .rb-move:focus-visible { outline:none; box-shadow:0 0 0 2px rgba(122,162,247,0.5); }
-    #ha-root .rb-move:disabled { opacity:0.3; cursor:default; }
-    /* keep the tile move group + close button clustered on the right */
-    #ha-root .rb-tile-head .rb-move.tile:first-of-type { margin-left:auto; }
-    #ha-root .rb-tile-head .x { margin-left:6px; }
-
     /* two-column layout: settings LEFT, live preview RIGHT (sticky) */
-    /* align-items defaults to stretch so the preview column grows to the full
-       row height; that gives the sticky preview room to travel while the
-       (usually taller) settings column scrolls. */
     #ha-root .ha-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; }
-    /* Break out of the .content 960px cap so the two equal columns match the
-       centered top-nav tab bar (~1200px), not the full viewport. Capped +
-       viewport-centered via margin (not transform) so the sticky preview keeps
-       working. Only above the single-column stack breakpoint. */
     @media (min-width:901px){
       #ha-root .ha-layout {
         width:min(calc(100vw - 48px), 1200px); max-width:none;
@@ -219,7 +164,7 @@
             <option value="120">2 minutes</option>
             <option value="300">5 minutes</option>
           </select>
-          <div class="field-hint">How often each entity is re-fetched (5 to 300 seconds).</div>
+          <div class="field-hint">How often each entity is re-fetched (5 to 300 seconds). Camera snapshots follow the same interval.</div>
         </div>
       </div>
       <button type="button" class="btn btn-outline full" id="ha_testBtn" onclick="haTestConnection()">Test Connection</button>
@@ -230,18 +175,41 @@
 
   <!-- LAYOUT BUILDER -->
   <div class="card nocollapse">
-    <div class="card-title"><span class="card-title-label">Layout</span><span class="ha-count" id="ha_tileCount">0 / 15 tiles</span></div>
-    <div class="field-hint" style="margin-bottom:14px">Build the page as rows of tiles. Each tile shows one entity attribute. Up to <strong>6 rows</strong>, <strong>4 tiles</strong> per row, <strong>15 tiles</strong> total. Use the row <strong>&#9650;/&#9660;</strong> and tile <strong>&#9664;/&#9654;</strong> buttons to reorder.</div>
-    <details class="ha-defaults" open>
-      <summary class="mini-label">Default colors</summary>
-      <div class="field-hint" style="margin:8px 0 10px">Used by every tile that has no color of its own.</div>
-      <div id="ha_defHost"></div>
-    </details>
-    <div id="ha_rowsHost"></div>
-    <button type="button" class="btn btn-outline full" id="ha_addRowBtn" onclick="haAddRow()" style="margin-top:4px">+ Add Row</button>
+    <div class="card-title"><span class="card-title-label">Dashboard layout</span><span class="ha-count" id="ha_tileCount">0 / 12 tiles</span></div>
+    <div class="field-hint" style="margin-bottom:12px">
+      Drag tiles to move them, use the size buttons to resize (1x1, 2x1, 1x2, 2x2), and click a tile to edit it.
+      The canvas is a fixed 4x4 grid scaled to the 720x720 panel; tiles cannot overlap or leave the grid.
+    </div>
+
+    <div class="row2" style="margin-bottom:10px">
+      <button type="button" class="btn btn-outline sm" id="ha_loadEntitiesBtn" onclick="haLoadEntities(true)">Load entities</button>
+      <button type="button" class="btn btn-primary sm" onclick="haAddTile()">+ Add tile</button>
+    </div>
+
+    <div class="ha-editor" id="ha_editor" ondragover="haGridDragOver(event)" ondrop="haGridDrop(event)">
+      <div class="ha-cell" style="grid-column:1;grid-row:1"></div>
+      <div class="ha-cell" style="grid-column:2;grid-row:1"></div>
+      <div class="ha-cell" style="grid-column:3;grid-row:1"></div>
+      <div class="ha-cell" style="grid-column:4;grid-row:1"></div>
+      <div class="ha-cell" style="grid-column:1;grid-row:2"></div>
+      <div class="ha-cell" style="grid-column:2;grid-row:2"></div>
+      <div class="ha-cell" style="grid-column:3;grid-row:2"></div>
+      <div class="ha-cell" style="grid-column:4;grid-row:2"></div>
+      <div class="ha-cell" style="grid-column:1;grid-row:3"></div>
+      <div class="ha-cell" style="grid-column:2;grid-row:3"></div>
+      <div class="ha-cell" style="grid-column:3;grid-row:3"></div>
+      <div class="ha-cell" style="grid-column:4;grid-row:3"></div>
+      <div class="ha-cell" style="grid-column:1;grid-row:4"></div>
+      <div class="ha-cell" style="grid-column:2;grid-row:4"></div>
+      <div class="ha-cell" style="grid-column:3;grid-row:4"></div>
+      <div class="ha-cell" style="grid-column:4;grid-row:4"></div>
+    </div>
+
+    <div class="ha-inspector empty" id="ha_inspector">Select a tile to edit it.</div>
+    <datalist id="ha_entity_list"></datalist>
   </div>
 
-  <!-- PREVIEW -->
+  <!-- PREVIEW BUTTON -->
   <div class="card nocollapse">
     <div class="field-hint" style="margin-bottom:12px">Shows this layout on the device straight away so you can check it. Nothing is stored until you press Save at the bottom of the page.</div>
     <button type="button" class="btn btn-primary full" id="ha_previewBtn" onclick="haPreviewLayout()">Preview Layout on Device</button>
@@ -251,12 +219,11 @@
 
   <div class="ha-col-preview">
     <div class="ha-sticky">
-      <!-- PREVIEW -->
       <div class="card">
         <div class="card-title"><span class="card-title-label">Preview</span></div>
-        <div class="field-hint" style="margin-bottom:12px">720x720 layout. Each row splits the height evenly; tiles in a row grow to fill the width. Values recolor by threshold, value map, or true/false state. Probe an entity to preview with live values.</div>
+        <div class="field-hint" style="margin-bottom:12px">720x720 preview using the latest entity states the device knows. Load entities to fill in live values.</div>
         <div class="ha-device">
-          <div class="ha-dev-page" id="ha_devPage"></div>
+          <div class="ha-dev-grid" id="ha_devGrid"></div>
           <div class="ha-device-empty" id="ha_devEmpty" style="display:none">No tiles yet</div>
         </div>
       </div>
@@ -266,731 +233,649 @@
 </div>
 
 <script>
-/* Home Assistant tab behavior -- moved out of config_ui.html so this builder
-   code (~19 KB) only downloads when the tab is opened. loadTabFragment()
-   re-creates this node after injecting the markup above (innerHTML alone
-   never runs scripts), which executes it synchronously, before the shell
-   calls populateTab_ha.
-
-   The guard makes a second execution a no-op: a failed fragment load is
-   retried by refetching and reinjecting, and re-running would otherwise
-   reset the builder state mid-edit. Everything below is function-scoped;
-   only the handful of names the shell and this fragment's inline onclick /
-   oninput attributes need are published on window at the bottom.
-
-   Depends on the shell for: $, escHtml, showToast, postJson. */
 (function(){
-  if(window.__haTabJs) return;
-  window.__haTabJs=true;
+  "use strict";
 
-    /* ============================================================
-       Home Assistant tab — settings builder (per-entity tile builder).
-       Uses its own endpoints (/api/ha-config GET/POST, /api/ha-probe GET) so
-       the tiles blob stays off the main /api/config payload. The shell's
-       collectTab_ha is a no-op, so the main Save never touches HA; the HA tab
-       has its own Save button below.
-       Each tile names one entity + attribute; Probe fetches the live entity
-       (GET /api/states/<entity_id> via the device proxy) to build the
-       attribute dropdown and auto-derive label / unit / type.
-       ============================================================ */
+  /* ── constants ─────────────────────────────────────────────────────── */
+  const HA_COLS = 4, HA_ROWS = 4, HA_MAX_TILES = 12;
+  const HA_SIZES = [[1,1],[2,1],[1,2],[2,2]];
+  const HA_DOMAINS = {
+    light:"Light", switch:"Switch", input_boolean:"Input Boolean", button:"Button",
+    climate:"Climate", fan:"Fan", humidifier:"Humidifier", water_heater:"Water Heater",
+    cover:"Cover", alarm_control_panel:"Alarm", media_player:"Media Player",
+    vacuum:"Vacuum", lawn_mower:"Lawn Mower", sensor:"Sensor", binary_sensor:"Binary Sensor",
+    weather:"Weather", camera:"Camera", image:"Image"
+  };
+  const HA_ICONS = ["", "light", "switch", "button", "thermostat", "fan", "droplet",
+                    "blinds", "shield", "music", "robot", "mower", "weather", "camera", "gauge"];
+  const HA_ICON_GLYPH = {
+    light:"💡", switch:"⏻", button:"⏺", thermostat:"🌡", fan:"🌀", droplet:"💧",
+    blinds:"🪟", shield:"🛡", music:"🎵", robot:"🤖", mower:"🌱", weather:"⛅",
+    camera:"📷", gauge:"📈"
+  };
+  const HA_DOMAIN_GLYPH = {
+    light:"💡", switch:"⏻", input_boolean:"⏻", button:"⏺", climate:"🌡", fan:"🌀",
+    humidifier:"💧", water_heater:"🌡", cover:"🪟", alarm_control_panel:"🛡",
+    media_player:"🎵", vacuum:"🤖", lawn_mower:"🌱", sensor:"📈", binary_sensor:"📡",
+    weather:"⛅", camera:"📷", image:"📷"
+  };
+  const HA_ACCENT = {
+    light:"#f59e0b", switch:"#10b981", input_boolean:"#10b981", button:"#22c55e",
+    climate:"#f97316", fan:"#06b6d4", humidifier:"#38bdf8", water_heater:"#f97316",
+    cover:"#8b5cf6", alarm_control_panel:"#ef4444", media_player:"#ec4899",
+    vacuum:"#14b8a6", lawn_mower:"#14b8a6", sensor:"#94a3b8", binary_sensor:"#a78bfa",
+    weather:"#60a5fa", camera:"#3b82f6", image:"#3b82f6"
+  };
 
-    /* threshold color defaults taken from the on-device Default theme */
-    const HA_C_NORMAL="#a3a3a3", HA_C_WARN="#d97706", HA_C_CRIT="#be123c", HA_C_OK="#059669";
-    const HA_MAX_ROWS=6, HA_MAX_PER_ROW=4, HA_MAX_TILES=15;
-    const HA_BOOLISH=new Set(["on","off","open","closed","home","not_home","true","false"]);
-    /* stock fallback per color slot, and the slot labels shown in the UI */
-    const HA_STOCK={cLow:HA_C_NORMAL,cNorm:HA_C_NORMAL,cHigh:HA_C_WARN,tColor:HA_C_OK,fColor:HA_C_CRIT};
-    const HA_DEF_KEYS=[["cLow","Below low"],["cNorm","In range"],["cHigh","Above high"],["tColor","True"],["fColor","False"]];
+  /* ── state ─────────────────────────────────────────────────────────── */
+  let haTiles = [];
+  let haSelectedId = null;
+  let haDragId = null;
+  let haEntities = {};      /* entity_id -> {name, domain, state} */
+  let haEntitiesLoaded = false;
 
-    let haRows=[];             /* [[tile,...],...] builder state */
-    let haDefaults={};         /* page-level color defaults; missing key -> HA_STOCK */
-    let haHealLegacy=false;    /* loaded config predates "defaults": strip baked colors */
-    let haEntities={};         /* entity_id -> last probed {state,attributes} */
-    let haUid=1;
-    const haNextId=()=>haUid++;
-    /* collapse state keyed by row-array / tile identity — survives the rebuilds
-       the builder does on every edit, and is never saved to config */
-    const haCollapsedRows=new WeakSet();
-    const haCollapsedTiles=new WeakSet();
+  const $ = (id) => document.getElementById(id);
+  const uid = () => "t" + Math.random().toString(36).slice(2, 8);
+  const clampInt = (v, lo, hi) => { v = parseInt(v, 10); if (!isFinite(v)) v = lo; return Math.max(lo, Math.min(hi, v)); };
+  const domainOf = (id) => String(id || "").split(".")[0] || "";
+  const humanize = (s) => String(s || "").replace(/[_-]/g, " ").replace(/^\w/, c => c.toUpperCase());
 
-    function haBaseTile(entity_id,attr,label){
-      return {id:haNextId(),entity_id:entity_id,attr:attr||"state",label:label,probed:false,error:false};
-    }
-    /* Tiles carry a color key only as an override; absent means "inherit". */
-    function haNumberTile(entity_id,attr,label,unit,dec,low,high){
-      return Object.assign(haBaseTile(entity_id,attr,label),
-        {type:"number",unit:unit,decimals:dec,low:low,high:high});
-    }
-    function haTextTile(entity_id,attr,label,maps){ return Object.assign(haBaseTile(entity_id,attr,label),{type:"text",maps:maps||[]}); }
-    function haBoolTile(entity_id,attr,label,tText,fText){
-      return Object.assign(haBaseTile(entity_id,attr,label),{type:"bool",tText:tText,fText:fText});
-    }
-    function haDefColor(key){ return haDefaults[key]||HA_STOCK[key]; }
-    /* effective color: tile override -> page default -> stock constant */
-    function haColorOf(t,key){ return t[key]||haDefColor(key); }
-    function haClearColors(t){ HA_DEF_KEYS.forEach(([k])=>{ delete t[k]; }); }
+  function tileById(id){ return haTiles.find(t => t.id === id) || null; }
+  function overlaps(a,b){ return a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h; }
+  function canPlace(x,y,w,h,skipId){
+    if (x < 0 || y < 0 || x+w > HA_COLS || y+h > HA_ROWS) return false;
+    const cand = {x,y,w,h};
+    return !haTiles.some(t => t.id !== skipId && overlaps(t,cand));
+  }
+  function findFree(w,h,skipId){
+    for (let y=0; y+h<=HA_ROWS; y++)
+      for (let x=0; x+w<=HA_COLS; x++)
+        if (canPlace(x,y,w,h,skipId)) return {x,y};
+    return null;
+  }
 
-    function haTileCount(){ return haRows.reduce((n,r)=>n+r.length,0); }
-    function haNum(v){ var n=parseFloat(v); return isFinite(n)?n:0; }
-    function haClampInt(v,lo,hi){ v=parseInt(v,10); if(!isFinite(v)) v=lo; return Math.max(lo,Math.min(hi,v)); }
-    function haTitleCase(s){ return String(s).replace(/[_.]/g," ").replace(/\b\w/g,c=>c.toUpperCase()); }
-    /* sensor.outside_temp -> "Outside Temp" (drop the domain prefix) */
-    function haEntityLocalTitle(entityId){
-      const s=String(entityId);
-      const local=s.includes(".")?s.slice(s.indexOf(".")+1):s;
-      return haTitleCase(local);
-    }
-    function haGetEntity(id){ return haEntities[id]||null; }
-    function haIsUnavailable(v){
-      return typeof v==="string" && (v.toLowerCase()==="unavailable"||v.toLowerCase()==="unknown");
-    }
-    function haRawValue(t){
-      const ent=haGetEntity(t.entity_id);
-      if(!ent) return {notfound:true};
-      if(t.attr==="state") return {value:ent.state};
-      return {value:ent.attributes?ent.attributes[t.attr]:undefined};
-    }
-    function haTruthy(v){
-      if(typeof v==="boolean") return v;
-      if(typeof v==="number") return v!==0;
-      if(typeof v==="string") return !["false","0","no","off","closed","not_home",""].includes(v.trim().toLowerCase());
-      return !!v;
-    }
-    function haDeriveType(v){
-      if(typeof v==="boolean") return "bool";
-      if(typeof v==="string" && HA_BOOLISH.has(v.trim().toLowerCase())) return "bool";
-      if(typeof v==="number") return "number";
-      if(typeof v==="string" && v.trim()!=="" && isFinite(parseFloat(v)) && !haIsUnavailable(v)) return "number";
-      return "text";
-    }
-    /* auto-derived label / unit / type for the tile's entity + attr */
-    function haDeriveDefaults(t){
-      const ent=haGetEntity(t.entity_id);
-      if(!ent) return;
-      const attrs=ent.attributes||{};
-      if(t.attr==="state") t.label=attrs.friendly_name||haEntityLocalTitle(t.entity_id);
-      else t.label=haTitleCase(t.attr);
-      if(t.attr==="state") t.unit=attrs.unit_of_measurement||"";
-      else t.unit=attrs[t.attr+"_unit"]||"";
-      const raw=t.attr==="state"?ent.state:attrs[t.attr];
-      haConvertType(t,haDeriveType(raw));
-    }
+  /* ── entity helpers ────────────────────────────────────────────────── */
+  function haHeaders(){
+    const h = {};
+    const base = $("ha_base"); if (base && base.value.trim()) h["X-HA-BASE"] = base.value.trim();
+    const tok = $("ha_token"); if (tok && tok.value.trim()) h["X-HA-TOKEN"] = tok.value.trim();
+    return h;
+  }
 
-    /* ---- live preview rendering ---- */
-    function haComputeTile(t){
-      const out={label:t.label||haEntityLocalTitle(t.entity_id),value:"--",unit:"",color:HA_C_NORMAL,banner:false};
-      if(t.type==="bool") out.banner=true;
-      const r=haRawValue(t);
-      const raw=r.value;
-      if(r.notfound || raw===undefined || raw===null || haIsUnavailable(raw)) return out;
-      if(t.type==="number"){
-        out.unit=t.unit||"";
-        const n=typeof raw==="number"?raw:parseFloat(raw);
-        if(isFinite(n)){
-          out.value=n.toFixed(haClampInt(t.decimals,0,4));
-          if(n<haNum(t.low)) out.color=haColorOf(t,"cLow");
-          else if(n>haNum(t.high)) out.color=haColorOf(t,"cHigh");
-          else out.color=haColorOf(t,"cNorm");
+  function haLoadEntities(showToastOnDone){
+    const btn = $("ha_loadEntitiesBtn");
+    if (btn){ btn.disabled = true; btn.textContent = "Loading..."; }
+    fetch("/api/ha-entities", { headers: haHeaders() })
+      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(d => {
+        haEntities = {};
+        (d.entities || []).forEach(e => { haEntities[e.entity_id] = e; });
+        haEntitiesLoaded = true;
+        haRenderEntityDatalist();
+        haRenderPreview();
+        if (showToastOnDone) showToast("Loaded " + Object.keys(haEntities).length + " entities", "success");
+      })
+      .catch(e => { if (showToastOnDone) showToast("Could not load entities: " + e.message, "error"); })
+      .finally(() => { if (btn){ btn.disabled = false; btn.textContent = "Load entities"; } });
+  }
+
+  function haRenderEntityDatalist(){
+    const dl = $("ha_entity_list"); if (!dl) return;
+    dl.innerHTML = "";
+    Object.keys(haEntities).sort().forEach(id => {
+      const e = haEntities[id];
+      const o = document.createElement("option");
+      o.value = id;
+      o.label = (e.name || id) + (e.domain ? " · " + e.domain : "");
+      dl.appendChild(o);
+    });
+  }
+
+  function haEntityState(id){
+    const e = haEntities[id];
+    return e ? e.state : "";
+  }
+  function haEntityName(id){
+    const e = haEntities[id];
+    return e ? (e.name || id) : id;
+  }
+  function haLabelFor(t){
+    return t.label || (t.entity_id ? haEntityName(t.entity_id) : "New tile");
+  }
+  function haValueFor(t){
+    const st = haEntityState(t.entity_id);
+    if (!st || st === "unavailable" || st === "unknown") return "--";
+    const d = domainOf(t.entity_id);
+    if (d === "light" || d === "switch" || d === "input_boolean" || d === "fan" ||
+        d === "humidifier" || d === "climate" || d === "water_heater") {
+      return st === "on" ? "On" : (st === "off" ? "Off" : humanize(st));
+    }
+    if (d === "cover") return humanize(st);
+    if (d === "media_player") return humanize(st);
+    if (d === "camera" || d === "image") return "Snapshot";
+    return String(st);
+  }
+  function haSubFor(t){
+    if (!t.entity_id) return "Pick an entity";
+    const d = domainOf(t.entity_id);
+    const e = haEntities[t.entity_id];
+    if (e && e.state === "unavailable") return "Unavailable";
+    if (d === "camera" || d === "image") return "Camera snapshot";
+    if (d === "sensor" || d === "binary_sensor" || d === "weather") return (HA_DOMAINS[d] || d);
+    return HA_DOMAINS[d] || d;
+  }
+  function haGlyphFor(t){
+    if (t.icon && HA_ICON_GLYPH[t.icon]) return HA_ICON_GLYPH[t.icon];
+    return HA_DOMAIN_GLYPH[domainOf(t.entity_id)] || "•";
+  }
+  function haAccentFor(t){
+    if (t.color) return t.color;
+    return HA_ACCENT[domainOf(t.entity_id)] || "#94a3b8";
+  }
+
+  /* ── editor grid ───────────────────────────────────────────────────── */
+  function haRenderGrid(){
+    const host = $("ha_editor"); if (!host) return;
+    /* Remove old tile nodes, keep the 16 cell placeholders. */
+    host.querySelectorAll(".ha-gtile").forEach(n => n.remove());
+
+    haTiles.forEach(t => {
+      const el = document.createElement("div");
+      el.className = "ha-gtile" + (t.id === haSelectedId ? " selected" : "");
+      el.style.gridColumn = (t.x+1) + " / span " + t.w;
+      el.style.gridRow = (t.y+1) + " / span " + t.h;
+      el.draggable = true;
+      el.dataset.id = t.id;
+
+      const head = document.createElement("div"); head.className = "gt-head";
+      const chip = document.createElement("div"); chip.className = "gt-chip";
+      chip.style.background = haAccentFor(t) + "33";
+      chip.style.color = haAccentFor(t);
+      chip.textContent = haGlyphFor(t);
+      const name = document.createElement("div"); name.className = "gt-name";
+      name.textContent = haLabelFor(t);
+      head.appendChild(chip); head.appendChild(name);
+
+      const val = document.createElement("div"); val.className = "gt-value";
+      val.textContent = haValueFor(t);
+      const sub = document.createElement("div"); sub.className = "gt-sub";
+      sub.textContent = haSubFor(t);
+
+      const size = document.createElement("div"); size.className = "gt-size";
+      HA_SIZES.forEach(([w,h]) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = w + "×" + h;
+        if (t.w === w && t.h === h) b.className = "on";
+        b.onclick = (ev) => { ev.stopPropagation(); haResizeTile(t.id, w, h); };
+        size.appendChild(b);
+      });
+
+      el.appendChild(head); el.appendChild(val); el.appendChild(sub); el.appendChild(size);
+      el.onclick = () => { haSelectedId = t.id; haRenderGrid(); haRenderInspector(); };
+      el.ondragstart = (ev) => {
+        haDragId = t.id;
+        ev.dataTransfer.effectAllowed = "move";
+        try { ev.dataTransfer.setData("text/plain", t.id); } catch(e){}
+      };
+      el.ondragend = () => { haDragId = null; };
+      host.appendChild(el);
+    });
+
+    const count = $("ha_tileCount");
+    if (count) {
+      count.textContent = haTiles.length + " / " + HA_MAX_TILES + " tiles";
+      count.classList.toggle("full", haTiles.length >= HA_MAX_TILES);
+    }
+  }
+
+  function haGridDragOver(ev){
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = "move";
+  }
+
+  function haGridDrop(ev){
+    ev.preventDefault();
+    const id = haDragId || (ev.dataTransfer ? ev.dataTransfer.getData("text/plain") : "");
+    const t = tileById(id);
+    if (!t) return;
+    const host = $("ha_editor"); if (!host) return;
+    const r = host.getBoundingClientRect();
+    const pad = 6;
+    const innerW = r.width - pad*2;
+    const cellW = (innerW - 6*3) / 4;
+    const cellH = cellW;
+    let x = Math.floor((ev.clientX - r.left - pad) / (cellW + 6));
+    let y = Math.floor((ev.clientY - r.top - pad) / (cellH + 6));
+    x = clampInt(x, 0, HA_COLS - 1);
+    y = clampInt(y, 0, HA_ROWS - 1);
+    /* Keep the tile inside the grid. */
+    x = Math.min(x, HA_COLS - t.w);
+    y = Math.min(y, HA_ROWS - t.h);
+    if (!canPlace(x, y, t.w, t.h, t.id)) {
+      showToast("That spot overlaps another tile", "error");
+      return;
+    }
+    t.x = x; t.y = y;
+    haRenderGrid(); haRenderPreview();
+  }
+
+  function haResizeTile(id, w, h){
+    const t = tileById(id); if (!t) return;
+    if (t.w === w && t.h === h) return;
+    if (canPlace(t.x, t.y, w, h, t.id)) {
+      t.w = w; t.h = h;
+    } else {
+      const spot = findFree(w, h, t.id);
+      if (!spot) { showToast("No room for a " + w + "×" + h + " tile", "error"); return; }
+      t.x = spot.x; t.y = spot.y; t.w = w; t.h = h;
+    }
+    haRenderGrid(); haRenderPreview();
+  }
+
+  function haMoveTile(id, dx, dy){
+    const t = tileById(id); if (!t) return;
+    const x = t.x + dx, y = t.y + dy;
+    if (!canPlace(x, y, t.w, t.h, t.id)) {
+      showToast("Cannot move the tile there", "error");
+      return;
+    }
+    t.x = x; t.y = y;
+    haRenderGrid(); haRenderPreview();
+  }
+
+  function haAddTile(){
+    if (haTiles.length >= HA_MAX_TILES) { showToast("Tile limit reached", "error"); return; }
+    const spot = findFree(1, 1, null);
+    if (!spot) { showToast("Grid is full", "error"); return; }
+    const t = { id: uid(), entity_id: "", label: "", icon: "", unit: "",
+                attribute: "", color: "", x: spot.x, y: spot.y, w: 1, h: 1 };
+    haTiles.push(t);
+    haSelectedId = t.id;
+    haRenderGrid(); haRenderInspector(); haRenderPreview();
+  }
+
+  function haDeleteTile(id){
+    haTiles = haTiles.filter(t => t.id !== id);
+    if (haSelectedId === id) haSelectedId = null;
+    haRenderGrid(); haRenderInspector(); haRenderPreview();
+  }
+
+  /* ── inspector ─────────────────────────────────────────────────────── */
+  function haRenderInspector(){
+    const host = $("ha_inspector"); if (!host) return;
+    const t = tileById(haSelectedId);
+    if (!t) {
+      host.className = "ha-inspector empty";
+      host.textContent = "Select a tile to edit it.";
+      return;
+    }
+    host.className = "ha-inspector";
+    host.innerHTML = "";
+
+    const title = document.createElement("div");
+    title.className = "mini-label";
+    title.textContent = "Tile settings";
+    host.appendChild(title);
+
+    const entityField = document.createElement("div"); entityField.className = "field";
+    const entityLabel = document.createElement("label"); entityLabel.className = "field-label"; entityLabel.textContent = "Entity ID";
+    const entityInput = document.createElement("input");
+    entityInput.className = "input mono sm"; entityInput.setAttribute("list", "ha_entity_list");
+    entityInput.placeholder = "light.living_room"; entityInput.value = t.entity_id || "";
+    entityInput.oninput = () => {
+      t.entity_id = entityInput.value.trim();
+      if (!t.label) { /* keep empty so the friendly name is used */ }
+      haRenderGrid(); haRenderPreview();
+    };
+    entityInput.onchange = () => {
+      const e = haEntities[t.entity_id];
+      if (e && !t.label) { /* leave label empty: friendly name is the fallback */ }
+      haRenderGrid(); haRenderPreview();
+    };
+    entityField.appendChild(entityLabel); entityField.appendChild(entityInput);
+    host.appendChild(entityField);
+
+    const row1 = document.createElement("div"); row1.className = "row2"; row1.style.marginTop = "10px";
+    row1.appendChild(haMiniInput("Label", t.label || "", v => { t.label = v; haRenderGrid(); haRenderPreview(); }));
+    const iconWrap = document.createElement("div");
+    const iconLab = document.createElement("label"); iconLab.className = "mini-label"; iconLab.textContent = "Icon";
+    const iconSel = document.createElement("select"); iconSel.className = "input sm";
+    HA_ICONS.forEach(k => {
+      const o = document.createElement("option"); o.value = k;
+      o.textContent = k ? k : "Auto (" + (domainOf(t.entity_id) || "domain") + ")";
+      if ((t.icon || "") === k) o.selected = true;
+      iconSel.appendChild(o);
+    });
+    iconSel.onchange = () => { t.icon = iconSel.value; haRenderGrid(); haRenderPreview(); };
+    iconWrap.appendChild(iconLab); iconWrap.appendChild(iconSel);
+    row1.appendChild(iconWrap);
+    host.appendChild(row1);
+
+    const row2 = document.createElement("div"); row2.className = "row2"; row2.style.marginTop = "10px";
+    row2.appendChild(haMiniInput("Unit override", t.unit || "", v => { t.unit = v; haRenderGrid(); haRenderPreview(); }));
+    row2.appendChild(haMiniInput("Attribute (optional)", t.attribute || "", v => { t.attribute = v; haRenderGrid(); haRenderPreview(); }));
+    host.appendChild(row2);
+
+    const row3 = document.createElement("div"); row3.className = "row2"; row3.style.marginTop = "10px";
+    const colorWrap = document.createElement("div");
+    const colorLab = document.createElement("label"); colorLab.className = "mini-label"; colorLab.textContent = "Accent color";
+    const colorRow = document.createElement("div"); colorRow.style.display = "flex"; colorRow.style.gap = "8px"; colorRow.style.alignItems = "center";
+    const color = document.createElement("input"); color.type = "color"; color.className = "swatch";
+    color.value = t.color || haAccentFor(t);
+    color.oninput = () => { t.color = color.value; haRenderGrid(); haRenderPreview(); };
+    const clear = document.createElement("button"); clear.type = "button"; clear.className = "btn btn-outline sm";
+    clear.textContent = "Auto"; clear.onclick = () => { t.color = ""; haRenderInspector(); haRenderGrid(); haRenderPreview(); };
+    colorRow.appendChild(color); colorRow.appendChild(clear);
+    colorWrap.appendChild(colorLab); colorWrap.appendChild(colorRow);
+    row3.appendChild(colorWrap);
+
+    const sizeWrap = document.createElement("div");
+    const sizeLab = document.createElement("label"); sizeLab.className = "mini-label"; sizeLab.textContent = "Size";
+    const sizeRow = document.createElement("div"); sizeRow.style.display = "flex"; sizeRow.style.gap = "6px";
+    HA_SIZES.forEach(([w,h]) => {
+      const b = document.createElement("button"); b.type = "button";
+      b.className = "btn sm " + (t.w === w && t.h === h ? "btn-primary" : "btn-outline");
+      b.textContent = w + "×" + h;
+      b.onclick = () => { haResizeTile(t.id, w, h); haRenderInspector(); };
+      sizeRow.appendChild(b);
+    });
+    sizeWrap.appendChild(sizeLab); sizeWrap.appendChild(sizeRow);
+    row3.appendChild(sizeWrap);
+    host.appendChild(row3);
+
+    /* Position nudge — drag-and-drop is mouse-only, so touch users (and
+     * anyone wanting exact placement) get arrow buttons too. */
+    const posWrap = document.createElement("div");
+    posWrap.style.marginTop = "10px";
+    const posLab = document.createElement("label");
+    posLab.className = "mini-label"; posLab.textContent = "Move";
+    const posRow = document.createElement("div");
+    posRow.style.display = "flex"; posRow.style.gap = "6px";
+    [["↑",0,-1],["↓",0,1],["←",-1,0],["→",1,0]].forEach(([sym,dx,dy]) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "btn btn-outline sm";
+      b.style.flex = "1"; b.textContent = sym;
+      b.onclick = () => haMoveTile(t.id, dx, dy);
+      posRow.appendChild(b);
+    });
+    posWrap.appendChild(posLab); posWrap.appendChild(posRow);
+    host.appendChild(posWrap);
+
+    const del = document.createElement("button"); del.type = "button";
+    del.className = "btn btn-danger full sm"; del.style.marginTop = "12px";
+    del.textContent = "Delete tile";
+    del.onclick = () => haDeleteTile(t.id);
+    host.appendChild(del);
+  }
+
+  function haMiniInput(label, value, onInput){
+    const wrap = document.createElement("div");
+    const l = document.createElement("label"); l.className = "mini-label"; l.textContent = label;
+    const i = document.createElement("input"); i.className = "input sm"; i.value = value || "";
+    i.oninput = () => onInput(i.value);
+    wrap.appendChild(l); wrap.appendChild(i);
+    return wrap;
+  }
+
+  /* ── preview ───────────────────────────────────────────────────────── */
+  function haRenderPreview(){
+    const host = $("ha_devGrid"); if (!host) return;
+    host.innerHTML = "";
+    const empty = $("ha_devEmpty");
+    if (empty) empty.style.display = haTiles.length ? "none" : "flex";
+
+    haTiles.forEach(t => {
+      const el = document.createElement("div");
+      el.className = "dev-tile";
+      el.style.gridColumn = (t.x+1) + " / span " + t.w;
+      el.style.gridRow = (t.y+1) + " / span " + t.h;
+
+      const head = document.createElement("div"); head.className = "t-head";
+      const chip = document.createElement("div"); chip.className = "t-chip";
+      chip.style.background = haAccentFor(t) + "33";
+      chip.style.color = haAccentFor(t);
+      chip.textContent = haGlyphFor(t);
+      const label = document.createElement("div"); label.className = "t-label";
+      label.textContent = haLabelFor(t);
+      head.appendChild(chip); head.appendChild(label);
+
+      const val = document.createElement("div");
+      val.className = "t-value" + ((t.w * t.h) >= 2 ? "" : " sm");
+      val.textContent = haValueFor(t);
+      const sub = document.createElement("div"); sub.className = "t-sub";
+      sub.textContent = haSubFor(t);
+
+      el.appendChild(head); el.appendChild(val); el.appendChild(sub);
+      host.appendChild(el);
+    });
+  }
+
+  function haSyncAll(){
+    haRenderGrid();
+    haRenderInspector();
+    haRenderPreview();
+  }
+
+  /* ── serialize / parse ─────────────────────────────────────────────── */
+  function haSerializeTiles(){
+    return JSON.stringify({
+      version: 2, cols: HA_COLS, rows: HA_ROWS,
+      tiles: haTiles.map(t => {
+        const o = { id: t.id, entity_id: t.entity_id || "", label: t.label || "",
+                    x: t.x, y: t.y, w: t.w, h: t.h };
+        if (t.icon) o.icon = t.icon;
+        if (t.unit) o.unit = t.unit;
+        if (t.attribute) o.attribute = t.attribute;
+        if (t.color) o.color = t.color;
+        return o;
+      })
+    });
+  }
+
+  function haParseTiles(str){
+    haTiles = [];
+    let cfg = null;
+    try { cfg = JSON.parse(str || "{}"); } catch(e) { cfg = null; }
+
+    if (cfg && Array.isArray(cfg.tiles)) {
+      cfg.tiles.forEach((raw, i) => {
+        if (!raw || typeof raw !== "object") return;
+        let w = clampInt(raw.w, 1, 2), h = clampInt(raw.h, 1, 2);
+        if (!HA_SIZES.some(([a,b]) => a === w && b === h)) { w = 1; h = 1; }
+        let x = clampInt(raw.x, 0, HA_COLS - 1);
+        let y = clampInt(raw.y, 0, HA_ROWS - 1);
+        x = Math.min(x, HA_COLS - w);
+        y = Math.min(y, HA_ROWS - h);
+        if (!canPlace(x, y, w, h, null)) {
+          const spot = findFree(w, h, null);
+          if (spot) { x = spot.x; y = spot.y; }
+          else { w = 1; h = 1; const s2 = findFree(1, 1, null); if (s2) { x = s2.x; y = s2.y; } }
         }
-      } else if(t.type==="text"){
-        out.value=String(raw);
-        const hit=(t.maps||[]).find(m=>m.val && m.val.toLowerCase()===String(raw).toLowerCase());
-        out.color=hit?hit.color:HA_C_NORMAL;
-      } else if(t.type==="bool"){
-        const on=haTruthy(raw);
-        out.value=on?(t.tText||"TRUE"):(t.fText||"FALSE");
-        out.color=haColorOf(t,on?"tColor":"fColor");
-      }
-      return out;
-    }
-    function haRenderDevice(){
-      const host=$('ha_devPage'); if(!host) return;
-      host.innerHTML="";
-      haRows.forEach(row=>{
-        const r=document.createElement("div"); r.className="dev-row";
-        row.forEach(t=>{
-          const c=haComputeTile(t);
-          const tile=document.createElement("div"); tile.className="dev-tile"+(c.banner?" banner":"");
-          const lbl=document.createElement("div"); lbl.className="t-label"; lbl.textContent=c.label;
-          const val=document.createElement("div"); val.className="t-value"; val.textContent=c.value;
-          val.style.color=c.value==="--"?"var(--ha-text)":c.color;
-          tile.appendChild(lbl); tile.appendChild(val);
-          if(c.unit && c.value!=="--"){ const u=document.createElement("div"); u.className="t-unit"; u.textContent=c.unit; tile.appendChild(u); }
-          r.appendChild(tile);
+        haTiles.push({
+          id: raw.id || ("t" + (i+1)),
+          entity_id: raw.entity_id || "",
+          label: raw.label || "",
+          icon: raw.icon || "",
+          unit: raw.unit || "",
+          attribute: raw.attribute || "",
+          color: raw.color || "",
+          x, y, w, h
         });
-        host.appendChild(r);
       });
-      var empty=$('ha_devEmpty'); if(empty) empty.style.display=haTileCount()===0?"flex":"none";
-      /* Every edit path (typed fields, add/remove buttons, color swatches)
-         funnels through this repaint, so it is the one place that can tell
-         the shell's save bar about tiles-config dirtiness -- the tiles blob
-         lives outside the main config, invisible to touchedPayload(). */
-      if(typeof checkDirty==='function') checkDirty();
-    }
-    /* Typing only repaints the local preview and drops a stale test result. The
-       device is never handed a half-typed address or token: those fields commit
-       on change (blur / Enter), the interval select stays on the debounce, and
-       the enable toggle applies at once. */
-    function haOnSourceEdit(){
-      haRenderDevice();
-      const st=$('ha_testStatus'); if(st){ st.textContent=""; st.className="probe-status"; }
-    }
-    /* A token pasted with a trailing newline is rejected by the device's header
-       guard and would only show up as an auth failure at poll time, so the
-       field is cleaned on commit: what you see is what gets sent. */
-    function haTrimField(id){ const e=$(id); if(e && e.value!==e.value.trim()) e.value=e.value.trim(); }
-    function haOnSourceCommit(){
-      haTrimField('ha_base'); haTrimField('ha_token');
-      haOnSourceEdit(); if(haLoaded) haPreviewNow(null);
-    }
-    function haOnSourceChange(){ haOnSourceEdit(); haSchedulePreview(); }
-
-    /* ---- builder rendering ---- */
-    /* Page-level default colors. While dragging (oninput) only the preview is
-       redrawn so the open color picker survives; on commit (onchange) the tile
-       list is rebuilt so inheriting swatches show the new color. */
-    function haRenderDefaults(){
-      const host=$('ha_defHost'); if(!host) return;
-      host.innerHTML="";
-      const strip=document.createElement("div"); strip.className="swatch-strip";
-      HA_DEF_KEYS.forEach(([k,lbl])=>{
-        /* no DEFAULT badge here: these are the defaults */
-        const r=haSwatch(lbl,haDefColor(k),v=>{ haDefaults[k]=v; haRenderDevice(); });
-        r.className="swatch-row chip";
-        r.firstChild.onchange=()=>haRenderBuilder();
-        strip.appendChild(r);
-      });
-      host.appendChild(strip);
-      const b=document.createElement("button");
-      b.className="btn btn-outline sm"; b.style.marginTop="10px"; b.textContent="Apply defaults to all tiles";
-      b.onclick=()=>{
-        if(!confirm("Clear the individual colors on every tile so they all follow the defaults?")) return;
-        haRows.forEach(row=>row.forEach(haClearColors)); haSyncAll();
-      };
-      host.appendChild(b);
-    }
-
-    function haRenderBuilder(){
-      const host=$('ha_rowsHost'); if(!host) return;
-      host.innerHTML="";
-      const total=haTileCount();
-      haRows.forEach((row,ri)=>{
-        const rEl=document.createElement("details"); rEl.className="rb-row";
-        rEl.open=!haCollapsedRows.has(row);
-        rEl.ontoggle=()=>{ if(rEl.open) haCollapsedRows.delete(row); else haCollapsedRows.add(row); };
-        const head=document.createElement("summary"); head.className="rb-row-head";
-        head.innerHTML=
-          '<span class="rb-name">Row '+(ri+1)+'</span>'+
-          '<span class="rb-fill">'+row.length+' / '+HA_MAX_PER_ROW+' tiles</span>';
-        const upBtn=document.createElement("button");
-        upBtn.className="rb-move"; upBtn.setAttribute("aria-label","Move row "+(ri+1)+" up");
-        upBtn.innerHTML="&#9650;"; upBtn.disabled=ri===0;
-        upBtn.onclick=(e)=>{ e.stopPropagation(); haMoveRow(ri,-1); };
-        const dnBtn=document.createElement("button");
-        dnBtn.className="rb-move"; dnBtn.setAttribute("aria-label","Move row "+(ri+1)+" down");
-        dnBtn.innerHTML="&#9660;"; dnBtn.disabled=ri===haRows.length-1;
-        dnBtn.onclick=(e)=>{ e.stopPropagation(); haMoveRow(ri,1); };
-        head.appendChild(upBtn); head.appendChild(dnBtn);
-        const del=document.createElement("button");
-        del.className="btn btn-danger sm"; del.textContent="Remove Row";
-        del.onclick=(e)=>{ e.stopPropagation(); haRows.splice(ri,1); haSyncAll(); };
-        head.appendChild(del);
-        rEl.appendChild(head);
-        const tilesEl=document.createElement("div"); tilesEl.className="rb-tiles";
-        row.forEach((t,ti)=>tilesEl.appendChild(haTileEditor(t,ri,ti)));
-        rEl.appendChild(tilesEl);
-        const addTile=document.createElement("button");
-        addTile.className="btn btn-outline sm"; addTile.style.marginTop="10px"; addTile.textContent="+ Add Tile";
-        const canAdd=row.length<HA_MAX_PER_ROW && total<HA_MAX_TILES;
-        addTile.disabled=!canAdd;
-        addTile.onclick=()=>{ const t=haNumberTile("","state","New Tile","",1,0,100); row.push(t); haSyncAll(); };
-        rEl.appendChild(addTile);
-        host.appendChild(rEl);
-      });
-      var addRowBtn=$('ha_addRowBtn'); if(addRowBtn) addRowBtn.disabled=haRows.length>=HA_MAX_ROWS || total>=HA_MAX_TILES;
-      var cnt=$('ha_tileCount');
-      if(cnt){ cnt.textContent=total+' / '+HA_MAX_TILES+' tiles'; cnt.classList.toggle("full",total>=HA_MAX_TILES); }
-    }
-
-    /* summary text: the label, else the source entity plus the attribute when it
-       is not the main state, so two tiles on one entity stay distinguishable; an
-       unset entity always stays visible on a collapsed fresh tile */
-    function haTileTitle(t){
-      if(!t.entity_id) return t.label?(t.label+" <no entity>"):"<no entity>";
-      if(t.label) return t.label;
-      return t.entity_id+((t.attr && t.attr!=="state")?(" - "+t.attr):"");
-    }
-
-    function haTileEditor(t,ri,ti){
-      const el=document.createElement("details"); el.className="rb-tile";
-      el.open=!haCollapsedTiles.has(t);
-      el.ontoggle=()=>{ if(el.open) haCollapsedTiles.delete(t); else haCollapsedTiles.add(t); };
-      const head=document.createElement("summary"); head.className="rb-tile-head";
-      head.innerHTML='<span class="idx">'+(ti+1)+'</span><span class="path-preview">'+escHtml(haTileTitle(t))+'</span>';
-      const setTitle=()=>{ head.querySelector(".path-preview").textContent=haTileTitle(t); };
-      const lBtn=document.createElement("button");
-      lBtn.className="rb-move tile"; lBtn.setAttribute("aria-label","Move tile "+(ti+1)+" left");
-      lBtn.innerHTML="&#9664;"; lBtn.disabled=ti===0;
-      lBtn.onclick=(e)=>{ e.stopPropagation(); haMoveTile(ri,ti,-1); };
-      const rBtn=document.createElement("button");
-      rBtn.className="rb-move tile"; rBtn.setAttribute("aria-label","Move tile "+(ti+1)+" right");
-      rBtn.innerHTML="&#9654;"; rBtn.disabled=ti===haRows[ri].length-1;
-      rBtn.onclick=(e)=>{ e.stopPropagation(); haMoveTile(ri,ti,1); };
-      const x=document.createElement("button");
-      x.className="x"; x.setAttribute("aria-label","Remove tile"); x.innerHTML="&times;";
-      x.onclick=(e)=>{ e.stopPropagation(); haRows[ri].splice(ti,1); haSyncAll(); };
-      head.appendChild(lBtn); head.appendChild(rBtn); head.appendChild(x); el.appendChild(head);
-
-      /* ---- entity_id + Probe, sharing a row with the attribute picker ----
-         .row2 wraps to one column when the card is narrow */
-      const idRow=document.createElement("div"); idRow.className="row2";
-      const pr=document.createElement("div"); pr.className="probe-row";
-      const eIn=document.createElement("input");
-      eIn.className="input mono sm"; eIn.value=t.entity_id||""; eIn.placeholder="sensor.outside_temp";
-      eIn.oninput=()=>{ t.entity_id=eIn.value.trim(); setTitle(); };
-      const probeBtn=document.createElement("button");
-      probeBtn.className="btn btn-primary sm"; probeBtn.textContent="Probe";
-      probeBtn.onclick=()=>haProbeTile(t,probeBtn);
-      pr.appendChild(eIn); pr.appendChild(probeBtn);
-      const eF=haMiniField("Entity ID",pr); eF.style.flex="1.5 1 200px";
-      idRow.appendChild(eF);
-
-      const status=document.createElement("div"); status.className="probe-status";
-      const ent=haGetEntity(t.entity_id);
-      if(t.error){
-        status.classList.add("err");
-        status.innerHTML="&#9888; entity not found — check the ID and that it exists in Home Assistant.";
-      } else if(t.probed && ent){
-        const fn=ent.attributes && ent.attributes.friendly_name;
-        const nAttr=ent.attributes?Object.keys(ent.attributes).length:0;
-        status.classList.add("ok");
-        status.innerHTML="&#10003; "+(fn?escHtml(fn):"(no friendly_name)")+' <span class="dom">· '+(nAttr+1)+' fields available</span>';
-      }
-      /* ---- attribute dropdown (only when we have cached entity data) ---- */
-      if(ent){
-        const aSel=document.createElement("select"); aSel.className="input sm";
-        const keys=["state"].concat(ent.attributes?Object.keys(ent.attributes):[]);
-        keys.forEach(k=>{
-          const o=document.createElement("option"); o.value=k;
-          o.textContent=k==="state"?"state (main value)":k;
-          if(t.attr===k) o.selected=true; aSel.appendChild(o);
+    } else if (cfg && Array.isArray(cfg.rows)) {
+      /* Legacy row-major layout -> 1x1 cells. */
+      let i = 0;
+      cfg.rows.forEach(row => {
+        if (!Array.isArray(row)) return;
+        row.forEach(raw => {
+          if (!raw || typeof raw !== "object" || i >= HA_MAX_TILES) return;
+          const x = i % HA_COLS, y = Math.floor(i / HA_COLS);
+          if (y >= HA_ROWS) return;
+          haTiles.push({
+            id: "t" + (i+1), entity_id: raw.entity_id || "", label: raw.label || "",
+            icon: "", unit: raw.unit || "",
+            attribute: (raw.attr && raw.attr !== "state") ? raw.attr : "",
+            color: "", x, y, w: 1, h: 1
+          });
+          i++;
         });
-        aSel.onchange=()=>{ t.attr=aSel.value; haDeriveDefaults(t); haSyncAll(); };
-        idRow.appendChild(haMiniField("Show",aSel));
-      }
-      el.appendChild(idRow); el.appendChild(status);
-
-      /* fresh, never-probed tile with no cached entity: stop at entity + Probe */
-      if(!t.probed && !ent) return el;
-
-      /* ---- label + type share one row ---- */
-      const metaRow=document.createElement("div"); metaRow.className="row2"; metaRow.style.marginTop="8px";
-      metaRow.appendChild(haMiniField("Label",haInp(t.label,haEntityLocalTitle(t.entity_id)||"Label",v=>{ t.label=v; setTitle(); haRenderDevice(); },"sm")));
-      const sel=document.createElement("select"); sel.className="input sm";
-      [["number","Number"],["text","Text"],["bool","Boolean"]].forEach(([v,lbl])=>{
-        const o=document.createElement("option"); o.value=v; o.textContent=lbl; if(t.type===v) o.selected=true; sel.appendChild(o);
-      });
-      sel.onchange=()=>{ haConvertType(t,sel.value); haSyncAll(); };
-      metaRow.appendChild(haMiniField("Type",sel));
-      el.appendChild(metaRow);
-
-      const tf=document.createElement("div"); tf.className="type-fields";
-      if(t.type==="number") tf.appendChild(haNumberFields(t));
-      else if(t.type==="text") tf.appendChild(haTextFields(t));
-      else tf.appendChild(haBoolFields(t));
-      el.appendChild(tf);
-      return el;
-    }
-
-    function haConvertType(t,type){
-      if(t.type===type) return;
-      t.type=type;
-      if(type==="number"){
-        t.unit=t.unit||""; t.decimals=(t.decimals!=null)?t.decimals:1;
-        t.low=(t.low!=null)?t.low:0; t.high=(t.high!=null)?t.high:100;
-      } else if(type==="text"){ t.maps=t.maps||[]; }
-      else { t.tText=t.tText||"ON"; t.fText=t.fText||"OFF"; }
-    }
-
-    function haMiniField(label,inputEl){
-      const w=document.createElement("div"); w.style.flex="1 1 100px";
-      const l=document.createElement("div"); l.className="mini-label"; l.textContent=label;
-      w.appendChild(l); w.appendChild(inputEl); return w;
-    }
-    function haInp(value,ph,onInput,cls){
-      const i=document.createElement("input"); i.className="input "+(cls||"sm");
-      i.value=(value!=null)?value:""; i.placeholder=ph||""; i.oninput=()=>onInput(i.value); return i;
-    }
-    function haNumInp(value,min,max,step,onInput){
-      const i=document.createElement("input"); i.type="number"; i.className="input sm"; i.value=(value!=null)?value:"";
-      if(min!==undefined) i.min=min; if(max!==undefined) i.max=max; if(step!==undefined) i.step=step;
-      i.oninput=()=>onInput(i.value===""?0:parseFloat(i.value)); return i;
-    }
-    function haSwatch(label,color,onInput){
-      const r=document.createElement("div"); r.className="swatch-row";
-      const c=document.createElement("input"); c.type="color"; c.className="swatch"; c.value=color||HA_C_NORMAL;
-      c.setAttribute("aria-label",label); if(onInput) c.oninput=()=>onInput(c.value);
-      const l=document.createElement("span"); l.className="lab"; l.textContent=label;
-      r.appendChild(c); r.appendChild(l); return r;
-    }
-    /* Tile swatch: shows the effective color, badged "default" while the tile
-       inherits. Picking a color sets the override, the x clears it back to
-       inherit -- both update in place so the color picker stays open. */
-    function haTileSwatch(label,t,key){
-      const r=haSwatch(label,haColorOf(t,key),null);
-      r.className="swatch-row chip";
-      const c=r.firstChild;
-      const badge=document.createElement("span"); badge.className="sw-def"; badge.textContent="default";
-      const x=document.createElement("button"); x.className="sw-reset";
-      x.setAttribute("aria-label","Use the default "+label+" color"); x.innerHTML="&times;";
-      function sync(){
-        c.value=haColorOf(t,key);
-        badge.style.display=t[key]?"none":"";
-        x.style.display=t[key]?"":"none";
-      }
-      c.oninput=()=>{ t[key]=c.value; sync(); haRenderDevice(); };
-      x.onclick=()=>{ delete t[key]; sync(); haRenderDevice(); };
-      r.appendChild(badge); r.appendChild(x); sync(); return r;
-    }
-
-    function haNumberFields(t){
-      const w=document.createElement("div");
-      const row=document.createElement("div"); row.className="row2";
-      row.appendChild(haMiniField("Unit",haInp(t.unit,"unit",v=>{ t.unit=v; haRenderDevice(); },"sm")));
-      row.appendChild(haMiniField("Decimals",haNumInp(t.decimals,0,4,1,v=>{ t.decimals=v; haRenderDevice(); })));
-      w.appendChild(row);
-      const row2=document.createElement("div"); row2.className="row2"; row2.style.marginTop="8px";
-      row2.appendChild(haMiniField("Threshold Low",haNumInp(t.low,-1e6,1e6,"any",v=>{ t.low=v; haRenderDevice(); })));
-      row2.appendChild(haMiniField("Threshold High",haNumInp(t.high,-1e6,1e6,"any",v=>{ t.high=v; haRenderDevice(); })));
-      w.appendChild(row2);
-      const sw=document.createElement("div"); sw.style.marginTop="10px";
-      sw.innerHTML='<div class="mini-label">Colors by threshold</div>';
-      const strip=document.createElement("div"); strip.className="swatch-strip";
-      strip.appendChild(haTileSwatch("Below low",t,"cLow"));
-      strip.appendChild(haTileSwatch("In range",t,"cNorm"));
-      strip.appendChild(haTileSwatch("Above high",t,"cHigh"));
-      sw.appendChild(strip);
-      w.appendChild(sw); return w;
-    }
-    function haTextFields(t){
-      const w=document.createElement("div");
-      w.innerHTML='<div class="mini-label">Value → color (up to 4)</div>';
-      const listHost=document.createElement("div"); w.appendChild(listHost);
-      function drawMaps(){
-        listHost.innerHTML="";
-        (t.maps||[]).forEach((m,i)=>{
-          const r=document.createElement("div"); r.className="map-row";
-          const val=document.createElement("input"); val.className="input sm"; val.value=m.val||""; val.placeholder="Value";
-          val.oninput=()=>{ m.val=val.value; haRenderDevice(); };
-          const right=document.createElement("div"); right.style.display="flex"; right.style.gap="6px"; right.style.alignItems="center";
-          const c=document.createElement("input"); c.type="color"; c.className="swatch"; c.value=m.color||HA_C_NORMAL;
-          c.oninput=()=>{ m.color=c.value; haRenderDevice(); };
-          const x=document.createElement("button"); x.className="btn btn-danger sm"; x.textContent="✕";
-          x.style.minHeight="30px"; x.style.padding="0 10px";
-          x.onclick=()=>{ t.maps.splice(i,1); drawMaps(); haRenderDevice(); };
-          right.appendChild(c); right.appendChild(x);
-          r.appendChild(val); r.appendChild(right); listHost.appendChild(r);
-        });
-        addBtn.disabled=(t.maps||[]).length>=4;
-      }
-      const addBtn=document.createElement("button");
-      addBtn.className="btn btn-outline sm"; addBtn.textContent="+ Add mapping"; addBtn.style.marginTop="4px";
-      addBtn.onclick=()=>{ (t.maps=t.maps||[]).push({val:"",color:HA_C_WARN}); drawMaps(); };
-      w.appendChild(addBtn); drawMaps(); return w;
-    }
-    function haBoolFields(t){
-      const w=document.createElement("div");
-      const row=document.createElement("div"); row.className="row2";
-      row.appendChild(haMiniField("True text",haInp(t.tText,"ON",v=>{ t.tText=v; haRenderDevice(); },"sm")));
-      row.appendChild(haMiniField("False text",haInp(t.fText,"OFF",v=>{ t.fText=v; haRenderDevice(); },"sm")));
-      w.appendChild(row);
-      const sw=document.createElement("div"); sw.className="swatch-strip"; sw.style.marginTop="10px";
-      sw.appendChild(haTileSwatch("True color",t,"tColor"));
-      sw.appendChild(haTileSwatch("False color",t,"fColor"));
-      w.appendChild(sw);
-      const note=document.createElement("div"); note.className="field-hint"; note.style.marginTop="8px";
-      note.textContent="on / off, open / closed, home / not_home, and true / false all map to True / False. An unavailable state renders as --.";
-      w.appendChild(note); return w;
-    }
-
-    /* ---- probe one entity through the device (GET /api/ha-probe?entity=) ---- */
-    function haProbeTile(t,btn){
-      if(!t.entity_id){ showToast('Enter an entity ID first','info'); return; }
-      /* Send the live (possibly unsaved) base URL + token so Probe works before
-       * Save. Sent as request headers, not query params, so the token never
-       * lands in a request-URI log. Device falls back to saved config. */
-      var haHdrs={};
-      var baseEl=$('ha_base'); if(baseEl && baseEl.value.trim()) haHdrs['X-HA-BASE']=baseEl.value.trim();
-      var tokEl=$('ha_token'); if(tokEl && tokEl.value.trim()) haHdrs['X-HA-TOKEN']=tokEl.value.trim();
-      if(btn){ btn.disabled=true; btn.textContent="..."; }
-      fetch('/api/ha-probe?entity='+encodeURIComponent(t.entity_id),{headers:haHdrs})
-        .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
-        .then(ent=>{
-          haEntities[t.entity_id]={state:ent.state,attributes:ent.attributes||{}};
-          t.error=false; t.probed=true; t.attr="state";
-          haDeriveDefaults(t);
-          haSyncAll();
-        })
-        .catch(e=>{ t.probed=true; t.error=true; haRenderBuilder(); showToast('Probe failed: '+e.message,'error'); })
-        .finally(()=>{ if(btn){ btn.disabled=false; btn.textContent="Probe"; } });
-    }
-
-    function haAddRow(){
-      if(haRows.length>=HA_MAX_ROWS || haTileCount()>=HA_MAX_TILES) return;
-      haRows.push([ haNumberTile("","state","New Tile","",1,0,100) ]);
-      haSyncAll();
-    }
-    /* reorder a whole row up (-1) / down (+1); collapse state travels with the
-       row because haCollapsedRows keys on the row-array identity, not index. */
-    function haMoveRow(ri,dir){
-      const ni=ri+dir;
-      if(ni<0||ni>=haRows.length) return;
-      const tmp=haRows[ri]; haRows[ri]=haRows[ni]; haRows[ni]=tmp;
-      haSyncAll();
-    }
-    /* reorder a tile within its row left (-1) / right (+1). */
-    function haMoveTile(ri,ti,dir){
-      const row=haRows[ri]; if(!row) return;
-      const ni=ti+dir;
-      if(ni<0||ni>=row.length) return;
-      const tmp=row[ti]; row[ti]=row[ni]; row[ni]=tmp;
-      haSyncAll();
-    }
-    function haSyncAll(){ haRenderDefaults(); haRenderBuilder(); haRenderDevice(); }
-
-    /* ---- serialize / parse ha_tiles_config ---- */
-    /* only real overrides are written; an absent key means "inherit" */
-    function haPutColors(o,t,keys){ keys.forEach(k=>{ if(t[k]) o[k]=t[k]; }); return o; }
-    /* Adopt saved per-tile colors as overrides. In a legacy config (no top-level
-       "defaults") a value that merely repeats the stock constant was baked in by
-       an older build, never chosen, so it is dropped back to inherit. Once the
-       config carries "defaults" every stored color is a deliberate override and
-       is kept verbatim -- including one set back to a stock color on purpose. */
-    function haAdoptColors(t,src,keys){
-      keys.forEach(k=>{
-        const v=src[k];
-        if(typeof v!=="string" || !v) return;
-        if(haHealLegacy && v.toLowerCase()===HA_STOCK[k].toLowerCase()) return;
-        t[k]=v;
-      });
-      return t;
-    }
-    function haSerializeTiles(){
-      const defaults={};
-      HA_DEF_KEYS.forEach(([k])=>{ defaults[k]=haDefColor(k); });
-      const rows=haRows.map(row=>row.map(t=>{
-        const base={entity_id:t.entity_id||"",attr:t.attr||"state",label:t.label||""};
-        if(t.type==="number"){
-          return haPutColors(Object.assign(base,{type:"number",unit:t.unit||"",
-            decimals:haClampInt(t.decimals,0,4),low:haNum(t.low),high:haNum(t.high)}),t,["cLow","cNorm","cHigh"]);
-        } else if(t.type==="text"){
-          return Object.assign(base,{type:"text",
-            maps:(t.maps||[]).slice(0,4).map(m=>({val:m.val||"",color:m.color||HA_C_NORMAL}))});
-        }
-        return haPutColors(Object.assign(base,{type:"bool",
-          tText:t.tText||"ON",fText:t.fText||"OFF"}),t,["tColor","fColor"]);
-      }));
-      return JSON.stringify({defaults:defaults,rows:rows});
-    }
-    function haParseTiles(str){
-      haRows=[]; haDefaults={};
-      let cfg=null;
-      try{ cfg=JSON.parse(str||"{}"); }catch(e){ cfg=null; }
-      const hasDefs=!!(cfg && cfg.defaults && typeof cfg.defaults==="object");
-      haHealLegacy=!hasDefs;
-      const defs=hasDefs?cfg.defaults:{};
-      HA_DEF_KEYS.forEach(([k])=>{ if(typeof defs[k]==="string" && defs[k]) haDefaults[k]=defs[k]; });
-      const rows=(cfg && Array.isArray(cfg.rows))?cfg.rows:[];
-      rows.slice(0,HA_MAX_ROWS).forEach(row=>{
-        if(!Array.isArray(row)) return;
-        const outRow=[];
-        row.slice(0,HA_MAX_PER_ROW).forEach(t=>{
-          if(!t||typeof t!=="object") return;
-          let tile;
-          if(t.type==="text") tile=haTextTile(t.entity_id||"",t.attr||"state",t.label||"",(t.maps||[]).slice(0,4).map(m=>({val:m.val||"",color:m.color||HA_C_NORMAL})));
-          else if(t.type==="bool") tile=haAdoptColors(haBoolTile(t.entity_id||"",t.attr||"state",t.label||"",t.tText||"ON",t.fText||"OFF"),t,["tColor","fColor"]);
-          else tile=haAdoptColors(haNumberTile(t.entity_id||"",t.attr||"state",t.label||"",t.unit||"",haClampInt(t.decimals,0,4),haNum(t.low),haNum(t.high)),t,["cLow","cNorm","cHigh"]);
-          /* a saved tile is treated as probed so its full editor shows; the
-             attribute dropdown reappears only after a fresh Probe. */
-          tile.probed=true;
-          outRow.push(tile);
-        });
-        haRows.push(outRow);
       });
     }
 
-    /* ---- tab populate / preview / save ----
-       Two ways this page reaches the device:
-         preview:true  -> apply now, store nothing (this tab's own button, the
-                          enable toggle, and the debounced connection-field apply)
-         no flag       -> apply and store (the page-wide Save, through the
-                          window.haCollectAndSave hook below)
-       Dirtiness is derived by comparing the current payload against the one
-       last loaded or stored, so no edit path has to remember to flag it. */
-    let haLoaded=false;     /* populate has run at least once */
-    let haStored="";        /* pristine payload: as last loaded / stored */
-    let haPreviewSent=false;/* device is showing something that is not stored */
-    let haPrevTimer=null;
+    /* De-duplicate ids so the editor can key tiles safely. */
+    const seen = new Set();
+    haTiles.forEach((t, i) => {
+      if (!t.id || seen.has(t.id)) t.id = "t" + (i+1) + "_" + Math.random().toString(36).slice(2,5);
+      seen.add(t.id);
+    });
+    haSelectedId = haTiles.length ? haTiles[0].id : null;
+  }
 
-    function populateTab_ha(data){
-      /* Ignore the main-config blob; load Home Assistant from its own endpoint. */
-      if(!$('ha_rowsHost')) return;  /* fragment not injected yet */
-      haEntities={};
-      fetch('/api/ha-config').then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
-        .then(d=>{
-          if($('ha_enabled')) $('ha_enabled').checked=!!d.ha_enabled;
-          if($('ha_base')) $('ha_base').value=d.ha_base_url||"";
-          if($('ha_token')) $('ha_token').value=d.ha_token||"";
-          if($('ha_interval')) $('ha_interval').value=String(d.ha_update_interval_s||30);
-          haParseTiles(d.ha_tiles_config||"");
-          haSyncAll();
-          haLoaded=true; haStored=JSON.stringify(haPayload(false));
-        })
-        .catch(e=>{ console.error('Load Home Assistant config failed',e); haParseTiles(""); haSyncAll(); });
-    }
+  /* ── tab populate / preview / save ─────────────────────────────────── */
+  let haLoaded = false;
+  let haStored = "";
+  let haPreviewSent = false;
+  let haPrevTimer = null;
 
-    /* Build the /api/ha-config payload from the current form + builder state. */
-    function haPayload(preview){
-      const body={
-        ha_enabled: $('ha_enabled')?!!$('ha_enabled').checked:false,
-        ha_base_url: $('ha_base')?$('ha_base').value.trim():"",
-        ha_token: $('ha_token')?$('ha_token').value.trim():"",
-        ha_update_interval_s: $('ha_interval')?parseInt($('ha_interval').value,10)||30:30,
-        ha_tiles_config: haSerializeTiles()
-      };
-      if(preview) body.preview=true;
-      return body;
-    }
-    /* An immediate preview supersedes any pending debounced one. previewSent is
-       only set once the device has actually accepted the preview, so a failed
-       POST does not arm the unload restore. */
-    function haPreviewNow(okMsg){
-      clearTimeout(haPrevTimer); haPrevTimer=null;
-      return postJson('/api/ha-config',haPayload(true))
-        .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); })
-        .then(()=>{ haPreviewSent=true; if(okMsg) showToast(okMsg,'success'); })
-        .catch(e=>{ showToast('Preview failed: '+e.message,'error'); });
-    }
-    /* A preview lives in the device's RAM until something replaces it: there is
-       no timeout, and the main Discard does not restore tiles. So if the user
-       walks away from unsaved previews, push the pristine config back as one
-       more preview. On unload that has to be sendBeacon (a normal fetch is
-       killed with the page); the Blob type keeps the JSON content-type. */
-    function haRevertPreview(unloading){
-      /* kill a pending debounce first: a timer armed by the keystroke that has
-         not fired yet would otherwise outlive the discard */
-      clearTimeout(haPrevTimer); haPrevTimer=null;
-      if(!haPreviewSent || !haStored) return null;
-      haPreviewSent=false;
-      const body=JSON.parse(haStored); body.preview=true;
-      const json=JSON.stringify(body);
-      if(unloading){
-        if(navigator.sendBeacon) navigator.sendBeacon('/api/ha-config',new Blob([json],{type:'application/json'}));
-        return null;
-      }
-      return postJson('/api/ha-config',body).catch(()=>{});
-    }
-    window.addEventListener('beforeunload',()=>{ haRevertPreview(true); });
-    function haSchedulePreview(){
-      if(!haLoaded) return;
-      clearTimeout(haPrevTimer);
-      haPrevTimer=setTimeout(()=>{ haPreviewNow(null); },600);
-    }
-    function haPreviewLayout(){
-      const btn=$('ha_previewBtn'); if(!btn) return;
-      btn.disabled=true; btn.textContent="Sending...";
-      haPreviewNow('Preview sent to the device - not saved yet')
-        .finally(()=>{ btn.disabled=false; btn.textContent="Preview Layout on Device"; });
-    }
-    /* Page-wide Save hook: a promise that stores this page's whole config
-       (connection fields + tiles + default colors), or null when the tab was
-       never opened or nothing changed since it was loaded. */
-    /* Dirty probe for the shell's checkDirty(): does the current form differ
-       from what was last loaded or stored? Derived, never flagged, so no edit
-       path can forget to set it. */
-    function haIsDirty(){
-      if(!haLoaded || !$('ha_rowsHost')) return false;
-      return JSON.stringify(haPayload(false))!==haStored;
-    }
-    function haCollectAndSave(){
-      /* drop any pending debounced preview: firing it after this save would
-         re-apply unsaved values and race the page-wide config POST */
-      clearTimeout(haPrevTimer); haPrevTimer=null;
-      if(!haLoaded || !$('ha_rowsHost')) return null;
-      const body=haPayload(false);
-      const json=JSON.stringify(body);
-      if(json===haStored) return null;
-      return postJson('/api/ha-config',body).then(r=>{
-        if(!r.ok) throw new Error('Home Assistant: HTTP '+r.status);
-        haStored=json; haPreviewSent=false;
+  function populateTab_ha(data){
+    if (!$("ha_editor")) return;   /* fragment not injected yet */
+    haEntities = {};
+    haEntitiesLoaded = false;
+    fetch("/api/ha-config").then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(d => {
+        if ($("ha_enabled")) $("ha_enabled").checked = !!d.ha_enabled;
+        if ($("ha_base")) $("ha_base").value = d.ha_base_url || "";
+        if ($("ha_token")) $("ha_token").value = d.ha_token || "";
+        if ($("ha_interval")) $("ha_interval").value = String(d.ha_update_interval_s || 30);
+        haParseTiles(d.ha_tiles_config || "");
+        haSyncAll();
+        haLoaded = true;
+        haStored = JSON.stringify(haPayload(false));
+        if ((d.ha_base_url || "").trim()) haLoadEntities(false);
+      })
+      .catch(e => {
+        console.error("Load Home Assistant config failed", e);
+        haParseTiles(""); haSyncAll();
       });
-    }
+  }
 
-    /* Enable-toggle: shows or hides the page on the device right away as a
-       preview; the page-wide Save is what stores it. */
-    function haOnEnabledToggle(){
-      const on=$('ha_enabled')?!!$('ha_enabled').checked:false;
-      haRenderDevice();
-      haPreviewNow(on?'Home Assistant page shown - not saved yet':'Home Assistant page hidden - not saved yet');
-    }
+  function haPayload(preview){
+    const body = {
+      ha_enabled: $("ha_enabled") ? !!$("ha_enabled").checked : false,
+      ha_base_url: $("ha_base") ? $("ha_base").value.trim() : "",
+      ha_token: $("ha_token") ? $("ha_token").value.trim() : "",
+      ha_update_interval_s: $("ha_interval") ? parseInt($("ha_interval").value, 10) || 30 : 30,
+      ha_tiles_config: haSerializeTiles()
+    };
+    if (preview) body.preview = true;
+    return body;
+  }
 
-    /* ---- test the connection without saving it (GET /api/ha-test) ---- */
-    function haTestConnection(){
-      const btn=$('ha_testBtn'), out=$('ha_testStatus');
-      if(!btn||!out) return;
-      /* Send the live (possibly unsaved) base URL + token as headers, same as
-       * Probe, so the token never lands in a request-URI log. */
-      var haHdrs={};
-      var baseEl=$('ha_base'); if(baseEl && baseEl.value.trim()) haHdrs['X-HA-BASE']=baseEl.value.trim();
-      var tokEl=$('ha_token'); if(tokEl && tokEl.value.trim()) haHdrs['X-HA-TOKEN']=tokEl.value.trim();
-      btn.disabled=true; btn.textContent="Testing...";
-      out.className="probe-status"; out.textContent="Testing...";
-      /* The verdict rides in the body, so the body is read whatever the HTTP
-         status is: an "error" key means the request could not even be made
-         (no address configured), not a verdict about the server. */
-      /* A missing verdict body means this display did not answer (or answered
-         with the login page) -- that says nothing about the Home Assistant
-         address, so it gets its own message. */
-      const panelFailed=()=>{
-        out.className="probe-status err";
-        out.textContent="Could not run the test - this display did not answer. Sign in again, then retry.";
-      };
-      fetch('/api/ha-test',{headers:haHdrs})
-        .then(r=>r.json().catch(()=>null))
-        .then(d=>{
-          if(!d || (!d.stage && !d.error)){ panelFailed(); return; }
-          out.classList.add(d.ok?"ok":"err");
-          if(d.error){
-            out.textContent="Enter the Home Assistant address above first";
-          } else if(d.stage==="ok"){
-            out.textContent="Connected - "+(d.location_name||"Home Assistant")+" (HA "+(d.version||"?")+")";
-          } else if(d.stage==="auth"){
-            out.textContent="Auth rejected - check the token";
-          } else if(d.stage==="not_ha"){
-            /* status 200 = reachable but the wrong kind of server; any other
-               status = reachable but nothing useful at that address */
-            out.textContent="Server responded but does not look like Home Assistant"+
-              ((d.status && d.status!==200)?(" (responded with "+d.status+")"):"");
-          } else {
-            out.textContent="Cannot reach server - check the URL";
-          }
-        })
-        .catch(e=>{ panelFailed(); })
-        .finally(()=>{ btn.disabled=false; btn.textContent="Test Connection"; });
-    }
+  function haPreviewNow(okMsg){
+    clearTimeout(haPrevTimer); haPrevTimer = null;
+    return postJson("/api/ha-config", haPayload(true))
+      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
+      .then(() => { haPreviewSent = true; if (okMsg) showToast(okMsg, "success"); })
+      .catch(e => { showToast("Preview failed: " + e.message, "error"); });
+  }
 
-  /* Published for the shell (POPULATE_TAB_FNS looks populateTab_ha up on
-     window at call time) and for the inline handlers in the markup above. */
-  window.populateTab_ha=populateTab_ha;
-  window.haOnSourceChange=haOnSourceChange;
-  window.haOnSourceEdit=haOnSourceEdit;
-  window.haOnSourceCommit=haOnSourceCommit;
-  window.haOnEnabledToggle=haOnEnabledToggle;
-  window.haAddRow=haAddRow;
-  window.haPreviewLayout=haPreviewLayout;
-  window.haTestConnection=haTestConnection;
-  window.haCollectAndSave=haCollectAndSave;
-  window.haIsDirty=haIsDirty;
-  window.haRevertPreview=haRevertPreview;
+  function haRevertPreview(unloading){
+    clearTimeout(haPrevTimer); haPrevTimer = null;
+    if (!haPreviewSent || !haStored) return null;
+    haPreviewSent = false;
+    const body = JSON.parse(haStored); body.preview = true;
+    const json = JSON.stringify(body);
+    if (unloading) {
+      if (navigator.sendBeacon) navigator.sendBeacon("/api/ha-config", new Blob([json], { type: "application/json" }));
+      return null;
+    }
+    return postJson("/api/ha-config", body).catch(() => {});
+  }
+  window.addEventListener("beforeunload", () => { haRevertPreview(true); });
+
+  function haSchedulePreview(){
+    if (!haLoaded) return;
+    clearTimeout(haPrevTimer);
+    haPrevTimer = setTimeout(() => { haPreviewNow(null); }, 600);
+  }
+
+  function haPreviewLayout(){
+    const btn = $("ha_previewBtn"); if (!btn) return;
+    btn.disabled = true; btn.textContent = "Sending...";
+    haPreviewNow("Preview sent to the device - not saved yet")
+      .finally(() => { btn.disabled = false; btn.textContent = "Preview Layout on Device"; });
+  }
+
+  function haIsDirty(){
+    if (!haLoaded || !$("ha_editor")) return false;
+    return JSON.stringify(haPayload(false)) !== haStored;
+  }
+
+  function haCollectAndSave(){
+    clearTimeout(haPrevTimer); haPrevTimer = null;
+    if (!haLoaded || !$("ha_editor")) return null;
+    const body = haPayload(false);
+    const json = JSON.stringify(body);
+    if (json === haStored) return null;
+    return postJson("/api/ha-config", body).then(r => {
+      if (!r.ok) throw new Error("Home Assistant: HTTP " + r.status);
+      haStored = json; haPreviewSent = false;
+    });
+  }
+
+  function haOnEnabledToggle(){
+    const on = $("ha_enabled") ? !!$("ha_enabled").checked : false;
+    haPreviewNow(on ? "Home Assistant page shown - not saved yet" : "Home Assistant page hidden - not saved yet");
+  }
+
+  function haOnSourceEdit(){
+    const st = $("ha_testStatus"); if (st) { st.textContent = ""; st.className = "probe-status"; }
+  }
+  function haOnSourceCommit(){
+    ["ha_base", "ha_token"].forEach(id => { const e = $(id); if (e && e.value !== e.value.trim()) e.value = e.value.trim(); });
+    haSchedulePreview();
+  }
+  function haOnSourceChange(){ haOnSourceEdit(); haSchedulePreview(); }
+
+  function haTestConnection(){
+    const btn = $("ha_testBtn"), out = $("ha_testStatus");
+    if (!btn || !out) return;
+    btn.disabled = true; btn.textContent = "Testing...";
+    out.className = "probe-status"; out.textContent = "Testing...";
+    const panelFailed = () => {
+      out.className = "probe-status err";
+      out.textContent = "Could not run the test - this display did not answer. Sign in again, then retry.";
+    };
+    fetch("/api/ha-test", { headers: haHeaders() })
+      .then(r => r.json().catch(() => null))
+      .then(d => {
+        if (!d || (!d.stage && !d.error)) { panelFailed(); return; }
+        out.classList.add(d.ok ? "ok" : "err");
+        if (d.error) out.textContent = "Enter the Home Assistant address above first";
+        else if (d.stage === "ok") out.textContent = "Connected - " + (d.location_name || "Home Assistant") + " (HA " + (d.version || "?") + ")";
+        else if (d.stage === "auth") out.textContent = "Auth rejected - check the token";
+        else if (d.stage === "not_ha") out.textContent = "Server responded but does not look like Home Assistant" + ((d.status && d.status !== 200) ? (" (responded with " + d.status + ")") : "");
+        else out.textContent = "Cannot reach server - check the URL";
+      })
+      .catch(() => panelFailed())
+      .finally(() => { btn.disabled = false; btn.textContent = "Test Connection"; });
+  }
+
+  /* ── exports for the shell ─────────────────────────────────────────── */
+  window.populateTab_ha = populateTab_ha;
+  window.haOnSourceChange = haOnSourceChange;
+  window.haOnSourceEdit = haOnSourceEdit;
+  window.haOnSourceCommit = haOnSourceCommit;
+  window.haOnEnabledToggle = haOnEnabledToggle;
+  window.haPreviewLayout = haPreviewLayout;
+  window.haTestConnection = haTestConnection;
+  window.haCollectAndSave = haCollectAndSave;
+  window.haIsDirty = haIsDirty;
+  window.haRevertPreview = haRevertPreview;
+  window.haLoadEntities = haLoadEntities;
+  window.haAddTile = haAddTile;
+  window.haGridDragOver = haGridDragOver;
+  window.haGridDrop = haGridDrop;
 })();
 </script>

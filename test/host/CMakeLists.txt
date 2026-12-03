@@ -429,3 +429,14 @@ add_nina_host_test(test_sky_night_math
     SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/test_sky_night_math.c
 )
+
+# ---------------------------------------------------------------------------
+# test_ha_dashboard -- pure schema/grid/domain logic for the Home Assistant
+# dashboard (main/ha_dashboard.c). No ESP-IDF or LVGL dependency: cJSON only,
+# so the web builder and the firmware parse the exact same rules.
+# ---------------------------------------------------------------------------
+add_nina_host_test(test_ha_dashboard
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_ha_dashboard.c
+        ${NINA_REPO_ROOT}/main/ha_dashboard.c
+)

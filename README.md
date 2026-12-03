@@ -402,9 +402,15 @@ Setup: Pages > JSON (URL and optional auth header; the tab fetches a live respon
 
 ### Home Assistant
 
-A tile grid over Home Assistant entity states, fetched per entity from the HA REST API. This is separate from the MQTT integration described under [Web UI](#mqtt-and-home-assistant-discovery), which publishes the display's own controls to Home Assistant.
+A customizable dashboard over Home Assistant entity states, fetched per entity from the HA REST API. This is separate from the MQTT integration described under [Web UI](#mqtt-and-home-assistant-discovery), which publishes the display's own controls to Home Assistant.
 
-Setup: Pages > Home Assistant (base URL and a long-lived access token; the tab tests the connection and previews the tile layout on the device).
+The dashboard is a fixed 4x4 grid scaled to the panel. Each tile is 1x1, 2x1, 1x2 or 2x2; the web editor adds, drags, resizes and deletes tiles with collision and bounds checking, and sets the entity, label, icon, unit, optional attribute and accent colour. Pressing Save stores the layout and rebuilds the LVGL page without a reboot. Home Assistant can be selected as the Home Page, so the dashboard is what the display boots into.
+
+Supported domains: light (toggle + brightness), switch, input_boolean, button, climate and water_heater (toggle + target temperature), fan (toggle + speed), humidifier (toggle + target humidity), cover (open/close + position), alarm_control_panel (explicit arm/disarm), media_player (play/pause), vacuum and lawn_mower (start/pause), sensor, binary_sensor, weather, and camera/image (periodic JPEG snapshots through the HA camera/image proxy, decoded into PSRAM). Unavailable, unknown, unconfigured and offline states render as `--`, `Unavailable`, or a connection overlay instead of blocking the UI.
+
+The page uses REST polling rather than a WebSocket: the poll interval is configurable from 5 to 300 seconds, service calls are sent immediately after a tap, and the device avoids the extra persistent socket and TLS memory a WebSocket would hold. Networking and JSON parsing stay on the HA poll task; the LVGL task only touches widgets.
+
+Setup: Pages > Home Assistant (base URL and a long-lived access token; the tab tests the connection, loads the entity list, previews the layout on the device and saves it).
 
 ---
 

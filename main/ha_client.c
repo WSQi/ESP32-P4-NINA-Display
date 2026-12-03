@@ -1,22 +1,17 @@
 /**
  * @file ha_client.c
- * @brief Home Assistant client for the HA page.
+ * @brief Home Assistant client for the customizable HA dashboard page.
  *
  * Uses http_fetch's shared fetcher. Within ha_client_poll a module-static
  * keep-alive slot (s_conn) is reused across the sequential per-entity fetches.
- * Only ha_poll_task ever calls ha_client_poll, but the slot is also DESTROYED
+ * Only ha_poll_task ever calls ha_client_poll(), but the slot is also DESTROYED
  * from data_update_task when the page is left (a drained-parked slot holds an
  * OPEN socket, and the page-gated poll loop stops running), so conn use is
  * guarded by s_conn_mux -- mirrors octoprint_client.
- * The PUBLIC ha_client_fetch_entity() is a one-shot fetch
- * (conn=NULL) so the /api/ha-probe handler can call it safely from the httpd
- * worker task without touching the poll task's keep-alive slot.
  *
- * Per tile: (entity_id, attr). Fetch GET {base}/api/states/{entity_id} per
- * UNIQUE entity, sequentially, de-duped; resolve every tile's value from the
- * parsed entity (top-level "state" when attr=="state", else attributes.<attr>).
- * Config cache mirrors json_client.c get_tiles_config() (parse-once, invalidate
- * on change), storing a row-major (entity_id, attr) list.
+ * The PUBLIC one-shot fetchers (ha_client_fetch_entity / _fetch_states /
+ * _fetch_config / _fetch_camera) use conn=NULL so the httpd worker task can
+ * call them without touching the poll task's keep-alive slot.
  */
 
 #include "ha_client.h"
@@ -37,57 +32,59 @@ static const char *TAG = "ha_client";
  * truncated -> parse fails -> the tile shows unresolved rather than OOM. */
 #define HA_RESPONSE_BUF_SIZE   262144
 
+/* Full /api/states dump for the builder dropdown (can be several hundred KB on
+ * a busy install). */
+#define HA_STATES_BUF_SIZE     1048576
+
 /* HTTP timeout for HA state requests */
 #define HA_HTTP_TIMEOUT_MS     10000
 
-/* Longest entity_id we store per de-dupe slot. HA entity ids are domain.object
- * and comfortably fit; overlong ids are rejected. */
+/* Longest entity_id we store per de-dupe slot. */
 #define HA_ENTITY_ID_LEN       128
 
-/* Cached parsed tiles_config_json + its source string -- avoids re-parsing and
- * re-walking rows[][] on every poll cycle. */
-static cJSON *s_cached_tiles     = NULL;
-static char  *s_cached_tiles_str = NULL;
+/* Camera snapshot cap: a 720p JPEG is well under 1 MB; reject anything larger
+ * rather than allocate unbounded PSRAM. */
+#define HA_CAMERA_MAX_BYTES    (2u * 1024u * 1024u)
 
-/* Row-major flattened (entity_id, attr) list, rebuilt on cache miss. Each
- * pointer aliases a string inside s_cached_tiles (valid until invalidation). A
- * NULL entity means the tile had no usable entity_id (renders unresolved). A
- * NULL attr defaults to "state" at resolve time. */
-static const char *s_tile_entities[JSON_MAX_TILES];
-static const char *s_tile_attrs[JSON_MAX_TILES];
-static int         s_tile_count = 0;
+/* Service queue depth. A tap that cannot enqueue is dropped with a warning. */
+#define HA_SERVICE_QUEUE_LEN   8
+
+/* Cached parsed layout + its source string -- avoids re-parsing and re-walking
+ * the layout on every poll cycle. */
+static ha_dashboard_t s_cached_layout;
+static char          *s_cached_layout_str = NULL;
+static bool           s_cached_layout_ok = false;
 
 /* Persistent keep-alive slot; lazily created on first poll, destroyed when the
- * HA page is left (see conn_teardown_if_page_left) so the parked OPEN socket
- * does not sit against the ~9-connection ceiling while the page is hidden. */
+ * HA page is left so the parked OPEN socket does not sit against the
+ * ~9-connection ceiling while the page is hidden. */
 static http_fetch_conn_t *s_conn = NULL;
 
 /* Serialises conn-slot destruction against a poll in flight (mirrors
- * octoprint_client). ha_poll_task holds this around the per-entity fetch loop;
- * ha_client_set_page_active() (data_update_task) try-takes it with zero wait
- * to destroy the slot when the page is left while the poll task is asleep --
- * the page-gated loop never runs again, so nobody else would close the socket.
- * Created in ha_client_init(). */
+ * octoprint_client). */
 static SemaphoreHandle_t s_conn_mux = NULL;
 
 /* Page gate for the teardown; written by data_update_task, read here. */
 static _Atomic bool s_page_active = false;
 
+/* Queued service calls (producer: LVGL task, consumer: poll task). */
+static QueueHandle_t s_service_q = NULL;
+
 /* Forward declarations (prototype-before-use under -Werror). */
 static void   conn_teardown_if_page_left(void);
-static bool   cjson_scalar_str(const cJSON *node, char *buf, size_t len);
-static void   invalidate_tiles_config(void);
-static int    get_tiles_config(const char *tiles_config_json);
 static cJSON *fetch_path_core(const char *base_url, const char *token,
                               const char *path, http_fetch_conn_t *conn,
                               int *status_out);
 static cJSON *fetch_entity_core(const char *base_url, const char *token,
                                 const char *entity_id, http_fetch_conn_t *conn);
-static bool   resolve_tile_value(cJSON *entity, const char *attr,
-                                 char *out, size_t out_len);
+static bool   fetch_binary_core(const char *base_url, const char *token,
+                                const char *path, uint8_t **out_buf,
+                                size_t *out_len);
+static bool   call_service_core(const char *base_url, const char *token,
+                                const ha_service_call_t *call);
 
 // =============================================================================
-// Mutex Helpers (mirror json_client_init/lock/unlock)
+// Mutex / queue setup
 // =============================================================================
 
 void ha_client_init(ha_data_t *data) {
@@ -99,14 +96,17 @@ void ha_client_init(ha_data_t *data) {
     data->tile_count = 0;
     data->last_poll_ms = 0;
     data->mutex = xSemaphoreCreateMutex();
-    s_conn_mux = xSemaphoreCreateMutex();
+    if (!s_conn_mux) {
+        s_conn_mux = xSemaphoreCreateMutex();
+    }
+    if (!s_service_q) {
+        s_service_q = xQueueCreate(HA_SERVICE_QUEUE_LEN, sizeof(ha_service_call_t));
+    }
 }
 
 /**
  * Destroy the keep-alive slot once the page has been left. Caller MUST hold
- * s_conn_mux. Two callers cover the two leave windows: the poll's post-fetch
- * check (page left mid-poll) and set_page_active(false) via try-take (poll
- * task asleep, will not run again). No-op while the page is active.
+ * s_conn_mux. No-op while the page is active.
  */
 static void conn_teardown_if_page_left(void) {
     if (atomic_load(&s_page_active)) {
@@ -123,10 +123,6 @@ void ha_client_set_page_active(bool active) {
     if (active) {
         return;
     }
-    /* Zero-wait try-take: if a poll is mid-fetch it owns the slot, and its
-     * post-fetch teardown (which re-reads the flag cleared above) destroys it
-     * instead. Never destroy without this mutex -- a fetch may be mid-flight
-     * on the handle. */
     if (s_conn_mux && xSemaphoreTake(s_conn_mux, 0) == pdTRUE) {
         conn_teardown_if_page_left();
         xSemaphoreGive(s_conn_mux);
@@ -147,240 +143,110 @@ void ha_client_unlock(ha_data_t *data) {
 }
 
 // =============================================================================
-// Scalar extraction -- string/number/bool -> string (mirrors json_client:95-125)
-// =============================================================================
-
-/**
- * Render a scalar cJSON node into @p buf as a string. Returns false (and sets
- * buf to "") for non-scalar nodes (object/array/null) or a NULL node.
- */
-static bool cjson_scalar_str(const cJSON *node, char *buf, size_t len) {
-    if (!buf || len == 0) {
-        return false;
-    }
-    buf[0] = '\0';
-    if (!node) {
-        return false;
-    }
-
-    if (cJSON_IsString(node)) {
-        snprintf(buf, len, "%s", node->valuestring ? node->valuestring : "");
-        return true;
-    }
-
-    if (cJSON_IsNumber(node)) {
-        double val = node->valuedouble;
-        if (val == (double)(int)val) {
-            snprintf(buf, len, "%d", (int)val);
-        } else {
-            snprintf(buf, len, "%.2f", val);
-        }
-        return true;
-    }
-
-    if (cJSON_IsBool(node)) {
-        snprintf(buf, len, "%s", cJSON_IsTrue(node) ? "true" : "false");
-        return true;
-    }
-
-    return false;
-}
-
-// =============================================================================
-// Tiles config cache -- parse-once + row-major (entity_id, attr) list
+// Layout cache -- parse-once, copy out
 // =============================================================================
 
 void ha_client_invalidate_config_cache(void) {
-    invalidate_tiles_config();
-}
-
-static void invalidate_tiles_config(void) {
-    if (s_cached_tiles) {
-        cJSON_Delete(s_cached_tiles);
-        s_cached_tiles = NULL;
+    if (s_cached_layout_str) {
+        heap_caps_free(s_cached_layout_str);
+        s_cached_layout_str = NULL;
     }
-    if (s_cached_tiles_str) {
-        heap_caps_free(s_cached_tiles_str);
-        s_cached_tiles_str = NULL;
-    }
-    for (int i = 0; i < JSON_MAX_TILES; i++) {
-        s_tile_entities[i] = NULL;
-        s_tile_attrs[i] = NULL;
-    }
-    s_tile_count = 0;
+    s_cached_layout_ok = false;
+    memset(&s_cached_layout, 0, sizeof(s_cached_layout));
 }
 
 /**
- * Ensure the tiles config is parsed and the row-major (entity_id, attr) list is
- * built. Returns the number of flattened tiles (0 on empty/parse failure). On a
- * cache hit (config string unchanged) the cached list is reused unchanged.
+ * Parse @p json into @p out, using the module cache when the string is
+ * unchanged. Always fills @p out (empty layout on parse failure). Returns the
+ * tile count.
  */
-static int get_tiles_config(const char *tiles_config_json) {
-    if (!tiles_config_json || tiles_config_json[0] == '\0') {
-        invalidate_tiles_config();
+static int get_layout(const char *json, ha_dashboard_t *out) {
+    if (!out) {
+        return 0;
+    }
+    if (!json || json[0] == '\0') {
+        memset(out, 0, sizeof(*out));
+        out->version = HA_DASH_SCHEMA_VERSION;
+        out->cols = HA_DASH_GRID_COLS;
+        out->rows = HA_DASH_GRID_ROWS;
         return 0;
     }
 
-    /* Cache hit -- config string unchanged. */
-    if (s_cached_tiles && s_cached_tiles_str &&
-        strcmp(s_cached_tiles_str, tiles_config_json) == 0) {
-        return s_tile_count;
+    if (s_cached_layout_ok && s_cached_layout_str &&
+        strcmp(s_cached_layout_str, json) == 0) {
+        *out = s_cached_layout;
+        return out->count;
     }
 
-    /* Cache miss -- invalidate and re-parse. */
-    invalidate_tiles_config();
-
-    s_cached_tiles = cJSON_Parse(tiles_config_json);
-    if (!s_cached_tiles) {
-        ESP_LOGW(TAG, "Failed to parse ha_tiles_config");
-        return 0;
+    ha_dashboard_t parsed;
+    char err[96];
+    if (ha_dashboard_parse(json, &parsed, err, sizeof(err)) != 0) {
+        ESP_LOGW(TAG, "ha_tiles parse failed: %s", err);
+        memset(&parsed, 0, sizeof(parsed));
+        parsed.version = HA_DASH_SCHEMA_VERSION;
+        parsed.cols = HA_DASH_GRID_COLS;
+        parsed.rows = HA_DASH_GRID_ROWS;
     }
 
-    size_t len = strlen(tiles_config_json) + 1;
-    s_cached_tiles_str = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
-    if (!s_cached_tiles_str) {
-        cJSON_Delete(s_cached_tiles);
-        s_cached_tiles = NULL;
-        return 0;
+    size_t len = strlen(json) + 1;
+    char *copy = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    if (copy) {
+        memcpy(copy, json, len);
+        if (s_cached_layout_str) {
+            heap_caps_free(s_cached_layout_str);
+        }
+        s_cached_layout_str = copy;
+        s_cached_layout = parsed;
+        s_cached_layout_ok = true;
     }
-    memcpy(s_cached_tiles_str, tiles_config_json, len);
 
-    /* Flatten rows[][] into a row-major (entity_id, attr) list. */
-    cJSON *rows = cJSON_GetObjectItem(s_cached_tiles, "rows");
-    if (cJSON_IsArray(rows)) {
-        cJSON *row = NULL;
-        cJSON_ArrayForEach(row, rows) {
-            if (s_tile_count >= JSON_MAX_TILES) {
-                break;
-            }
-            if (!cJSON_IsArray(row)) {
-                continue;
-            }
-            cJSON *tile = NULL;
-            cJSON_ArrayForEach(tile, row) {
-                if (s_tile_count >= JSON_MAX_TILES) {
-                    break;
-                }
-                cJSON *ent_item = cJSON_GetObjectItem(tile, "entity_id");
-                const char *ent = NULL;
-                if (cJSON_IsString(ent_item) && ent_item->valuestring[0] != '\0') {
-                    ent = ent_item->valuestring;
-                }
-                cJSON *attr_item = cJSON_GetObjectItem(tile, "attr");
-                const char *attr = NULL;
-                if (cJSON_IsString(attr_item) && attr_item->valuestring[0] != '\0') {
-                    attr = attr_item->valuestring;   /* NULL => "state" at resolve */
-                }
-                s_tile_entities[s_tile_count] = ent;   /* NULL => unresolved slot */
-                s_tile_attrs[s_tile_count] = attr;
-                s_tile_count++;
-            }
+    *out = parsed;
+    return out->count;
+}
+
+// =============================================================================
+// HTTP helpers
+// =============================================================================
+
+static void build_auth_header(const char *token, char *auth, size_t auth_len) {
+    auth[0] = '\0';
+    if (token && token[0] != '\0') {
+        int an = snprintf(auth, auth_len, "Authorization: Bearer %s", token);
+        if (an <= 0 || an >= (int)auth_len) {
+            ESP_LOGW(TAG, "HA auth header truncated");
+            auth[0] = '\0';
         }
     }
-
-    ESP_LOGD(TAG, "HA tiles config cache updated: %d tiles", s_tile_count);
-    return s_tile_count;
 }
 
-// =============================================================================
-// Value resolution -- state or attributes.<attr>
-// =============================================================================
-
-/**
- * Resolve @p attr against a parsed entity JSON into @p out.
- *  - attr NULL/""/"state" (case-insensitive) -> top-level "state".
- *  - otherwise -> attributes.<attr>.
- * Returns false (out set to "") when the node is missing/non-scalar, or when the
- * scalar equals "unavailable"/"unknown" (case-insensitive) -- caller marks the
- * tile unresolved so the renderer shows "--".
- */
-static bool resolve_tile_value(cJSON *entity, const char *attr,
-                               char *out, size_t out_len) {
-    if (out && out_len > 0) {
-        out[0] = '\0';
-    }
-    if (!entity) {
-        return false;
-    }
-
-    const cJSON *node = NULL;
-    if (!attr || attr[0] == '\0' || strcasecmp(attr, "state") == 0) {
-        node = cJSON_GetObjectItem(entity, "state");
-    } else {
-        const cJSON *attrs = cJSON_GetObjectItem(entity, "attributes");
-        if (cJSON_IsObject(attrs)) {
-            node = cJSON_GetObjectItem(attrs, attr);
-        }
-    }
-
-    if (!cjson_scalar_str(node, out, out_len)) {
-        return false;
-    }
-
-    if (strcasecmp(out, "unavailable") == 0 || strcasecmp(out, "unknown") == 0) {
-        out[0] = '\0';
-        return false;
-    }
-    return true;
-}
-
-// =============================================================================
-// Single-entity fetch
-// =============================================================================
-
-/**
- * Fetch GET {base_url}/{path} with Bearer auth. @p path is a root-relative path
- * WITHOUT a leading slash ("api/states/<id>", "api/config"). @p conn may be a
- * keep-alive slot (poll task) or NULL for a one-shot client (httpd handlers).
- * Returns the parsed JSON (caller cJSON_Delete) or NULL on failure.
- *
- * @p status_out (optional) is pre-set to 0 and receives the upstream HTTP status
- * whenever headers were reached, so a caller can tell a transport failure (0)
- * from an auth rejection (401/403) from a 200 whose body would not parse. NULL
- * disables status reporting.
- */
 static cJSON *fetch_path_core(const char *base_url, const char *token,
                               const char *path, http_fetch_conn_t *conn,
                               int *status_out) {
-    if (status_out) {
-        *status_out = 0;
-    }
-    if (!base_url || base_url[0] == '\0' || !path || path[0] == '\0') {
+    if (!base_url || base_url[0] == '\0' || !path) {
         return NULL;
     }
 
-    /* Strip any trailing slash(es) from base so "{base}/{path}" never produces a
-     * double slash. base_url is <=255 chars. */
-    char base[256];
-    size_t blen = strlen(base_url);
+    /* Strip trailing slashes so base + "/" + path never doubles up. */
+    char base[288];
+    size_t blen = strnlen(base_url, sizeof(base) - 1);
     if (blen >= sizeof(base)) {
-        ESP_LOGW(TAG, "HA base_url too long");
-        return NULL;
+        blen = sizeof(base) - 1;
     }
-    memcpy(base, base_url, blen + 1);
+    memcpy(base, base_url, blen);
+    base[blen] = '\0';
     while (blen > 0 && base[blen - 1] == '/') {
         base[--blen] = '\0';
     }
 
-    /* url[512] covers base[<=255] + '/' + path[<=191]. */
-    char url[512];
+    char url[640];
     int un = snprintf(url, sizeof(url), "%s/%s", base, path);
     if (un <= 0 || un >= (int)sizeof(url)) {
         ESP_LOGW(TAG, "HA URL truncated for path %s", path);
         return NULL;
     }
 
-    /* auth[288] covers "Authorization: Bearer " (22) + token[256]. */
     char auth[288];
-    auth[0] = '\0';
-    if (token && token[0] != '\0') {
-        int an = snprintf(auth, sizeof(auth), "Authorization: Bearer %s", token);
-        if (an <= 0 || an >= (int)sizeof(auth)) {
-            ESP_LOGW(TAG, "HA auth header truncated");
-            auth[0] = '\0';
-        }
-    }
-
+    build_auth_header(token, auth, sizeof(auth));
     bool is_https = (strncasecmp(url, "https", 5) == 0);
 
     http_fetch_opts_t opts = {
@@ -422,8 +288,6 @@ static cJSON *fetch_entity_core(const char *base_url, const char *token,
     if (!entity_id || entity_id[0] == '\0') {
         return NULL;
     }
-    /* path[192] covers "api/states/" (11) + the longest entity id the probe
-     * handler accepts (159) + NUL. */
     char path[192];
     int pn = snprintf(path, sizeof(path), "api/states/%s", entity_id);
     if (pn <= 0 || pn >= (int)sizeof(path)) {
@@ -433,10 +297,110 @@ static cJSON *fetch_entity_core(const char *base_url, const char *token,
     return fetch_path_core(base_url, token, path, conn, NULL);
 }
 
+static bool fetch_binary_core(const char *base_url, const char *token,
+                              const char *path, uint8_t **out_buf,
+                              size_t *out_len) {
+    if (!base_url || base_url[0] == '\0' || !path || !out_buf || !out_len) {
+        return false;
+    }
+    *out_buf = NULL;
+    *out_len = 0;
+
+    char base[288];
+    size_t blen = strnlen(base_url, sizeof(base) - 1);
+    if (blen >= sizeof(base)) {
+        blen = sizeof(base) - 1;
+    }
+    memcpy(base, base_url, blen);
+    base[blen] = '\0';
+    while (blen > 0 && base[blen - 1] == '/') {
+        base[--blen] = '\0';
+    }
+
+    char url[640];
+    int un = snprintf(url, sizeof(url), "%s/%s", base, path);
+    if (un <= 0 || un >= (int)sizeof(url)) {
+        ESP_LOGW(TAG, "HA binary URL truncated for path %s", path);
+        return false;
+    }
+
+    char auth[288];
+    build_auth_header(token, auth, sizeof(auth));
+    bool is_https = (strncasecmp(url, "https", 5) == 0);
+
+    http_fetch_binary_opts_t opts = {
+        .timeout_ms = HA_HTTP_TIMEOUT_MS,
+        .use_tls_bundle = is_https,
+        .max_redirects = 3,
+        .max_size = HA_CAMERA_MAX_BYTES,
+        .oversize = HTTP_BIN_OVERSIZE_REJECT,
+        .extra_header = (auth[0] != '\0') ? auth : NULL,
+        .label = "HA camera",
+    };
+
+    esp_err_t err = http_fetch_binary(url, &opts, out_buf, out_len);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "HA camera fetch failed for %s: %s", path, esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+// =============================================================================
+// Public one-shot fetchers
+// =============================================================================
+
 cJSON *ha_client_fetch_entity(const char *base_url, const char *token,
                               const char *entity_id) {
-    /* One-shot (conn=NULL): safe to call from the httpd worker task. */
     return fetch_entity_core(base_url, token, entity_id, NULL);
+}
+
+cJSON *ha_client_fetch_states(const char *base_url, const char *token) {
+    if (!base_url || base_url[0] == '\0') {
+        return NULL;
+    }
+
+    char base[288];
+    size_t blen = strnlen(base_url, sizeof(base) - 1);
+    if (blen >= sizeof(base)) blen = sizeof(base) - 1;
+    memcpy(base, base_url, blen);
+    base[blen] = '\0';
+    while (blen > 0 && base[blen - 1] == '/') base[--blen] = '\0';
+
+    char url[512];
+    int un = snprintf(url, sizeof(url), "%s/api/states", base);
+    if (un <= 0 || un >= (int)sizeof(url)) {
+        return NULL;
+    }
+
+    char auth[288];
+    build_auth_header(token, auth, sizeof(auth));
+    bool is_https = (strncasecmp(url, "https", 5) == 0);
+
+    http_fetch_opts_t opts = {
+        .timeout_ms = HA_HTTP_TIMEOUT_MS,
+        .use_tls_bundle = is_https,
+        .max_redirects = 3,
+        .max_attempts = 1,
+        .max_response_bytes = HA_STATES_BUF_SIZE,
+        .extra_header = (auth[0] != '\0') ? auth : NULL,
+    };
+
+    char *buffer = NULL;
+    size_t total_read = 0;
+    esp_err_t err = http_fetch_text(url, &opts, &buffer, &total_read);
+    if (err != ESP_OK || total_read == 0) {
+        if (buffer) heap_caps_free(buffer);
+        ESP_LOGW(TAG, "HA /api/states fetch failed: %s", esp_err_to_name(err));
+        return NULL;
+    }
+    cJSON *json = cJSON_Parse(buffer);
+    heap_caps_free(buffer);
+    if (!json || !cJSON_IsArray(json)) {
+        if (json) cJSON_Delete(json);
+        return NULL;
+    }
+    return json;
 }
 
 int ha_client_fetch_config(const char *base_url, const char *token,
@@ -444,8 +408,6 @@ int ha_client_fetch_config(const char *base_url, const char *token,
     if (out_json) {
         *out_json = NULL;
     }
-    /* One-shot (conn=NULL): safe from the httpd worker task, and never disturbs
-     * the poll task's keep-alive slot. */
     int status = 0;
     cJSON *json = fetch_path_core(base_url, token, "api/config", NULL, &status);
     if (json) {
@@ -459,31 +421,47 @@ int ha_client_fetch_config(const char *base_url, const char *token,
 }
 
 // =============================================================================
-// Public API -- poll all HA entities
+// Poll -- parse layout, fetch unique entities, project each tile
 // =============================================================================
 
 void ha_client_poll(const char *base_url, const char *token,
                     const char *tiles_config_json, ha_data_t *data) {
-    if (!base_url || base_url[0] == '\0' || !data) {
+    if (!data) {
         return;
     }
 
-    int count = get_tiles_config(tiles_config_json);
-    if (count > JSON_MAX_TILES) {
-        count = JSON_MAX_TILES;
+    ha_dashboard_t layout;
+    int count = get_layout(tiles_config_json, &layout);
+    if (count > HA_DASH_MAX_TILES) {
+        count = HA_DASH_MAX_TILES;
+        layout.count = count;
     }
-    if (count <= 0) {
-        /* No tiles configured -- nothing to fetch, and nothing to reach. The
-         * page must resolve OK and show "No Tiles Configured" rather than sit
-         * on "Connecting to Home Assistant..." forever, so publish a clean
-         * healthy state (ever_ok=true, fail_count=0). Mirrors json_client
-         * leaving connected=true on a successful fetch of 0 tiles. */
+
+    if (!base_url || base_url[0] == '\0') {
+        /* No server configured: publish the layout so the page can show its
+         * "Not Connected" overlay with the right tile count. */
         if (ha_client_lock(data, 100)) {
+            data->layout = layout;
+            data->tile_count = count;
+            data->connected = false;
+            data->fail_count = 0;
+            data->layout_gen++;
+            ha_client_unlock(data);
+        }
+        return;
+    }
+
+    if (count <= 0) {
+        /* No tiles configured -- publish a clean healthy zero-tile state so the
+         * page shows "No Tiles Configured" rather than "Connecting...". */
+        if (ha_client_lock(data, 100)) {
+            data->layout = layout;
+            data->tile_count = 0;
             data->connected = true;
             data->ever_ok = true;
             data->fail_count = 0;
-            data->tile_count = 0;
             data->last_poll_ms = esp_timer_get_time() / 1000;
+            data->layout_gen++;
             ha_client_unlock(data);
         }
         return;
@@ -494,9 +472,6 @@ void ha_client_poll(const char *base_url, const char *token,
     if (s_conn_mux) {
         xSemaphoreTake(s_conn_mux, portMAX_DELAY);
     }
-
-    /* Lazily create the keep-alive slot on first poll. On failure, fall through
-     * with s_conn == NULL -- http_fetch uses a one-shot client per fetch. */
     if (!s_conn) {
         s_conn = http_fetch_conn_create();
         if (!s_conn) {
@@ -504,20 +479,18 @@ void ha_client_poll(const char *base_url, const char *token,
         }
     }
 
-    /* De-dupe unique entity_ids (O(n^2), n<=JSON_MAX_TILES). Each unique entity is fetched
-     * ONCE, sequentially, reusing s_conn; the parsed JSON is reused for every
-     * tile that references it. */
-    char   unique_ids[JSON_MAX_TILES][HA_ENTITY_ID_LEN];
-    cJSON *unique_json[JSON_MAX_TILES];
+    /* De-dupe unique entity_ids (O(n^2), n<=HA_DASH_MAX_TILES). Each unique
+     * entity is fetched ONCE, sequentially, reusing s_conn. */
+    char   unique_ids[HA_DASH_MAX_TILES][HA_ENTITY_ID_LEN];
+    cJSON *unique_json[HA_DASH_MAX_TILES];
     int    unique_count = 0;
     int    fetched_ok = 0;
-
-    for (int i = 0; i < JSON_MAX_TILES; i++) {
+    for (int i = 0; i < HA_DASH_MAX_TILES; i++) {
         unique_json[i] = NULL;
     }
 
     for (int i = 0; i < count; i++) {
-        const char *ent = s_tile_entities[i];
+        const char *ent = layout.tiles[i].entity_id;
         if (!ent || ent[0] == '\0') {
             continue;
         }
@@ -535,79 +508,227 @@ void ha_client_poll(const char *base_url, const char *token,
         if (seen) {
             continue;
         }
-        /* New unique entity -- fetch it now (sequential, keep-alive reuse). */
         snprintf(unique_ids[unique_count], HA_ENTITY_ID_LEN, "%s", ent);
         cJSON *ej = fetch_entity_core(base_url, token, ent, s_conn);
-        unique_json[unique_count] = ej;   /* NULL on failure */
+        unique_json[unique_count] = ej;
         if (ej) {
             fetched_ok++;
         }
         unique_count++;
     }
 
-    /* Conn use ends here. If the page was left mid-poll (set_page_active's
-     * try-take lost to us), destroy the parked slot on the way out. */
     conn_teardown_if_page_left();
     if (s_conn_mux) {
         xSemaphoreGive(s_conn_mux);
     }
 
-    /* Resolve every tile from the de-duped parsed entities into local scratch. */
-    ha_data_t local;
-    memset(&local, 0, sizeof(local));
-    local.mutex = NULL;   /* local scratch -- never locked */
-
+    /* Project every tile into local scratch. */
+    ha_entity_view_t local_views[HA_DASH_MAX_TILES];
+    bool local_valid[HA_DASH_MAX_TILES];
     for (int i = 0; i < count; i++) {
-        const char *ent = s_tile_entities[i];
-        if (!ent || ent[0] == '\0') {
-            local.values[i][0] = '\0';
-            local.resolved[i] = false;
-            continue;
-        }
         cJSON *ej = NULL;
-        for (int u = 0; u < unique_count; u++) {
-            if (strcmp(unique_ids[u], ent) == 0) {
-                ej = unique_json[u];
-                break;
+        const char *ent = layout.tiles[i].entity_id;
+        if (ent && ent[0]) {
+            for (int u = 0; u < unique_count; u++) {
+                if (strcmp(unique_ids[u], ent) == 0) {
+                    ej = unique_json[u];
+                    break;
+                }
             }
         }
-        bool ok = resolve_tile_value(ej, s_tile_attrs[i],
-                                     local.values[i], JSON_TILE_VALUE_LEN);
-        local.resolved[i] = ok;
-        if (!ok) {
-            local.values[i][0] = '\0';
-        }
+        ha_domain_apply_entity(&layout.tiles[i], ej, &local_views[i]);
+        local_valid[i] = (ej != NULL);
     }
-    local.tile_count = count;
 
-    /* Release parsed entities. */
     for (int u = 0; u < unique_count; u++) {
         if (unique_json[u]) {
             cJSON_Delete(unique_json[u]);
         }
     }
 
-    /* Publish under the mutex. connected = at least one entity fetched OK.
-     * A wholly failed poll resolves every tile to "--", so publishing it would
-     * blank the page; keep the last good values/tile_count instead and let the
-     * page render them dimmed (PAGE_CONN_STALE) until fail_count reaches the
-     * DOWN threshold. */
+    /* Publish under the mutex. A wholly failed poll keeps the last good views
+     * so the page can render them dimmed (PAGE_CONN_STALE) until the DOWN
+     * threshold; the layout is always refreshed so a builder edit applies even
+     * while offline. */
     if (ha_client_lock(data, 200)) {
-        data->connected = (fetched_ok > 0);
+        data->layout = layout;
+        data->tile_count = count;
+        data->layout_gen++;
         data->last_poll_ms = esp_timer_get_time() / 1000;
         if (fetched_ok > 0) {
+            data->connected = true;
             data->ever_ok = true;
             data->fail_count = 0;
-            data->tile_count = local.tile_count;
-            memcpy(data->values, local.values, sizeof(data->values));
-            memcpy(data->resolved, local.resolved, sizeof(data->resolved));
-        } else if (data->fail_count < UINT16_MAX) {
-            data->fail_count++;
+            memcpy(data->views, local_views, sizeof(local_views));
+            memcpy(data->view_valid, local_valid, sizeof(local_valid));
+        } else {
+            data->connected = false;
+            if (data->fail_count < UINT16_MAX) {
+                data->fail_count++;
+            }
         }
         ha_client_unlock(data);
         ESP_LOGD(TAG, "HA poll: %d tiles, %d/%d entities OK",
                  count, fetched_ok, unique_count);
     } else {
         ESP_LOGW(TAG, "HA: failed to acquire mutex for data update");
+    }
+}
+
+// =============================================================================
+// Service calls
+// =============================================================================
+
+void ha_client_request_service(const ha_service_call_t *call) {
+    if (!call || !s_service_q) {
+        return;
+    }
+    if (xQueueSend(s_service_q, call, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "HA service queue full; dropping %s.%s for %s",
+                 call->domain, call->service, call->entity_id);
+    }
+}
+
+static bool call_service_core(const char *base_url, const char *token,
+                              const ha_service_call_t *call) {
+    if (!base_url || base_url[0] == '\0' || !call ||
+        call->domain[0] == '\0' || call->service[0] == '\0') {
+        return false;
+    }
+
+    cJSON *body = cJSON_CreateObject();
+    if (!body) {
+        return false;
+    }
+    if (call->entity_id[0]) {
+        cJSON_AddStringToObject(body, "entity_id", call->entity_id);
+    }
+    if (call->has_brightness) {
+        cJSON_AddNumberToObject(body, "brightness", call->brightness);
+    }
+    if (call->has_temperature) {
+        cJSON_AddNumberToObject(body, "temperature", call->temperature);
+    }
+    if (call->has_percentage) {
+        cJSON_AddNumberToObject(body, "percentage", call->percentage);
+    }
+    if (call->has_hvac_mode && call->hvac_mode[0]) {
+        cJSON_AddStringToObject(body, "hvac_mode", call->hvac_mode);
+    }
+    if (call->has_position) {
+        cJSON_AddNumberToObject(body, "position", call->position);
+    }
+
+    char payload[256];
+    bool ok = cJSON_PrintPreallocated(body, payload, sizeof(payload), 0);
+    cJSON_Delete(body);
+    if (!ok) {
+        ESP_LOGW(TAG, "HA service payload too large");
+        return false;
+    }
+
+    char base[288];
+    size_t blen = strnlen(base_url, sizeof(base) - 1);
+    if (blen >= sizeof(base)) blen = sizeof(base) - 1;
+    memcpy(base, base_url, blen);
+    base[blen] = '\0';
+    while (blen > 0 && base[blen - 1] == '/') base[--blen] = '\0';
+
+    char url[640];
+    int un = snprintf(url, sizeof(url), "%s/api/services/%s/%s",
+                      base, call->domain, call->service);
+    if (un <= 0 || un >= (int)sizeof(url)) {
+        return false;
+    }
+
+    char auth[288];
+    build_auth_header(token, auth, sizeof(auth));
+    bool is_https = (strncasecmp(url, "https", 5) == 0);
+
+    http_fetch_opts_t opts = {
+        .timeout_ms = HA_HTTP_TIMEOUT_MS,
+        .use_tls_bundle = is_https,
+        .max_redirects = 0,
+        .max_attempts = 1,
+        .max_response_bytes = 8192,
+        .extra_header = (auth[0] != '\0') ? auth : NULL,
+        .post_body = payload,
+        .content_type = "application/json",
+    };
+
+    char *resp = NULL;
+    size_t resp_len = 0;
+    int status = 0;
+    opts.status_out = &status;
+    esp_err_t err = http_fetch_text(url, &opts, &resp, &resp_len);
+    if (resp) heap_caps_free(resp);
+    if (err != ESP_OK || status < 200 || status >= 300) {
+        ESP_LOGW(TAG, "HA service %s.%s failed (status %d): %s",
+                 call->domain, call->service, status, esp_err_to_name(err));
+        return false;
+    }
+    return true;
+}
+
+int ha_client_process_pending(const char *base_url, const char *token) {
+    if (!s_service_q) {
+        return 0;
+    }
+    int sent = 0;
+    ha_service_call_t call;
+    while (xQueueReceive(s_service_q, &call, 0) == pdTRUE) {
+        if (call_service_core(base_url, token, &call)) {
+            sent++;
+        }
+    }
+    return sent;
+}
+
+// =============================================================================
+// Camera snapshots
+// =============================================================================
+
+void ha_client_poll_cameras(const char *base_url, const char *token,
+                            ha_data_t *data, ha_camera_offer_cb offer,
+                            void *ctx) {
+    if (!data || !offer || !base_url || base_url[0] == '\0') {
+        return;
+    }
+
+    ha_dashboard_t layout;
+    int count = 0;
+    if (ha_client_lock(data, 100)) {
+        layout = data->layout;
+        count = data->tile_count;
+        ha_client_unlock(data);
+    } else {
+        return;
+    }
+    if (count > HA_DASH_MAX_TILES) count = HA_DASH_MAX_TILES;
+
+    for (int i = 0; i < count; i++) {
+        const ha_tile_cfg_t *t = &layout.tiles[i];
+        if (t->domain != HA_DOMAIN_CAMERA && t->domain != HA_DOMAIN_IMAGE) {
+            continue;
+        }
+        if (t->entity_id[0] == '\0') {
+            continue;
+        }
+        /* Camera entities are served from /api/camera_proxy, image entities
+         * from /api/image_proxy. Both return a JPEG; HA redirects to a signed
+         * URL, which fetch_binary_core follows. */
+        const char *proxy = (t->domain == HA_DOMAIN_CAMERA) ? "camera_proxy"
+                                                             : "image_proxy";
+        char path[192];
+        int pn = snprintf(path, sizeof(path), "api/%s/%s", proxy, t->entity_id);
+        if (pn <= 0 || pn >= (int)sizeof(path)) {
+            continue;
+        }
+        uint8_t *jpg = NULL;
+        size_t len = 0;
+        if (fetch_binary_core(base_url, token, path, &jpg, &len) && jpg && len) {
+            offer(t->entity_id, jpg, len, ctx);
+            heap_caps_free(jpg);
+        }
     }
 }

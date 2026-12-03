@@ -788,10 +788,32 @@ static bool ha_poll_once(void *arg) {
 
     /* Only poll when a base URL is configured. */
     if (cfg->ha_base_url[0] != '\0') {
+        /* Apply any tile controls queued by the LVGL task first, so the poll
+         * below reflects the command we just sent. */
+        ha_client_process_pending(cfg->ha_base_url, cfg->ha_token);
         ha_client_poll(cfg->ha_base_url, cfg->ha_token,
                        app_config_get_ha_tiles(), &ha_data);
+        /* Camera snapshots: fetch + decode off the LVGL task, then hand the
+         * decoded frame to the page under the display lock. Only while the HA
+         * page is visible -- a snapshot has no consumer otherwise, and the
+         * JPEG is the largest allocation in this loop. */
+        if (ha_page_active) {
+            ha_client_poll_cameras(cfg->ha_base_url, cfg->ha_token, &ha_data,
+                                   ha_page_camera_offer, NULL);
+        }
     }
     return true; /* no failure signal — retry at interval, matches json */
+}
+
+/* Runs on the HA poll task when the loop parks (page left / disabled). Drain
+ * any control queued just before the user navigated away so the tap is not
+ * lost until the page is reopened. Networking stays off the LVGL task. */
+static void ha_poll_park(void *arg) {
+    (void)arg;
+    const app_config_t *cfg = app_config_get();
+    if (cfg->ha_base_url[0] != '\0') {
+        ha_client_process_pending(cfg->ha_base_url, cfg->ha_token);
+    }
 }
 
 void ha_poll_task(void *arg) {
@@ -813,21 +835,31 @@ void ha_poll_task(void *arg) {
         .interval_ms = config_interval_ms,
         .backoff_initial_ms = 0,
         .backoff_max_ms = 0,
+        .on_park = ha_poll_park,
     };
 
     poll_loop_run(&spec, &interval);
 }
 
 /* Sole spawn path for ha_poll_task — boot and runtime enable both land here.
- * 10240 words (not 6144) gives TLS headroom: an https HA base runs an mbedTLS
- * handshake on this task's stack. */
+ * 16384 words (not 10240) gives TLS handshake headroom AND covers the software
+ * JPEG fallback used by camera snapshots, which runs on this task. */
 void ha_ensure_task_running(void)
 {
     if (!app_config_get()->ha_enabled) return;
 
     static portMUX_TYPE ha_spawn_mux = portMUX_INITIALIZER_UNLOCKED;
     psram_task_ensure(&ha_task_handle, &ha_spawn_mux,
-                      ha_poll_task, "ha", 10240, NULL, 3, 0);
+                      ha_poll_task, "ha", 16384, NULL, 3, 0);
+}
+
+/* Wake the HA poll task so a queued service call is sent now instead of at the
+ * next interval. Safe from any task; no-op before the task exists. */
+void ha_kick_poll(void)
+{
+    if (ha_task_handle) {
+        xTaskNotifyGive(ha_task_handle);
+    }
 }
 
 // =============================================================================

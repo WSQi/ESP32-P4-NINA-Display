@@ -103,6 +103,9 @@ void ha_poll_task(void *arg);
 /** Create the Home Assistant poll task if it isn't already running. Safe to call multiple times. */
 void ha_ensure_task_running(void);
 
+/** Wake the HA poll task so a queued service call is sent immediately. */
+void ha_kick_poll(void);
+
 /** FreeRTOS task: OctoPrint API poller — polls at octoprint_update_interval_s rate. */
 void octoprint_poll_task(void *arg);
 

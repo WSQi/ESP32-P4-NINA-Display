@@ -22,6 +22,7 @@
 
 #include "web_server_internal.h"
 #include "ha_client.h"            /* ha_client_fetch_entity / ha_client_invalidate_config_cache */
+#include "ha_dashboard.h"         /* ha_dashboard_parse (layout validation) */
 #include "ui/nina_ha.h"           /* ha_page_refresh_config */
 #include "ui/nina_dashboard.h"    /* nina_dashboard_set_ha_enabled */
 #include "ui/nina_nav_arbiter.h"  /* nav_arbiter_notify_topology_changed */
@@ -73,6 +74,9 @@ void ha_page_apply_live(bool enabled)
      * (no-op when disabled or already running). */
     if (enabled) {
         ha_ensure_task_running();
+        /* Preview/save just rebuilt the page from RAM config; fetch now so the
+         * new tiles get values instead of sitting at "--" until the interval. */
+        ha_kick_poll();
     }
 }
 
@@ -139,6 +143,22 @@ esp_err_t ha_config_post_handler(httpd_req_t *req)
         !validate_string_len(root, "ha_tiles_config", HA_TILES_CONFIG_MAX)) {
         cJSON_Delete(root);
         return send_400(req, "Home Assistant field too long");
+    }
+    /* Validate the layout before it can reach NVS. ha_dashboard_parse accepts
+     * both the current grid schema and legacy row layouts (migrating the
+     * latter), and rejects overlaps, out-of-bounds cells and unsupported tile
+     * sizes. */
+    cJSON *layout_item = cJSON_GetObjectItem(root, "ha_tiles_config");
+    if (cJSON_IsString(layout_item) && layout_item->valuestring &&
+        layout_item->valuestring[0] != '\0') {
+        ha_dashboard_t layout;
+        char err[96];
+        if (ha_dashboard_parse(layout_item->valuestring, &layout, err, sizeof(err)) != 0) {
+            cJSON_Delete(root);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "Invalid HA layout: %.90s", err);
+            return send_400(req, msg);
+        }
     }
     /* A base URL, when present, must be an http(s) URL. Empty clears it. */
     cJSON *base_item = cJSON_GetObjectItem(root, "ha_base_url");
@@ -386,6 +406,85 @@ esp_err_t ha_test_get_handler(httpd_req_t *req)
     if (upstream) {
         cJSON_Delete(upstream);
     }
+
+    return send_json_response(req, root);
+}
+
+/**
+ * @brief GET /api/ha-entities -- the entity list for the dashboard builder.
+ *
+ * Fetches GET {base}/api/states through the device (so the token never reaches
+ * the browser) and returns a compact array:
+ *   {"entities":[{"entity_id","name","domain","state"}, ...]}
+ * Honours X-HA-BASE / X-HA-TOKEN like Probe/Test so the builder can load the
+ * list before Save. Capped so a huge install cannot exhaust memory.
+ */
+esp_err_t ha_entities_get_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+
+    char base[HA_BASE_BUF];
+    char token[HA_TOKEN_BUF];
+    if (!ha_resolve_credentials(req, base, token)) {
+        return ESP_FAIL;   /* 500 already sent */
+    }
+    if (base[0] == '\0') {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Home Assistant base URL not configured\"}", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
+
+    cJSON *states = ha_client_fetch_states(base, token);
+    if (!states) {
+        httpd_resp_set_status(req, "502 Bad Gateway");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Could not read entities from Home Assistant\"}", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        cJSON_Delete(states);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    cJSON *arr = cJSON_AddArrayToObject(root, "entities");
+    if (!arr) {
+        cJSON_Delete(states);
+        cJSON_Delete(root);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    const int max_entities = 600;
+    int n = 0;
+    cJSON *e = NULL;
+    cJSON_ArrayForEach(e, states) {
+        if (n >= max_entities) break;
+        if (!cJSON_IsObject(e)) continue;
+        cJSON *eid = cJSON_GetObjectItem(e, "entity_id");
+        if (!cJSON_IsString(eid) || !eid->valuestring || !strchr(eid->valuestring, '.')) {
+            continue;
+        }
+        cJSON *attrs = cJSON_GetObjectItem(e, "attributes");
+        cJSON *fn = attrs ? cJSON_GetObjectItem(attrs, "friendly_name") : NULL;
+        cJSON *st = cJSON_GetObjectItem(e, "state");
+
+        cJSON *item = cJSON_CreateObject();
+        if (!item) break;
+        cJSON_AddStringToObject(item, "entity_id", eid->valuestring);
+        cJSON_AddStringToObject(item, "name",
+                                (cJSON_IsString(fn) && fn->valuestring && fn->valuestring[0])
+                                    ? fn->valuestring : eid->valuestring);
+        cJSON_AddStringToObject(item, "domain",
+                                ha_domain_name(ha_domain_from_entity(eid->valuestring)));
+        cJSON_AddStringToObject(item, "state",
+                                (cJSON_IsString(st) && st->valuestring) ? st->valuestring : "");
+        cJSON_AddItemToArray(arr, item);
+        n++;
+    }
+    cJSON_Delete(states);
 
     return send_json_response(req, root);
 }

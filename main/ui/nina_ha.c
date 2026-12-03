@@ -1,96 +1,937 @@
 /**
  * @file nina_ha.c
- * @brief Home Assistant page — thin adapter over the shared nina_tile_grid renderer.
+ * @brief Home Assistant dashboard page — customizable 4x4 absolute grid.
  *
- * Mirrors nina_json.c 1:1. The row-based tile grid (layout, parse, build,
- * render, threshold/color logic, empty-state overlay) lives in nina_tile_grid.c
- * and is source-agnostic. This file keeps the page's public API (nina_ha.h) and
- * owns only the HA-specific overlay-state decisions (reads cfg->ha_base_url and
- * runs the shared page_conn_eval over the poller's connection counters) and the
- * tile-grid handle. ha_client.c (the entity/attr resolver) is a separate module.
+ * The page renders the layout from main/ha_dashboard.c (shared with the web
+ * builder and the host tests). Each tile is a bento card placed on a fixed 4x4
+ * grid scaled to the panel: sizes are 1x1, 2x1, 1x2 and 2x2, and the saved
+ * layout guarantees no overlap or out-of-bounds cells.
  *
- * All LVGL calls run under the display lock held by the caller; this module
- * never takes the lock itself.
+ * Per-domain widgets: toggle domains (light/switch/input_boolean/fan/
+ * humidifier/climate/water_heater) react to a tile tap; button fires press;
+ * cover opens/closes; media_player plays/pauses; vacuum/mower starts/pauses.
+ * Lights, fans, covers and humidifiers get a slider on tiles with room for one.
+ * Climate/water_heater get target-temperature +/- buttons on 2x2 tiles.
+ * Cameras/images show a periodic JPEG snapshot decoded into PSRAM.
+ *
+ * Threading: every LVGL call here runs under the display lock held by the
+ * caller, except ha_page_camera_offer(), which is called from the HA poll task
+ * and takes the display lock itself. Service calls are queued (never executed
+ * on the LVGL task); the poll task drains them.
  */
 
 #include "nina_ha.h"
-#include "nina_tile_grid.h"
-#include "nina_empty_state.h"   /* ICON_CLOUD_OFF */
-#include "page_conn.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+
 #include "app_config.h"
+#include "display_defs.h"
+#include "jpeg_utils.h"
+#include "nina_dashboard_internal.h"  /* current_theme, OUTER_PADDING, screen_size() */
+#include "nina_empty_state.h"
+#include "page_conn.h"
+#include "tasks.h"                     /* ha_kick_poll */
+#include "themes.h"
+#include "ui_helpers.h"
+#include "ui_round.h"
+#include "ui_styles.h"
+#include "bsp/esp-bsp.h"               /* bsp_display_lock / bsp_display_unlock */
+#include "bsp/display.h"
 
-static nina_tile_grid_t *s_grid = NULL;
-static lv_obj_t         *s_ha_root = NULL;
+static const char *TAG = "nina_ha";
 
-/* ── Page creation ────────────────────────────────────────────────────── */
+#define HA_COLS       4
+#define HA_ROWS       4
+#define HA_GAP        12
 
-lv_obj_t *ha_page_create(lv_obj_t *parent) {
-    s_grid = nina_tile_grid_create(parent, app_config_get_ha_tiles(),
-                                   ICON_CLOUD_OFF, "Not Connected",
-                                   "Enter your Home Assistant address and token.");
-    s_ha_root = nina_tile_grid_get_root(s_grid);
-    return s_ha_root;
+#define HA_TILE_PAD   12
+#define HA_CHIP_SIZE  30
+
+/* Per-domain accent used by the icon chip and the value when the tile has no
+ * explicit colour. Matches the design's coloured chips on a dark bento. */
+static uint32_t domain_accent(ha_domain_t domain) {
+    switch (domain) {
+    case HA_DOMAIN_LIGHT:        return 0xf59e0b;  /* amber   */
+    case HA_DOMAIN_SWITCH:
+    case HA_DOMAIN_INPUT_BOOLEAN:return 0x10b981;  /* emerald */
+    case HA_DOMAIN_BUTTON:       return 0x22c55e;  /* green   */
+    case HA_DOMAIN_CLIMATE:
+    case HA_DOMAIN_WATER_HEATER: return 0xf97316;  /* orange  */
+    case HA_DOMAIN_FAN:          return 0x06b6d4;  /* cyan    */
+    case HA_DOMAIN_HUMIDIFIER:   return 0x38bdf8;  /* sky     */
+    case HA_DOMAIN_COVER:        return 0x8b5cf6;  /* violet  */
+    case HA_DOMAIN_ALARM:        return 0xef4444;  /* red     */
+    case HA_DOMAIN_MEDIA_PLAYER: return 0xec4899;  /* pink    */
+    case HA_DOMAIN_VACUUM:
+    case HA_DOMAIN_LAWN_MOWER:   return 0x14b8a6;  /* teal    */
+    case HA_DOMAIN_WEATHER:      return 0x60a5fa;  /* blue    */
+    case HA_DOMAIN_CAMERA:
+    case HA_DOMAIN_IMAGE:        return 0x3b82f6;  /* blue    */
+    case HA_DOMAIN_BINARY_SENSOR:return 0xa78bfa;  /* lilac   */
+    case HA_DOMAIN_SENSOR:
+    case HA_DOMAIN_UNKNOWN:
+    default:                     return 0x94a3b8;  /* slate   */
+    }
 }
 
-/* ── Update ───────────────────────────────────────────────────────────── */
+/* Map the schema's icon key (which defaults to the domain name) onto a built-in
+ * LVGL symbol. The firmware's generated Material font only covers the idle
+ * state glyphs, so the built-in Montserrat symbol set is the safe choice. */
+static const char *symbol_for_icon(const char *icon, ha_domain_t domain) {
+    const char *k = (icon && icon[0]) ? icon : ha_icon_for_domain(domain);
+    if (strcmp(k, "light") == 0 || strcmp(k, "switch") == 0) return LV_SYMBOL_POWER;
+    if (strcmp(k, "button") == 0) return LV_SYMBOL_OK;
+    if (strcmp(k, "thermostat") == 0) return LV_SYMBOL_SETTINGS;
+    if (strcmp(k, "fan") == 0) return LV_SYMBOL_REFRESH;
+    if (strcmp(k, "droplet") == 0) return LV_SYMBOL_TINT;
+    if (strcmp(k, "blinds") == 0) return LV_SYMBOL_DIRECTORY;
+    if (strcmp(k, "shield") == 0) return LV_SYMBOL_WARNING;
+    if (strcmp(k, "music") == 0) return LV_SYMBOL_AUDIO;
+    if (strcmp(k, "robot") == 0 || strcmp(k, "mower") == 0) return LV_SYMBOL_REFRESH;
+    if (strcmp(k, "weather") == 0) return LV_SYMBOL_TINT;
+    if (strcmp(k, "camera") == 0) return LV_SYMBOL_IMAGE;
+    if (strcmp(k, "gauge") == 0) return LV_SYMBOL_LIST;
+    return LV_SYMBOL_LIST;
+}
 
-void ha_page_update(const ha_data_t *data) {
-    if (!s_grid || !data) {
+static inline uint32_t theme_text(int gb) {
+    return current_theme ? app_config_apply_brightness(current_theme->text_color, gb) : 0xa3a3a3;
+}
+static inline uint32_t theme_label(int gb) {
+    return current_theme ? app_config_apply_brightness(current_theme->label_color, gb) : 0x6b7280;
+}
+
+static inline void set_text_if_changed(lv_obj_t *lbl, const char *text) {
+    if (!lbl) return;
+    const char *cur = lv_label_get_text(lbl);
+    if (!cur || strcmp(cur, text) != 0) {
+        lv_label_set_text(lbl, text);
+    }
+}
+static inline void set_color_if_changed(lv_obj_t *obj, uint32_t *cached, uint32_t color) {
+    if (!obj || !cached || *cached == color) return;
+    *cached = color;
+    lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
+}
+
+/* ── Widget storage ───────────────────────────────────────────────────── */
+
+typedef struct {
+    lv_obj_t *tile;
+    lv_obj_t *chip;
+    lv_obj_t *icon;
+    lv_obj_t *label;
+    lv_obj_t *pill;
+    lv_obj_t *value;
+    lv_obj_t *unit;
+    lv_obj_t *secondary;
+    lv_obj_t *slider;
+    lv_obj_t *temp_row;
+    lv_obj_t *temp_value;
+    lv_obj_t *img;
+    lv_obj_t *cam_hint;
+    lv_obj_t *alarm_btn;
+    lv_obj_t *alarm_lbl;
+
+    lv_image_dsc_t dsc;
+    uint8_t       *pixels;
+    bool           has_pixels;
+
+    ha_tile_cfg_t     cfg;
+    ha_entity_view_t  view;
+    bool              view_valid;
+
+    uint32_t cached_value_color;
+    uint32_t cached_accent;
+    int      w, h;
+} ha_tile_w_t;
+
+static lv_obj_t *s_root = NULL;
+static lv_obj_t *s_grid = NULL;
+static lv_obj_t *s_overlay = NULL;
+static lv_obj_t *s_stale_lbl = NULL;
+static bool      s_stale = false;
+
+static ha_dashboard_t s_layout;
+static ha_tile_w_t    s_tiles[HA_DASH_MAX_TILES];
+static int            s_tile_count = 0;
+
+/* Layout-generation guard. ha_page_refresh_config() rebuilds from the RAM
+ * config the moment a preview/save lands, but the last published ha_data_t may
+ * still describe the PREVIOUS layout until the poll task catches up. Without
+ * this, the periodic ha_page_update() would see the (stale) poll snapshot
+ * differ from s_layout and rebuild the old layout right over the new one.
+ * Only a payload from a NEWER generation may re-sync the widget tree. */
+static uint32_t s_seen_gen = 0;
+static bool     s_refresh_applied = false;
+
+/* ── Service-call helpers ─────────────────────────────────────────────── */
+
+static void queue_service(ha_domain_t domain, const char *service,
+                          const char *entity_id) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.domain, sizeof(call.domain), "%s", ha_domain_name(domain));
+    snprintf(call.service, sizeof(call.service), "%s", service);
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    ha_client_request_service(&call);
+    ha_kick_poll();
+}
+
+/* ── Tile callbacks ───────────────────────────────────────────────────── */
+
+static void tile_clicked_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+
+    const ha_domain_info_t *info = ha_domain_info(tw->cfg.domain);
+    const char *service = NULL;
+
+    switch (tw->cfg.domain) {
+    case HA_DOMAIN_COVER:
+        service = tw->view.on ? "close_cover" : "open_cover";
+        break;
+    case HA_DOMAIN_MEDIA_PLAYER:
+        service = tw->view.on ? "media_pause" : "media_play";
+        break;
+    case HA_DOMAIN_VACUUM:
+        service = tw->view.on ? "pause" : "start";
+        break;
+    case HA_DOMAIN_LAWN_MOWER:
+        service = tw->view.on ? "pause" : "start_mowing";
+        break;
+    case HA_DOMAIN_ALARM:
+        return;   /* never disarm on a stray tap */
+    default:
+        if (info->primary_service[0] != '\0') {
+            service = info->primary_service;
+        }
+        break;
+    }
+    if (!service || !service[0]) return;
+    queue_service(tw->cfg.domain, service, tw->cfg.entity_id);
+}
+
+static void slider_released_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_target(e);
+    if (!tw || !slider || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+
+    int pct = (int)lv_slider_get_value(slider);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", tw->cfg.entity_id);
+
+    switch (tw->cfg.domain) {
+    case HA_DOMAIN_LIGHT:
+        snprintf(call.domain, sizeof(call.domain), "light");
+        if (pct <= 0) {
+            snprintf(call.service, sizeof(call.service), "turn_off");
+        } else {
+            snprintf(call.service, sizeof(call.service), "turn_on");
+            call.has_brightness = true;
+            call.brightness = (pct * 255) / 100;
+        }
+        break;
+    case HA_DOMAIN_FAN:
+        snprintf(call.domain, sizeof(call.domain), "fan");
+        snprintf(call.service, sizeof(call.service), "set_percentage");
+        call.has_percentage = true;
+        call.percentage = pct;
+        break;
+    case HA_DOMAIN_COVER:
+        snprintf(call.domain, sizeof(call.domain), "cover");
+        snprintf(call.service, sizeof(call.service), "set_cover_position");
+        call.has_position = true;
+        call.position = pct;
+        break;
+    case HA_DOMAIN_HUMIDIFIER:
+        snprintf(call.domain, sizeof(call.domain), "humidifier");
+        snprintf(call.service, sizeof(call.service), "set_humidity");
+        call.has_percentage = true;
+        call.percentage = pct;
+        break;
+    default:
+        return;
+    }
+    ha_client_request_service(&call);
+    ha_kick_poll();
+}
+
+static void temp_step(ha_tile_w_t *tw, float delta) {
+    if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+    float target = tw->view.target + delta;
+    if (target < 5.0f) target = 5.0f;
+    if (target > 35.0f) target = 35.0f;
+    tw->view.target = target;
+
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.domain, sizeof(call.domain), "%s", ha_domain_name(tw->cfg.domain));
+    snprintf(call.service, sizeof(call.service), "set_temperature");
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", tw->cfg.entity_id);
+    call.has_temperature = true;
+    call.temperature = target;
+    ha_client_request_service(&call);
+    ha_kick_poll();
+
+    if (tw->temp_value) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%.1f", (double)target);
+        set_text_if_changed(tw->temp_value, buf);
+    }
+}
+
+static void temp_up_cb(lv_event_t *e)   { temp_step((ha_tile_w_t *)lv_event_get_user_data(e),  0.5f); }
+static void temp_down_cb(lv_event_t *e) { temp_step((ha_tile_w_t *)lv_event_get_user_data(e), -0.5f); }
+
+/* Alarm panels never change state on a stray tile tap. This dedicated button
+ * arms (away) when disarmed and disarms when armed, so the action is always
+ * deliberate and labelled. */
+static void alarm_btn_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+    queue_service(HA_DOMAIN_ALARM, tw->view.on ? "alarm_disarm" : "alarm_arm_away",
+                  tw->cfg.entity_id);
+}
+
+/* ── Build helpers ────────────────────────────────────────────────────── */
+
+static void grid_metrics(int *cell_w, int *cell_h) {
+    int w = ui_page_root_size();
+    *cell_w = (w - (HA_COLS - 1) * HA_GAP) / HA_COLS;
+    *cell_h = (w - (HA_ROWS - 1) * HA_GAP) / HA_ROWS;
+}
+
+static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
+                            const lv_font_t *font, uint32_t color) {
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_label_set_text(l, text ? text : "");
+    return l;
+}
+
+static const lv_font_t *value_font_for(const ha_tile_cfg_t *cfg) {
+    int area = cfg->w * cfg->h;
+    if (area >= 4) return &lv_font_montserrat_40;
+    if (area >= 2) return &lv_font_montserrat_32;
+    return &lv_font_montserrat_24;
+}
+
+static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
+    memset(tw, 0, sizeof(*tw));
+    tw->cfg = *cfg;
+    tw->w = cfg->w;
+    tw->h = cfg->h;
+    tw->cached_value_color = UINT32_MAX;
+    tw->cached_accent = UINT32_MAX;
+
+    int cw, ch;
+    grid_metrics(&cw, &ch);
+    int x = cfg->x * (cw + HA_GAP);
+    int y = cfg->y * (ch + HA_GAP);
+    int w = cfg->w * cw + (cfg->w - 1) * HA_GAP;
+    int h = cfg->h * ch + (cfg->h - 1) * HA_GAP;
+
+    int gb = app_config_get()->color_brightness;
+    uint32_t accent = cfg->has_accent ? app_config_apply_brightness(cfg->accent, gb)
+                                      : app_config_apply_brightness(domain_accent(cfg->domain), gb);
+
+    tw->tile = create_bento_box(s_grid);
+    lv_obj_set_pos(tw->tile, x, y);
+    lv_obj_set_size(tw->tile, w, h);
+    lv_obj_clear_flag(tw->tile, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_all(tw->tile, HA_TILE_PAD, 0);
+    lv_obj_set_style_pad_row(tw->tile, 4, 0);
+    lv_obj_set_flex_flow(tw->tile, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+    bool camera = (cfg->domain == HA_DOMAIN_CAMERA || cfg->domain == HA_DOMAIN_IMAGE);
+    bool actionable = (cfg->domain == HA_DOMAIN_LIGHT ||
+                       cfg->domain == HA_DOMAIN_SWITCH ||
+                       cfg->domain == HA_DOMAIN_INPUT_BOOLEAN ||
+                       cfg->domain == HA_DOMAIN_BUTTON ||
+                       cfg->domain == HA_DOMAIN_CLIMATE ||
+                       cfg->domain == HA_DOMAIN_FAN ||
+                       cfg->domain == HA_DOMAIN_HUMIDIFIER ||
+                       cfg->domain == HA_DOMAIN_WATER_HEATER ||
+                       cfg->domain == HA_DOMAIN_COVER ||
+                       cfg->domain == HA_DOMAIN_MEDIA_PLAYER ||
+                       cfg->domain == HA_DOMAIN_VACUUM ||
+                       cfg->domain == HA_DOMAIN_LAWN_MOWER);
+
+    if (camera) {
+        tw->img = lv_image_create(tw->tile);
+        lv_obj_set_size(tw->img, LV_PCT(100), LV_PCT(100));
+        lv_obj_center(tw->img);
+        lv_image_set_inner_align(tw->img, LV_IMAGE_ALIGN_CONTAIN);
+        lv_obj_set_style_radius(tw->img, 16, 0);
+        lv_obj_clear_flag(tw->img, LV_OBJ_FLAG_CLICKABLE);
+
+        tw->label = make_label(tw->tile, cfg->label, &lv_font_montserrat_14,
+                               theme_label(gb));
+        lv_obj_set_style_text_letter_space(tw->label, 1, 0);
+        lv_obj_set_width(tw->label, LV_PCT(100));
+        lv_label_set_long_mode(tw->label, LV_LABEL_LONG_DOT);
+        lv_obj_add_flag(tw->label, LV_OBJ_FLAG_FLOATING);
+        lv_obj_align(tw->label, LV_ALIGN_TOP_LEFT, 2, 0);
+
+        tw->cam_hint = make_label(tw->tile, "No snapshot", &lv_font_montserrat_14,
+                                  theme_label(gb));
+        lv_obj_add_flag(tw->cam_hint, LV_OBJ_FLAG_FLOATING);
+        lv_obj_center(tw->cam_hint);
         return;
     }
 
+    /* Header: icon chip + label + state pill. */
+    lv_obj_t *header = lv_obj_create(tw->tile);
+    lv_obj_remove_style_all(header);
+    lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_width(header, LV_PCT(100));
+    lv_obj_set_height(header, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(header, 8, 0);
+
+    tw->chip = lv_obj_create(header);
+    lv_obj_remove_style_all(tw->chip);
+    lv_obj_set_size(tw->chip, HA_CHIP_SIZE, HA_CHIP_SIZE);
+    lv_obj_set_style_radius(tw->chip, 10, 0);
+    lv_obj_set_style_bg_color(tw->chip, lv_color_hex(accent), 0);
+    lv_obj_set_style_bg_opa(tw->chip, LV_OPA_20, 0);
+    lv_obj_set_style_border_width(tw->chip, 0, 0);
+    lv_obj_clear_flag(tw->chip, LV_OBJ_FLAG_SCROLLABLE);
+
+    tw->icon = make_label(tw->chip, symbol_for_icon(cfg->icon, cfg->domain),
+                          &lv_font_montserrat_16, accent);
+    lv_obj_center(tw->icon);
+
+    tw->label = make_label(header, cfg->label, &lv_font_montserrat_14, theme_label(gb));
+    lv_obj_set_style_text_letter_space(tw->label, 1, 0);
+    lv_obj_set_flex_grow(tw->label, 1);
+    lv_obj_set_width(tw->label, LV_PCT(100));
+    lv_label_set_long_mode(tw->label, LV_LABEL_LONG_DOT);
+
+    tw->pill = make_label(header, "", &lv_font_montserrat_14, theme_label(gb));
+    lv_obj_set_style_text_letter_space(tw->pill, 1, 0);
+
+    /* Value row. */
+    lv_obj_t *vrow = lv_obj_create(tw->tile);
+    lv_obj_remove_style_all(vrow);
+    lv_obj_clear_flag(vrow, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_width(vrow, LV_PCT(100));
+    lv_obj_set_height(vrow, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(vrow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(vrow, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(vrow, 4, 0);
+
+    tw->value = make_label(vrow, "--", value_font_for(cfg), theme_text(gb));
+    lv_obj_set_style_text_letter_space(tw->value, 0, 0);
+    lv_obj_set_width(tw->value, LV_PCT(100));
+    lv_label_set_long_mode(tw->value, LV_LABEL_LONG_DOT);
+    lv_obj_set_flex_grow(tw->value, 1);
+
+    tw->unit = make_label(vrow, "", &lv_font_montserrat_16, theme_label(gb));
+    lv_label_set_long_mode(tw->unit, LV_LABEL_LONG_DOT);
+
+    tw->secondary = make_label(tw->tile, "", &lv_font_montserrat_14, theme_label(gb));
+    lv_obj_set_width(tw->secondary, LV_PCT(100));
+    lv_label_set_long_mode(tw->secondary, LV_LABEL_LONG_DOT);
+
+    /* Alarm: explicit arm/disarm button (see alarm_btn_cb). */
+    if (cfg->domain == HA_DOMAIN_ALARM) {
+        tw->alarm_btn = lv_button_create(tw->tile);
+        lv_obj_set_width(tw->alarm_btn, LV_PCT(100));
+        lv_obj_set_height(tw->alarm_btn, 34);
+        lv_obj_set_style_radius(tw->alarm_btn, 10, 0);
+        lv_obj_set_style_bg_color(tw->alarm_btn, lv_color_hex(accent), 0);
+        lv_obj_set_style_bg_opa(tw->alarm_btn, LV_OPA_20, 0);
+        lv_obj_set_style_shadow_width(tw->alarm_btn, 0, 0);
+        lv_obj_add_event_cb(tw->alarm_btn, alarm_btn_cb, LV_EVENT_CLICKED, tw);
+        tw->alarm_lbl = make_label(tw->alarm_btn, "ARM", &lv_font_montserrat_16, accent);
+        lv_obj_center(tw->alarm_lbl);
+    }
+
+    /* Optional slider (room permitting). */
+    bool room = (cfg->w * cfg->h) >= 2;
+    bool slider_domain = (cfg->domain == HA_DOMAIN_LIGHT ||
+                          cfg->domain == HA_DOMAIN_FAN ||
+                          cfg->domain == HA_DOMAIN_COVER ||
+                          cfg->domain == HA_DOMAIN_HUMIDIFIER);
+    if (room && slider_domain) {
+        tw->slider = lv_slider_create(tw->tile);
+        lv_obj_set_width(tw->slider, LV_PCT(100));
+        lv_obj_set_height(tw->slider, 10);
+        lv_slider_set_range(tw->slider, 0, 100);
+        lv_slider_set_value(tw->slider, 0, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(tw->slider, lv_color_hex(accent), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_obj_add_event_cb(tw->slider, slider_released_cb, LV_EVENT_RELEASED, tw);
+    }
+
+    /* Optional temperature stepper for climate/water_heater on 2x2. */
+    if ((cfg->domain == HA_DOMAIN_CLIMATE || cfg->domain == HA_DOMAIN_WATER_HEATER) &&
+        cfg->w == 2 && cfg->h == 2) {
+        tw->temp_row = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(tw->temp_row);
+        lv_obj_clear_flag(tw->temp_row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_width(tw->temp_row, LV_PCT(100));
+        lv_obj_set_height(tw->temp_row, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(tw->temp_row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(tw->temp_row, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(tw->temp_row, 10, 0);
+
+        lv_obj_t *down = lv_button_create(tw->temp_row);
+        lv_obj_set_size(down, 40, 40);
+        lv_obj_set_style_radius(down, 12, 0);
+        lv_obj_set_style_bg_color(down, lv_color_hex(accent), 0);
+        lv_obj_set_style_bg_opa(down, LV_OPA_20, 0);
+        lv_obj_add_event_cb(down, temp_down_cb, LV_EVENT_CLICKED, tw);
+        lv_obj_t *dl = make_label(down, LV_SYMBOL_MINUS, &lv_font_montserrat_20, accent);
+        lv_obj_center(dl);
+
+        tw->temp_value = make_label(tw->temp_row, "--", &lv_font_montserrat_24,
+                                    theme_text(gb));
+        lv_obj_set_flex_grow(tw->temp_value, 1);
+        lv_obj_set_style_text_align(tw->temp_value, LV_TEXT_ALIGN_CENTER, 0);
+
+        lv_obj_t *up = lv_button_create(tw->temp_row);
+        lv_obj_set_size(up, 40, 40);
+        lv_obj_set_style_radius(up, 12, 0);
+        lv_obj_set_style_bg_color(up, lv_color_hex(accent), 0);
+        lv_obj_set_style_bg_opa(up, LV_OPA_20, 0);
+        lv_obj_add_event_cb(up, temp_up_cb, LV_EVENT_CLICKED, tw);
+        lv_obj_t *ul = make_label(up, LV_SYMBOL_PLUS, &lv_font_montserrat_20, accent);
+        lv_obj_center(ul);
+    }
+
+    if (actionable) {
+        lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
+    }
+
+    (void)index;
+}
+
+/* ── Rendering ────────────────────────────────────────────────────────── */
+
+static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool valid, int gb) {
+    if (!tw) return;
+    int gb_now = gb;
+
+    if (tw->cfg.domain == HA_DOMAIN_CAMERA || tw->cfg.domain == HA_DOMAIN_IMAGE) {
+        if (tw->cam_hint) {
+            if (tw->has_pixels) {
+                lv_obj_add_flag(tw->cam_hint, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_remove_flag(tw->cam_hint, LV_OBJ_FLAG_HIDDEN);
+                set_text_if_changed(tw->cam_hint, valid ? "Waiting for snapshot" : "No snapshot");
+            }
+        }
+        if (tw->label) {
+            lv_obj_set_style_text_color(tw->label, lv_color_hex(theme_label(gb_now)), 0);
+        }
+        return;
+    }
+
+    if (!view) {
+        set_text_if_changed(tw->value, "--");
+        set_text_if_changed(tw->secondary, "Unavailable");
+        set_text_if_changed(tw->unit, "");
+        set_text_if_changed(tw->pill, "");
+        if (tw->slider) lv_obj_add_flag(tw->slider, LV_OBJ_FLAG_HIDDEN);
+        if (tw->temp_row) lv_obj_add_flag(tw->temp_row, LV_OBJ_FLAG_HIDDEN);
+        if (tw->alarm_btn) lv_obj_add_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
+        set_color_if_changed(tw->value, &tw->cached_value_color, theme_text(gb_now));
+        return;
+    }
+
+    uint32_t accent = tw->cfg.has_accent ? app_config_apply_brightness(tw->cfg.accent, gb_now)
+                                         : app_config_apply_brightness(domain_accent(tw->cfg.domain), gb_now);
+    if (tw->chip && tw->cached_accent != accent) {
+        tw->cached_accent = accent;
+        lv_obj_set_style_bg_color(tw->chip, lv_color_hex(accent), 0);
+        if (tw->icon) lv_obj_set_style_text_color(tw->icon, lv_color_hex(accent), 0);
+    }
+
+    set_text_if_changed(tw->value, view->value);
+    set_text_if_changed(tw->unit, view->unit);
+    set_text_if_changed(tw->secondary, view->secondary);
+
+    /* State pill / value colour. */
+    uint32_t value_color = theme_text(gb_now);
+    const char *pill = "";
+    if (!valid || !view->available) {
+        pill = "";
+        value_color = theme_text(gb_now);
+    } else if (tw->cfg.domain == HA_DOMAIN_LIGHT ||
+               tw->cfg.domain == HA_DOMAIN_SWITCH ||
+               tw->cfg.domain == HA_DOMAIN_INPUT_BOOLEAN ||
+               tw->cfg.domain == HA_DOMAIN_FAN ||
+               tw->cfg.domain == HA_DOMAIN_HUMIDIFIER ||
+               tw->cfg.domain == HA_DOMAIN_CLIMATE ||
+               tw->cfg.domain == HA_DOMAIN_WATER_HEATER ||
+               tw->cfg.domain == HA_DOMAIN_VACUUM ||
+               tw->cfg.domain == HA_DOMAIN_LAWN_MOWER) {
+        pill = view->on ? "ON" : "OFF";
+        value_color = view->on ? accent : theme_text(gb_now);
+    } else if (tw->cfg.domain == HA_DOMAIN_MEDIA_PLAYER) {
+        pill = view->on ? "PLAY" : "PAUSE";
+        value_color = view->on ? accent : theme_text(gb_now);
+    } else if (tw->cfg.domain == HA_DOMAIN_COVER) {
+        pill = view->supports_position ? "" : "";
+        value_color = accent;
+    } else if (tw->cfg.domain == HA_DOMAIN_ALARM) {
+        value_color = accent;
+        if (tw->alarm_btn) {
+            if (view->available) {
+                lv_obj_remove_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
+                set_text_if_changed(tw->alarm_lbl, view->on ? "DISARM" : "ARM");
+            } else {
+                lv_obj_add_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    } else if (tw->cfg.domain == HA_DOMAIN_BINARY_SENSOR) {
+        value_color = view->on ? accent : theme_text(gb_now);
+    } else if (tw->cfg.domain == HA_DOMAIN_SENSOR ||
+               tw->cfg.domain == HA_DOMAIN_WEATHER) {
+        value_color = accent;
+    }
+
+    set_text_if_changed(tw->pill, pill);
+    if (tw->pill) lv_obj_set_style_text_color(tw->pill, lv_color_hex(value_color), 0);
+    set_color_if_changed(tw->value, &tw->cached_value_color, value_color);
+
+    /* Slider reflects the current value; do not fight a user drag. */
+    if (tw->slider) {
+        bool show = view->available;
+        int pct = 0;
+        switch (tw->cfg.domain) {
+        case HA_DOMAIN_LIGHT:      pct = view->percent; show = show && view->supports_brightness; break;
+        case HA_DOMAIN_FAN:        pct = view->percent; show = show && view->supports_speed; break;
+        case HA_DOMAIN_COVER:      pct = view->percent; show = show && view->supports_position; break;
+        case HA_DOMAIN_HUMIDIFIER: pct = view->percent; show = show && view->supports_humidity; break;
+        default: show = false; break;
+        }
+        if (show) {
+            lv_obj_remove_flag(tw->slider, LV_OBJ_FLAG_HIDDEN);
+            if (!lv_obj_has_state(tw->slider, LV_STATE_PRESSED)) {
+                lv_slider_set_value(tw->slider, pct, LV_ANIM_OFF);
+            }
+        } else {
+            lv_obj_add_flag(tw->slider, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    if (tw->temp_row) {
+        if (view->available && view->supports_temperature) {
+            lv_obj_remove_flag(tw->temp_row, LV_OBJ_FLAG_HIDDEN);
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.1f", (double)view->target);
+            set_text_if_changed(tw->temp_value, buf);
+        } else {
+            lv_obj_add_flag(tw->temp_row, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+/* ── Overlay / stale ──────────────────────────────────────────────────── */
+
+static void overlay_show(const char *title) {
+    if (!s_overlay) return;
+    nina_empty_state_set_title(s_overlay, title);
+    nina_empty_state_show(s_overlay);
+}
+static void overlay_hide(void) {
+    if (s_overlay) nina_empty_state_hide(s_overlay);
+}
+static void overlay_busy(bool busy) {
+    if (s_overlay) nina_empty_state_set_busy(s_overlay, busy);
+}
+
+static void set_stale(bool stale) {
+    if (s_stale == stale) return;
+    s_stale = stale;
+    if (s_grid) {
+        lv_obj_set_style_opa(s_grid, stale ? LV_OPA_60 : LV_OPA_COVER, 0);
+    }
+    if (stale && !s_stale_lbl && s_root) {
+        s_stale_lbl = lv_label_create(s_root);
+        lv_label_set_text(s_stale_lbl, "Reconnecting...");
+        lv_obj_set_style_text_font(s_stale_lbl, &lv_font_montserrat_16, 0);
+        lv_obj_add_flag(s_stale_lbl, LV_OBJ_FLAG_FLOATING);
+        lv_obj_align(s_stale_lbl, LV_ALIGN_BOTTOM_MID, 0, 0);
+        if (current_theme) {
+            int gb = app_config_get()->color_brightness;
+            lv_obj_set_style_text_color(s_stale_lbl, lv_color_hex(theme_label(gb)), 0);
+        }
+        if (s_overlay) lv_obj_move_foreground(s_overlay);
+    }
+    if (s_stale_lbl) {
+        if (stale) lv_obj_remove_flag(s_stale_lbl, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_stale_lbl, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* ── Rebuild ──────────────────────────────────────────────────────────── */
+
+static void clear_tiles(void) {
+    for (int i = 0; i < s_tile_count; i++) {
+        if (s_tiles[i].pixels) {
+            heap_caps_free(s_tiles[i].pixels);
+            s_tiles[i].pixels = NULL;
+        }
+        s_tiles[i].has_pixels = false;
+    }
+    if (s_grid) {
+        lv_obj_delete(s_grid);
+        s_grid = NULL;
+    }
+    memset(s_tiles, 0, sizeof(s_tiles));
+    s_tile_count = 0;
+}
+
+static void build_all(const ha_dashboard_t *layout) {
+    s_layout = *layout;
+    s_tile_count = layout->count;
+    if (s_tile_count > HA_DASH_MAX_TILES) s_tile_count = HA_DASH_MAX_TILES;
+
+    s_grid = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_grid);
+    lv_obj_clear_flag(s_grid, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_grid, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_pos(s_grid, 0, 0);
+
+    for (int i = 0; i < s_tile_count; i++) {
+        build_tile(&s_tiles[i], &layout->tiles[i], i);
+    }
+
+    if (s_stale && s_grid) lv_obj_set_style_opa(s_grid, LV_OPA_60, 0);
+    if (s_stale_lbl) lv_obj_move_foreground(s_stale_lbl);
+    if (s_overlay) lv_obj_move_foreground(s_overlay);
+}
+
+/* ── Public API ───────────────────────────────────────────────────────── */
+
+lv_obj_t *ha_page_create(lv_obj_t *parent) {
+    if (!parent) return NULL;
+
+    s_root = lv_obj_create(parent);
+    lv_obj_remove_style_all(s_root);
+    lv_obj_set_size(s_root, ui_page_root_size(), ui_page_root_size());
+    lv_obj_center(s_root);
+    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    ha_dashboard_t layout;
+    char err[96];
+    if (ha_dashboard_parse(app_config_get_ha_tiles(), &layout, err, sizeof(err)) != 0) {
+        ESP_LOGW(TAG, "HA layout parse failed: %s", err);
+        memset(&layout, 0, sizeof(layout));
+        layout.version = HA_DASH_SCHEMA_VERSION;
+        layout.cols = HA_DASH_GRID_COLS;
+        layout.rows = HA_DASH_GRID_ROWS;
+    }
+    build_all(&layout);
+
+    s_overlay = nina_empty_state_create(s_root, ICON_CLOUD_OFF,
+                                        "Not Connected",
+                                        "Enter your Home Assistant address and token.",
+                                        0);
+    if (s_overlay) {
+        lv_obj_move_foreground(s_overlay);
+        lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_FLOATING);
+        lv_obj_set_size(s_overlay, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_pos(s_overlay, 0, 0);
+        lv_obj_set_style_bg_color(s_overlay, lv_color_hex(0x000000), 0);
+        lv_obj_set_style_bg_opa(s_overlay, LV_OPA_COVER, 0);
+    }
+
+    return s_root;
+}
+
+void ha_page_update(const ha_data_t *data) {
+    if (!s_root || !data) return;
+
     const app_config_t *cfg = app_config_get();
 
-    /* Overlay states. Page-specific: reads cfg->ha_base_url and the poller's
-     * connection counters, so it stays in the adapter. */
+    /* Safety net: the poller may see a layout the page has not rebuilt (e.g. a
+     * config POST that could not take the display lock, or a preview applied
+     * while the page was hidden). Compare the whole layout, not just the tile
+     * count: a move or resize keeps the count but changes x/y/w/h.
+     *
+     * A generation change means this snapshot came from a fresh poll. When the
+     * page already rebuilt from the same config (s_refresh_applied), a snapshot
+     * that has not bumped layout_gen is the old layout and must be ignored --
+     * otherwise it would undo the preview until the next successful poll. */
+    bool gen_changed = (data->layout_gen != s_seen_gen);
+    if (gen_changed) {
+        s_seen_gen = data->layout_gen;
+        s_refresh_applied = false;
+    }
+    bool layout_changed = (data->tile_count != s_tile_count) ||
+                          (data->tile_count > 0 &&
+                           memcmp(&data->layout, &s_layout, sizeof(s_layout)) != 0);
+    if (layout_changed && (gen_changed || !s_refresh_applied)) {
+        clear_tiles();
+        build_all(&data->layout);
+    }
+
     if (cfg->ha_base_url[0] == '\0') {
-        nina_tile_grid_set_busy(s_grid, false);
-        nina_tile_grid_set_stale(s_grid, false);
-        nina_tile_grid_show_overlay(s_grid, "Not Connected");
+        overlay_busy(false);
+        set_stale(false);
+        overlay_show("Not Connected");
         return;
     }
 
     page_conn_t st = page_conn_eval(data->ever_ok, data->connected,
                                     (int)data->fail_count);
     if (st == PAGE_CONN_CONNECTING) {
-        /* Never polled yet (or still inside the first few misses): waiting, not
-         * failed. */
-        nina_tile_grid_set_stale(s_grid, false);
-        /* Re-applied every poll update, so it follows the link state. */
-        nina_tile_grid_show_overlay(s_grid,
-            nina_empty_state_wait_title("Connecting to Home Assistant..."));
-        nina_tile_grid_set_busy(s_grid, true);
+        set_stale(false);
+        overlay_show(nina_empty_state_wait_title("Connecting to Home Assistant..."));
+        overlay_busy(true);
         return;
     }
-    nina_tile_grid_set_busy(s_grid, false);
+    overlay_busy(false);
 
     if (st == PAGE_CONN_DOWN) {
-        nina_tile_grid_set_stale(s_grid, false);
-        nina_tile_grid_show_overlay(s_grid, "Cannot Reach Home Assistant");
+        set_stale(false);
+        overlay_show("Cannot Reach Home Assistant");
         return;
     }
 
-    /* OK or STALE: render the tiles, dimmed when stale (values are the last
-     * good ones -- ha_client_poll does not blank them on a failed poll). */
-    nina_tile_grid_set_stale(s_grid, st == PAGE_CONN_STALE);
+    set_stale(st == PAGE_CONN_STALE);
 
     if (data->tile_count == 0) {
-        nina_tile_grid_show_overlay(s_grid, "No Tiles Configured");
+        overlay_show("No Tiles Configured");
         return;
     }
-    nina_tile_grid_hide_overlay(s_grid);
+    overlay_hide();
 
-    nina_tile_grid_update(s_grid, data->values, data->resolved, data->tile_count);
+    int gb = cfg->color_brightness;
+    int n = data->tile_count < s_tile_count ? data->tile_count : s_tile_count;
+    for (int i = 0; i < n; i++) {
+        bool valid = data->view_valid[i];
+        render_tile(&s_tiles[i], valid ? &data->views[i] : NULL, valid, gb);
+    }
 }
-
-/* ── Theme application ────────────────────────────────────────────────── */
 
 void ha_page_apply_theme(void) {
-    nina_tile_grid_apply_theme(s_grid);
+    if (!s_root) return;
+    int gb = app_config_get()->color_brightness;
+
+    for (int i = 0; i < s_tile_count; i++) {
+        ha_tile_w_t *tw = &s_tiles[i];
+        if (tw->label) lv_obj_set_style_text_color(tw->label, lv_color_hex(theme_label(gb)), 0);
+        if (tw->unit)  lv_obj_set_style_text_color(tw->unit, lv_color_hex(theme_label(gb)), 0);
+        if (tw->secondary) lv_obj_set_style_text_color(tw->secondary, lv_color_hex(theme_label(gb)), 0);
+        if (tw->pill)  lv_obj_set_style_text_color(tw->pill, lv_color_hex(theme_label(gb)), 0);
+        if (tw->value) {
+            lv_obj_set_style_text_color(tw->value, lv_color_hex(theme_text(gb)), 0);
+            tw->cached_value_color = UINT32_MAX;
+        }
+        tw->cached_accent = UINT32_MAX;   /* force chip recolour on next render */
+    }
+
+    if (s_overlay) {
+        nina_empty_state_apply_theme(s_overlay, current_theme, gb);
+    }
+    if (s_stale_lbl) {
+        lv_obj_set_style_text_color(s_stale_lbl, lv_color_hex(theme_label(gb)), 0);
+    }
+    lv_obj_invalidate(s_root);
 }
 
-/* ── Refresh config (rebuild the row/tile tree) ───────────────────────── */
-
 void ha_page_refresh_config(void) {
-    nina_tile_grid_refresh_config(s_grid, app_config_get_ha_tiles());
+    if (!s_root) return;
+
+    ha_dashboard_t layout;
+    char err[96];
+    if (ha_dashboard_parse(app_config_get_ha_tiles(), &layout, err, sizeof(err)) != 0) {
+        ESP_LOGW(TAG, "HA layout parse failed on refresh: %s", err);
+        memset(&layout, 0, sizeof(layout));
+        layout.version = HA_DASH_SCHEMA_VERSION;
+        layout.cols = HA_DASH_GRID_COLS;
+        layout.rows = HA_DASH_GRID_ROWS;
+    }
+
+    clear_tiles();
+    build_all(&layout);
+    overlay_hide();
+
+    /* The published snapshot still belongs to the layout we just replaced.
+     * Don't let the periodic update compare against it (see s_seen_gen), and
+     * blank the fresh tiles so they cannot show values from the old entities
+     * for the moment before the next poll lands. */
+    s_refresh_applied = true;
+    int gb = app_config_get()->color_brightness;
+    for (int i = 0; i < s_tile_count; i++) {
+        render_tile(&s_tiles[i], NULL, false, gb);
+    }
+}
+
+void ha_page_camera_offer(const char *entity_id, const uint8_t *jpg, size_t len,
+                          void *ctx) {
+    (void)ctx;
+    if (!entity_id || !jpg || len == 0) return;
+
+    uint8_t *px = NULL;
+    uint32_t w = 0, h = 0;
+    size_t sz = 0;
+    if (!jpeg_decode_rgb565(jpg, len, &px, &w, &h, &sz) || !px) {
+        if (px) heap_caps_free(px);
+        return;
+    }
+
+    if (!bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
+        heap_caps_free(px);
+        return;
+    }
+
+    ha_tile_w_t *tw = NULL;
+    for (int i = 0; i < s_tile_count; i++) {
+        if (strcmp(s_tiles[i].cfg.entity_id, entity_id) == 0) {
+            tw = &s_tiles[i];
+            break;
+        }
+    }
+
+    if (!tw || !tw->img) {
+        bsp_display_unlock();
+        heap_caps_free(px);
+        return;
+    }
+
+    lv_image_set_src(tw->img, NULL);
+    if (tw->pixels) {
+        heap_caps_free(tw->pixels);
+    }
+
+    memset(&tw->dsc, 0, sizeof(tw->dsc));
+    tw->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    tw->dsc.header.cf    = LV_COLOR_FORMAT_RGB565;
+    tw->dsc.header.w     = (uint32_t)w;
+    tw->dsc.header.h     = (uint32_t)h;
+    tw->dsc.header.stride = (uint32_t)w * 2;
+    tw->dsc.data         = px;
+    tw->dsc.data_size    = sz;
+
+    tw->pixels = px;
+    tw->has_pixels = true;
+    lv_image_set_src(tw->img, &tw->dsc);
+    if (tw->cam_hint) lv_obj_add_flag(tw->cam_hint, LV_OBJ_FLAG_HIDDEN);
+
+    bsp_display_unlock();
 }
