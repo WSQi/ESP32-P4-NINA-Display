@@ -397,6 +397,9 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     lv_obj_t *header = lv_obj_create(tw->tile);
     lv_obj_remove_style_all(header);
     lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
+    /* Pure layout: let taps fall through to the tile so tile_clicked_cb runs
+     * wherever the user presses inside the card. */
+    lv_obj_clear_flag(header, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_width(header, LV_PCT(100));
     lv_obj_set_height(header, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
@@ -406,6 +409,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
 
     tw->chip = lv_obj_create(header);
     lv_obj_remove_style_all(tw->chip);
+    lv_obj_clear_flag(tw->chip, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(tw->chip, HA_CHIP_SIZE, HA_CHIP_SIZE);
     lv_obj_set_style_radius(tw->chip, 10, 0);
     lv_obj_set_style_bg_color(tw->chip, lv_color_hex(accent), 0);
@@ -430,6 +434,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     lv_obj_t *vrow = lv_obj_create(tw->tile);
     lv_obj_remove_style_all(vrow);
     lv_obj_clear_flag(vrow, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(vrow, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_width(vrow, LV_PCT(100));
     lv_obj_set_height(vrow, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(vrow, LV_FLEX_FLOW_ROW);
@@ -487,6 +492,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         tw->temp_row = lv_obj_create(tw->tile);
         lv_obj_remove_style_all(tw->temp_row);
         lv_obj_clear_flag(tw->temp_row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(tw->temp_row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_width(tw->temp_row, LV_PCT(100));
         lv_obj_set_height(tw->temp_row, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(tw->temp_row, LV_FLEX_FLOW_ROW);
@@ -531,6 +537,19 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
 static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool valid, int gb) {
     if (!tw) return;
     int gb_now = gb;
+
+    /* Cache this tile's latest view for the input callbacks. Without this the
+     * tap/slider/stepper handlers saw a zeroed tw->view (available == false)
+     * and dropped every control action, so tiles looked dead. valid also
+     * gates on the poll snapshot being fresh, so a stale view cannot drive a
+     * service call. */
+    if (view) {
+        tw->view = *view;
+        tw->view_valid = valid;
+    } else {
+        memset(&tw->view, 0, sizeof(tw->view));
+        tw->view_valid = false;
+    }
 
     if (tw->cfg.domain == HA_DOMAIN_CAMERA || tw->cfg.domain == HA_DOMAIN_IMAGE) {
         if (tw->cam_hint) {
