@@ -24,7 +24,8 @@
  *         "unit": "",                   // optional override
  *         "attribute": "",              // optional: read attributes.<name> instead of state
  *         "x": 0, "y": 0, "w": 2, "h": 1,
- *         "color": "#f59e0b"            // optional accent
+ *         "color": "#f59e0b",           // optional accent
+ *         "bg": "#1a1d24"               // optional card background
  *       }
  *     ]
  *   }
@@ -129,6 +130,8 @@ typedef struct {
     ha_domain_t domain;
     bool        has_accent;
     uint32_t    accent;            /* 0xRRGGBB */
+    bool        has_bg;
+    uint32_t    bg;                /* 0xRRGGBB, optional card background */
 } ha_tile_cfg_t;
 
 /** Parsed layout. */

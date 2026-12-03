@@ -106,6 +106,40 @@ static inline uint32_t theme_label(int gb) {
     return current_theme ? app_config_apply_brightness(current_theme->label_color, gb) : 0x6b7280;
 }
 
+/* Lighten a 0xRRGGBB colour toward white by pct%. */
+static uint32_t lift_color(uint32_t c, int pct)
+{
+    int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+    r += (255 - r) * pct / 100;
+    g += (255 - g) * pct / 100;
+    b += (255 - b) * pct / 100;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+/* Mix colour a with pct_b% of colour b. */
+static uint32_t mix_color(uint32_t a, uint32_t b, int pct_b)
+{
+    int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+    int br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+    int r = (ar * (100 - pct_b) + br * pct_b) / 100;
+    int g = (ag * (100 - pct_b) + bg * pct_b) / 100;
+    int bl = (ab * (100 - pct_b) + bb * pct_b) / 100;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
+}
+
+/* A card background that separates a tile from the global background: lift the
+ * theme base, then tint it with the tile accent. Red Night is luminance-mapped
+ * so the panel stays monochrome red. */
+static uint32_t tile_card_bg(uint32_t accent)
+{
+    uint32_t base = current_theme ? current_theme->bg_main : 0x050505;
+    uint32_t card = mix_color(lift_color(base, 12), accent, 16);
+    if (current_theme && theme_is_red_night(current_theme)) {
+        card = theme_red_luma(card);
+    }
+    return card;
+}
+
 static inline void set_text_if_changed(lv_obj_t *lbl, const char *text) {
     if (!lbl) return;
     const char *cur = lv_label_get_text(lbl);
@@ -390,6 +424,17 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_SPACE_BETWEEN,
                           LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
+    /* Card contrast: a custom background overrides, otherwise an accent-tinted
+     * card is lifted off the global background so tiles read as distinct
+     * panels instead of blending into it. */
+    uint32_t card = cfg->has_bg ? app_config_apply_brightness(cfg->bg, gb)
+                                : tile_card_bg(accent);
+    lv_obj_set_style_bg_color(tw->tile, lv_color_hex(card), 0);
+    lv_obj_set_style_bg_opa(tw->tile, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(tw->tile, 1, 0);
+    lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(tw->tile, LV_OPA_30, 0);
+
     bool camera = (cfg->domain == HA_DOMAIN_CAMERA || cfg->domain == HA_DOMAIN_IMAGE);
     bool actionable = (cfg->domain == HA_DOMAIN_LIGHT ||
                        cfg->domain == HA_DOMAIN_SWITCH ||
@@ -464,30 +509,61 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     tw->pill = make_label(header, "", &lv_font_montserrat_14, theme_label(gb));
     lv_obj_set_style_text_letter_space(tw->pill, 1, 0);
 
-    /* Value row. */
-    lv_obj_t *vrow = lv_obj_create(tw->tile);
-    lv_obj_remove_style_all(vrow);
-    lv_obj_clear_flag(vrow, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(vrow, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_width(vrow, LV_PCT(100));
-    lv_obj_set_height(vrow, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(vrow, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(vrow, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_column(vrow, 4, 0);
+    bool room = (cfg->w * cfg->h) >= 2;
+    bool is_cover = (cfg->domain == HA_DOMAIN_COVER);
 
-    tw->value = make_label(vrow, "--", value_font_for(cfg), theme_text(gb));
-    lv_obj_set_style_text_letter_space(tw->value, 0, 0);
-    lv_obj_set_width(tw->value, LV_PCT(100));
-    lv_label_set_long_mode(tw->value, LV_LABEL_LONG_DOT);
-    lv_obj_set_flex_grow(tw->value, 1);
+    if (is_cover) {
+        /* Compact action row: small status text on the left, open/stop/close
+         * on the right. Matches the design instead of a big value + slider. */
+        tw->cover_row = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(tw->cover_row);
+        lv_obj_clear_flag(tw->cover_row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(tw->cover_row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(tw->cover_row, LV_PCT(100));
+        lv_obj_set_height(tw->cover_row, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(tw->cover_row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(tw->cover_row, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(tw->cover_row, 8, 0);
 
-    tw->unit = make_label(vrow, "", &lv_font_montserrat_16, theme_label(gb));
-    lv_label_set_long_mode(tw->unit, LV_LABEL_LONG_DOT);
+        tw->value = make_label(tw->cover_row, "--", &lv_font_montserrat_16,
+                               theme_text(gb));
+        lv_obj_set_flex_grow(tw->value, 1);
+        lv_obj_set_width(tw->value, LV_PCT(100));
+        lv_label_set_long_mode(tw->value, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(tw->value, LV_TEXT_ALIGN_LEFT, 0);
 
-    tw->secondary = make_label(tw->tile, "", &lv_font_montserrat_14, theme_label(gb));
-    lv_obj_set_width(tw->secondary, LV_PCT(100));
-    lv_label_set_long_mode(tw->secondary, LV_LABEL_LONG_DOT);
+        if (room) {
+            tw->cover_open  = make_round_btn(tw->cover_row, LV_SYMBOL_UP,   accent, cover_open_cb,  tw);
+            tw->cover_stop  = make_round_btn(tw->cover_row, LV_SYMBOL_STOP, accent, cover_stop_cb,  tw);
+            tw->cover_close = make_round_btn(tw->cover_row, LV_SYMBOL_DOWN, accent, cover_close_cb, tw);
+        }
+    } else {
+        /* Value row. */
+        lv_obj_t *vrow = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(vrow);
+        lv_obj_clear_flag(vrow, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(vrow, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(vrow, LV_PCT(100));
+        lv_obj_set_height(vrow, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(vrow, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(vrow, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+        lv_obj_set_style_pad_column(vrow, 4, 0);
+
+        tw->value = make_label(vrow, "--", value_font_for(cfg), theme_text(gb));
+        lv_obj_set_style_text_letter_space(tw->value, 0, 0);
+        lv_obj_set_width(tw->value, LV_PCT(100));
+        lv_label_set_long_mode(tw->value, LV_LABEL_LONG_DOT);
+        lv_obj_set_flex_grow(tw->value, 1);
+
+        tw->unit = make_label(vrow, "", &lv_font_montserrat_16, theme_label(gb));
+        lv_label_set_long_mode(tw->unit, LV_LABEL_LONG_DOT);
+
+        tw->secondary = make_label(tw->tile, "", &lv_font_montserrat_14, theme_label(gb));
+        lv_obj_set_width(tw->secondary, LV_PCT(100));
+        lv_label_set_long_mode(tw->secondary, LV_LABEL_LONG_DOT);
+    }
 
     /* Alarm: explicit arm/disarm button (see alarm_btn_cb). */
     if (cfg->domain == HA_DOMAIN_ALARM) {
@@ -502,27 +578,6 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         tw->alarm_lbl = make_label(tw->alarm_btn, "ARM", &lv_font_montserrat_16, accent);
         lv_obj_center(tw->alarm_lbl);
         lv_obj_clear_flag(tw->alarm_btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    }
-
-    /* Cover: explicit open / stop / close buttons (matches the design's three
-     * round controls). Works for any tile with room; 1x1 covers stay tap-only
-     * (tile_clicked_cb opens/closes). */
-    bool room = (cfg->w * cfg->h) >= 2;
-    if (cfg->domain == HA_DOMAIN_COVER && room) {
-        tw->cover_row = lv_obj_create(tw->tile);
-        lv_obj_remove_style_all(tw->cover_row);
-        lv_obj_clear_flag(tw->cover_row, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(tw->cover_row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_width(tw->cover_row, LV_PCT(100));
-        lv_obj_set_height(tw->cover_row, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(tw->cover_row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(tw->cover_row, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(tw->cover_row, 10, 0);
-
-        tw->cover_open  = make_round_btn(tw->cover_row, LV_SYMBOL_UP,   accent, cover_open_cb,  tw);
-        tw->cover_stop  = make_round_btn(tw->cover_row, LV_SYMBOL_STOP, accent, cover_stop_cb,  tw);
-        tw->cover_close = make_round_btn(tw->cover_row, LV_SYMBOL_DOWN, accent, cover_close_cb, tw);
     }
 
     /* Optional slider (room permitting). Covers are excluded: they use the
@@ -570,7 +625,11 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         (void)up;
     }
 
-    if (actionable) {
+    /* Tile tap: explicit buttons already cover roomy cover tiles, so only make
+     * the card itself tappable when it has no dedicated controls (1x1 covers
+     * and the tap-only domains). */
+    bool tile_tap = actionable && !(cfg->domain == HA_DOMAIN_COVER && room);
+    if (tile_tap) {
         lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
     }
@@ -631,11 +690,32 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         tw->cached_accent = accent;
         lv_obj_set_style_bg_color(tw->chip, lv_color_hex(accent), 0);
         if (tw->icon) lv_obj_set_style_text_color(tw->icon, lv_color_hex(accent), 0);
+        /* Re-derive the card when the accent (theme) changes, unless the tile
+         * carries an explicit background. */
+        if (!tw->cfg.has_bg) {
+            lv_obj_set_style_bg_color(tw->tile, lv_color_hex(tile_card_bg(accent)), 0);
+            lv_obj_set_style_bg_opa(tw->tile, LV_OPA_COVER, 0);
+        }
+        lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
+        lv_obj_set_style_border_opa(tw->tile, LV_OPA_30, 0);
     }
 
-    set_text_if_changed(tw->value, view->value);
-    set_text_if_changed(tw->unit, view->unit);
-    set_text_if_changed(tw->secondary, view->secondary);
+    if (tw->cfg.domain == HA_DOMAIN_COVER) {
+        /* One compact line: "Open · 100% open" (or "Unavailable"). */
+        if (!valid || !view->available) {
+            set_text_if_changed(tw->value, "Unavailable");
+        } else if (view->secondary[0]) {
+            char buf[192];
+            snprintf(buf, sizeof(buf), "%.60s · %.90s", view->value, view->secondary);
+            set_text_if_changed(tw->value, buf);
+        } else {
+            set_text_if_changed(tw->value, view->value);
+        }
+    } else {
+        set_text_if_changed(tw->value, view->value);
+        set_text_if_changed(tw->unit, view->unit);
+        set_text_if_changed(tw->secondary, view->secondary);
+    }
 
     /* State pill / value colour. */
     uint32_t value_color = theme_text(gb_now);

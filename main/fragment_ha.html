@@ -373,6 +373,13 @@
     return HA_ACCENT[domainOf(t.entity_id)] || "#94a3b8";
   }
 
+  /* Card background: explicit override, else the accent-tinted panel used by
+   * the firmware so tiles separate from the global background. */
+  function haCardBg(t){
+    if (t.bg) return t.bg;
+    return "color-mix(in srgb, var(--ha-bento) 84%, " + haAccentFor(t) + " 16%)";
+  }
+
   /* ── editor grid ───────────────────────────────────────────────────── */
   function haRenderGrid(){
     const host = $("ha_editor"); if (!host) return;
@@ -384,6 +391,7 @@
       el.className = "ha-gtile" + (t.id === haSelectedId ? " selected" : "");
       el.style.gridColumn = (t.x+1) + " / span " + t.w;
       el.style.gridRow = (t.y+1) + " / span " + t.h;
+      el.style.background = haCardBg(t);
       el.draggable = true;
       el.dataset.id = t.id;
 
@@ -557,6 +565,19 @@
     row2.appendChild(haMiniInput("Attribute (optional)", t.attribute || "", v => { t.attribute = v; haRenderGrid(); haRenderPreview(); }));
     host.appendChild(row2);
 
+    /* Tile background: blank = accent-tinted default. */
+    const bgWrap = document.createElement("div"); bgWrap.style.marginTop = "10px";
+    const bgLab = document.createElement("label"); bgLab.className = "mini-label"; bgLab.textContent = "Tile background";
+    const bgRow = document.createElement("div"); bgRow.style.display = "flex"; bgRow.style.gap = "8px"; bgRow.style.alignItems = "center";
+    const bgPick = document.createElement("input"); bgPick.type = "color"; bgPick.className = "swatch";
+    bgPick.value = t.bg || "#1a1d24";
+    bgPick.oninput = () => { t.bg = bgPick.value; haRenderGrid(); haRenderPreview(); };
+    const bgClear = document.createElement("button"); bgClear.type = "button"; bgClear.className = "btn btn-outline sm";
+    bgClear.textContent = "Auto"; bgClear.onclick = () => { t.bg = ""; haRenderInspector(); haRenderGrid(); haRenderPreview(); };
+    bgRow.appendChild(bgPick); bgRow.appendChild(bgClear);
+    bgWrap.appendChild(bgLab); bgWrap.appendChild(bgRow);
+    host.appendChild(bgWrap);
+
     const row3 = document.createElement("div"); row3.className = "row2"; row3.style.marginTop = "10px";
     const colorWrap = document.createElement("div");
     const colorLab = document.createElement("label"); colorLab.className = "mini-label"; colorLab.textContent = "Accent color";
@@ -630,6 +651,7 @@
       el.className = "dev-tile";
       el.style.gridColumn = (t.x+1) + " / span " + t.w;
       el.style.gridRow = (t.y+1) + " / span " + t.h;
+      el.style.background = haCardBg(t);
 
       const head = document.createElement("div"); head.className = "t-head";
       const chip = document.createElement("div"); chip.className = "t-chip";
@@ -668,6 +690,7 @@
         if (t.unit) o.unit = t.unit;
         if (t.attribute) o.attribute = t.attribute;
         if (t.color) o.color = t.color;
+        if (t.bg) o.bg = t.bg;
         return o;
       })
     });
@@ -700,6 +723,7 @@
           unit: raw.unit || "",
           attribute: raw.attribute || "",
           color: raw.color || "",
+          bg: raw.bg || "",
           x, y, w, h
         });
       });

@@ -118,7 +118,7 @@ static void test_parse_and_validate(void)
     const char *ok =
         "{\"version\":2,\"cols\":4,\"rows\":4,\"tiles\":["
         "{\"id\":\"a\",\"entity_id\":\"light.kitchen\",\"label\":\"Kitchen\","
-        "\"x\":0,\"y\":0,\"w\":2,\"h\":1,\"color\":\"#f59e0b\"},"
+        "\"x\":0,\"y\":0,\"w\":2,\"h\":1,\"color\":\"#f59e0b\",\"bg\":\"#112233\"},"
         "{\"id\":\"b\",\"entity_id\":\"sensor.temp\",\"unit\":\"C\","
         "\"x\":2,\"y\":0,\"w\":2,\"h\":1}"
         "]}";
@@ -128,6 +128,8 @@ static void test_parse_and_validate(void)
     CHECK(d.tiles[0].w == 2 && d.tiles[0].h == 1);
     CHECK(d.tiles[0].has_accent);
     CHECK(d.tiles[0].accent == 0xf59e0b);
+    CHECK(d.tiles[0].has_bg);
+    CHECK(d.tiles[0].bg == 0x112233);
     CHECK(d.tiles[1].domain == HA_DOMAIN_SENSOR);
     CHECK_STR(d.tiles[1].unit, "C");
 
@@ -223,7 +225,7 @@ static void test_serialize_roundtrip(void)
         "{\"tiles\":["
         "{\"id\":\"t1\",\"entity_id\":\"light.kitchen\",\"label\":\"Kitchen\","
         "\"icon\":\"light\",\"unit\":\"\",\"x\":0,\"y\":0,\"w\":2,\"h\":1,"
-        "\"color\":\"#10b981\"},"
+        "\"color\":\"#10b981\",\"bg\":\"#112233\"},"
         "{\"entity_id\":\"climate.hall\",\"x\":0,\"y\":1,\"w\":2,\"h\":2}"
         "]}";
     CHECK(ha_dashboard_parse(src, &d, err, sizeof(err)) == 0);
@@ -232,6 +234,7 @@ static void test_serialize_roundtrip(void)
     CHECK(ha_dashboard_serialize(&d, out, sizeof(out)));
     CHECK(strstr(out, "\"tiles\"") != NULL);
     CHECK(strstr(out, "\"entity_id\":\"climate.hall\"") != NULL);
+    CHECK(strstr(out, "\"bg\":\"#112233\"") != NULL);
 
     ha_dashboard_t d2;
     CHECK(ha_dashboard_parse(out, &d2, err, sizeof(err)) == 0);

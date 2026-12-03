@@ -434,6 +434,10 @@ static int parse_new_tiles(const cJSON *root, ha_dashboard_t *out,
         if (json_string(tile, "color", color, sizeof(color)) && parse_color(color, &t->accent)) {
             t->has_accent = true;
         }
+        char bg[HA_DASH_COLOR_LEN + 1] = {0};
+        if (json_string(tile, "bg", bg, sizeof(bg)) && parse_color(bg, &t->bg)) {
+            t->has_bg = true;
+        }
     }
     return 0;
 }
@@ -549,6 +553,11 @@ bool ha_dashboard_serialize(const ha_dashboard_t *layout, char *out, size_t out_
             char color[10];
             snprintf(color, sizeof(color), "#%06x", (unsigned)(t->accent & 0xFFFFFFu));
             cJSON_AddStringToObject(j, "color", color);
+        }
+        if (t->has_bg) {
+            char bg[10];
+            snprintf(bg, sizeof(bg), "#%06x", (unsigned)(t->bg & 0xFFFFFFu));
+            cJSON_AddStringToObject(j, "bg", bg);
         }
         cJSON_AddItemToArray(tiles, j);
     }
