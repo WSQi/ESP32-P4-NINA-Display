@@ -1415,6 +1415,7 @@ static void gesture_event_cb(lv_event_t *e) {
  * reach this handler. */
 static lv_timer_t *s_tap_return_timer = NULL;
 static int         s_tap_return_target = -1;
+static int64_t     s_tap_return_deadline_ms = 0;
 
 static void default_tap_return_cb(lv_timer_t *t) {
     LV_UNUSED(t);
@@ -1428,6 +1429,8 @@ static void default_tap_return_cb(lv_timer_t *t) {
         s_tap_return_target = -1;
         return;
     }
+    /* Only return once the configured stay time has actually elapsed. */
+    if (esp_timer_get_time() / 1000 < s_tap_return_deadline_ms) return;
     int home = nav_arbiter_home_page();
     if (home >= 0 && home != active_page) {
         nina_dashboard_show_page_animated(home, 0, 0);
@@ -1450,14 +1453,16 @@ static void default_tap_click_cb(lv_event_t *e) {
     if (!nina_dashboard_page_is_available(target)) return;
 
     int64_t now_ms = esp_timer_get_time() / 1000;
+    int64_t deadline_ms = now_ms + (int64_t)cfg->default_tap_return_s * 1000;
     /* Arm the hold BEFORE navigating: showing the target fires the page-change
      * callback, which wakes the data task; if the arbiter resolves in that
      * window before the hold exists it sees the default rung (Home) and yanks
      * the page straight back. */
-    nav_arbiter_notify_tap_hold(target, now_ms + (int64_t)cfg->default_tap_return_s * 1000);
+    nav_arbiter_notify_tap_hold(target, deadline_ms);
     nina_dashboard_show_page_animated(target, 0, 0);
     nav_arbiter_submit_user(target, now_ms);
     s_tap_return_target = target;
+    s_tap_return_deadline_ms = deadline_ms;
     if (!s_tap_return_timer) {
         s_tap_return_timer = lv_timer_create(default_tap_return_cb, 1000, NULL);
     }
