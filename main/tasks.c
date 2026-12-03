@@ -790,9 +790,18 @@ static bool ha_poll_once(void *arg) {
     if (cfg->ha_base_url[0] != '\0') {
         /* Apply any tile controls queued by the LVGL task first, so the poll
          * below reflects the command we just sent. */
-        ha_client_process_pending(cfg->ha_base_url, cfg->ha_token);
+        int sent = ha_client_process_pending(cfg->ha_base_url, cfg->ha_token);
         ha_client_poll(cfg->ha_base_url, cfg->ha_token,
                        app_config_get_ha_tiles(), &ha_data);
+        /* A control was just sent: HA may still be applying it, so the fetch
+         * above can carry the pre-action state. Re-read once after a short
+         * settle so the published snapshot matches the new state and the
+         * optimistic tile value confirms quickly instead of reverting. */
+        if (sent > 0) {
+            vTaskDelay(pdMS_TO_TICKS(800));
+            ha_client_poll(cfg->ha_base_url, cfg->ha_token,
+                           app_config_get_ha_tiles(), &ha_data);
+        }
         /* Camera snapshots: fetch + decode off the LVGL task, then hand the
          * decoded frame to the page under the display lock. Only while the HA
          * page is visible -- a snapshot has no consumer otherwise, and the

@@ -176,6 +176,11 @@ typedef struct {
     lv_obj_t *cam_hint;
     lv_obj_t *alarm_btn;
     lv_obj_t *alarm_lbl;
+    lv_obj_t *fill;            /* light brightness fill behind the card content */
+    int       press_x;
+    bool      dragging;
+    bool      dragged;
+    int       drag_pct;
 
     lv_image_dsc_t dsc;
     uint8_t       *pixels;
@@ -185,7 +190,9 @@ typedef struct {
     ha_entity_view_t  view;
     bool              view_valid;
     bool              has_rendered;
-    int64_t           action_ms;   /* last local action; briefly suppresses poll overwrite */
+    bool              pending;     /* an action is awaiting poll confirmation */
+    ha_entity_view_t  pre_view;    /* view before the pending action */
+    int64_t           action_ms;   /* when the pending action was sent */
 
     uint32_t cached_value_color;
     uint32_t cached_accent;
@@ -236,6 +243,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
 static void ha_optimistic_apply(ha_tile_w_t *tw) {
     if (!tw) return;
     tw->action_ms = esp_timer_get_time() / 1000;
+    tw->pending = true;
     tw->view.available = true;
     tw->view_valid = true;
     tw->has_rendered = true;
@@ -245,7 +253,11 @@ static void ha_optimistic_apply(ha_tile_w_t *tw) {
 
 static void tile_clicked_cb(lv_event_t *e) {
     ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
-    if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+    if (!tw) return;
+    /* A drag just set the level (light); don't also toggle on the click that
+     * LVGL emits after the release. */
+    if (tw->dragged) { tw->dragged = false; return; }
+    if (!tw->view.available || tw->cfg.entity_id[0] == '\0') return;
 
     const ha_domain_info_t *info = ha_domain_info(tw->cfg.domain);
     const char *service = NULL;
@@ -273,7 +285,10 @@ static void tile_clicked_cb(lv_event_t *e) {
     }
     if (!service || !service[0]) return;
 
-    /* Optimistic feedback before the network round-trip. */
+    /* Optimistic feedback before the network round-trip. Capture the last
+     * poll-confirmed view so the update loop can tell when the poll reflects
+     * this action (and only then accept it). */
+    tw->pre_view = tw->view;
     switch (tw->cfg.domain) {
     case HA_DOMAIN_COVER:
         tw->view.on = (strcmp(service, "open_cover") == 0);
@@ -349,8 +364,10 @@ static void slider_released_cb(lv_event_t *e) {
     default:
         return;
     }
-    /* Optimistic feedback: reflect the new level now; the action hold stops
-     * the next poll from flashing the pre-drag value back. */
+    /* Optimistic feedback: reflect the new level now; the update loop holds
+     * this until the poll reflects the change (the pre-drag value must not
+     * flash back). */
+    tw->pre_view = tw->view;
     tw->view.percent = pct;
     switch (tw->cfg.domain) {
     case HA_DOMAIN_LIGHT:
@@ -420,6 +437,79 @@ static void cover_send(ha_tile_w_t *tw, const char *service) {
 static void cover_open_cb(lv_event_t *e)  { cover_send((ha_tile_w_t *)lv_event_get_user_data(e), "open_cover"); }
 static void cover_stop_cb(lv_event_t *e)  { cover_send((ha_tile_w_t *)lv_event_get_user_data(e), "stop_cover"); }
 static void cover_close_cb(lv_event_t *e) { cover_send((ha_tile_w_t *)lv_event_get_user_data(e), "close_cover"); }
+
+/* Direct brightness control: a horizontal drag anywhere on a light tile dims /
+ * brightens it; a plain tap is left to tile_clicked_cb (toggle). No separate
+ * slider — the whole card is the control, per the design. */
+static void light_send_percent(ha_tile_w_t *tw, int pct)
+{
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.domain, sizeof(call.domain), "light");
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", tw->cfg.entity_id);
+
+    tw->pre_view = tw->view;
+    if (pct <= 0) {
+        snprintf(call.service, sizeof(call.service), "turn_off");
+        tw->view.on = false;
+        snprintf(tw->view.value, sizeof(tw->view.value), "Off");
+    } else {
+        snprintf(call.service, sizeof(call.service), "turn_on");
+        call.has_brightness = true;
+        call.brightness = (pct * 255) / 100;
+        tw->view.on = true;
+        snprintf(tw->view.value, sizeof(tw->view.value), "On");
+    }
+    tw->view.percent = pct;
+    snprintf(tw->view.secondary, sizeof(tw->view.secondary), "Brightness %d%%", pct);
+
+    ha_client_request_service(&call);
+    ha_kick_poll();
+    ha_optimistic_apply(tw);
+}
+
+static void light_pressed_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_indev_t *indev = lv_indev_active();
+    if (!tw || !indev) return;
+    lv_point_t p; lv_indev_get_point(indev, &p);
+    tw->press_x  = p.x;
+    tw->dragging = false;
+    tw->dragged  = false;
+    tw->drag_pct = tw->view.percent;
+}
+
+static void light_pressing_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_indev_t *indev = lv_indev_active();
+    if (!tw || !indev) return;
+    lv_point_t p; lv_indev_get_point(indev, &p);
+    int dx = p.x - tw->press_x;
+    if (abs(dx) > 14) tw->dragging = true;
+    if (!tw->dragging) return;
+
+    int w = lv_obj_get_width(tw->tile);
+    if (w <= 0) return;
+    int np = tw->drag_pct + (dx * 100) / w;
+    if (np < 0) np = 0;
+    if (np > 100) np = 100;
+    tw->view.percent = np;
+    if (tw->fill) lv_obj_set_width(tw->fill, (w * np) / 100);
+}
+
+static void light_released_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    if (tw->dragging) {
+        tw->dragged = true;      /* suppress the CLICKED that follows this press */
+        light_send_percent(tw, tw->view.percent);
+    }
+    tw->dragging = false;
+}
 
 /* ── Build helpers ────────────────────────────────────────────────────── */
 
@@ -503,6 +593,21 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     lv_obj_set_style_border_width(tw->tile, 1, 0);
     lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
     lv_obj_set_style_border_opa(tw->tile, LV_OPA_30, 0);
+
+    /* Light tiles: a horizontal fill behind the card shows brightness; the
+     * card is dragged to dim/brighten (light_*_cb) and tapped to toggle. */
+    if (cfg->domain == HA_DOMAIN_LIGHT) {
+        tw->fill = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(tw->fill);
+        lv_obj_add_flag(tw->fill, LV_OBJ_FLAG_FLOATING);
+        lv_obj_clear_flag(tw->fill, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(tw->fill, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_pos(tw->fill, 0, 0);
+        lv_obj_set_size(tw->fill, 0, LV_PCT(100));
+        lv_obj_set_style_radius(tw->fill, 16, 0);
+        lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
+        lv_obj_set_style_bg_opa(tw->fill, LV_OPA_20, 0);
+    }
 
     bool camera = (cfg->domain == HA_DOMAIN_CAMERA || cfg->domain == HA_DOMAIN_IMAGE);
     bool actionable = (cfg->domain == HA_DOMAIN_LIGHT ||
@@ -703,8 +808,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     /* Optional slider (room permitting). Covers are excluded: they use the
      * button row above, and a slider drag reads like a scrollbar and fights
      * the page-swipe gesture. */
-    bool slider_domain = (cfg->domain == HA_DOMAIN_LIGHT ||
-                          cfg->domain == HA_DOMAIN_FAN ||
+    bool slider_domain = (cfg->domain == HA_DOMAIN_FAN ||
                           cfg->domain == HA_DOMAIN_HUMIDIFIER);
     if (room && slider_domain) {
         tw->slider = lv_slider_create(body ? body : tw->tile);
@@ -752,6 +856,15 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     if (tile_tap) {
         lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
+    }
+
+    /* Lights: drag anywhere on the card to dim/brighten; taps still toggle.
+     * Keep the gesture inside the tile so a drag doesn't flip the page. */
+    if (cfg->domain == HA_DOMAIN_LIGHT) {
+        lv_obj_clear_flag(tw->tile, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_add_event_cb(tw->tile, light_pressed_cb,  LV_EVENT_PRESSED,  tw);
+        lv_obj_add_event_cb(tw->tile, light_pressing_cb, LV_EVENT_PRESSING, tw);
+        lv_obj_add_event_cb(tw->tile, light_released_cb, LV_EVENT_RELEASED, tw);
     }
 
     (void)index;
@@ -879,6 +992,18 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
     set_text_if_changed(tw->pill, pill);
     if (tw->pill) lv_obj_set_style_text_color(tw->pill, lv_color_hex(value_color), 0);
     set_color_if_changed(tw->value, &tw->cached_value_color, value_color);
+
+    /* Light brightness fill: width tracks the level, tinted by the accent. */
+    if (tw->fill) {
+        int tw_w = lv_obj_get_width(tw->tile);
+        int pct = view->available ? view->percent : 0;
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        int fw = (tw_w * pct) / 100;
+        if (fw < 0) fw = 0;
+        lv_obj_set_width(tw->fill, fw);
+        lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
+    }
 
     /* Slider reflects the current value; do not fight a user drag. */
     if (tw->slider) {
@@ -1088,14 +1213,21 @@ void ha_page_update(const ha_data_t *data) {
     int gb = cfg->color_brightness;
     int64_t now_ms = esp_timer_get_time() / 1000;
     int n = data->tile_count < s_tile_count ? data->tile_count : s_tile_count;
+    int rendered = 0;
     for (int i = 0; i < n; i++) {
         ha_tile_w_t *tw = &s_tiles[i];
         bool valid = data->view_valid[i];
         const ha_entity_view_t *nv = valid ? &data->views[i] : NULL;
 
-        /* Hold the optimistic value briefly after a control so an in-flight
-         * poll cannot flash the pre-action state back onto the tile. */
-        if (tw->action_ms && now_ms - tw->action_ms < 3000) continue;
+        /* A control was just sent: keep the optimistic value until the poll
+         * reflects a change from the pre-action snapshot. A stale poll (still
+         * carrying the pre-action value) must not flash the old state back.
+         * Give up after 15 s in case the entity never changes. */
+        if (tw->pending) {
+            bool confirmed = nv && (memcmp(nv, &tw->pre_view, sizeof(*nv)) != 0);
+            if (!confirmed && (now_ms - tw->action_ms) < 15000) continue;
+            tw->pending = false;
+        }
 
         bool changed = !tw->has_rendered || (valid != tw->view_valid);
         if (!changed && nv) {
@@ -1103,8 +1235,14 @@ void ha_page_update(const ha_data_t *data) {
         }
         if (changed) {
             render_tile(tw, nv, valid, gb);
+            rendered++;
         }
     }
+    { static int64_t dbg_last = 0;
+      if (rendered && now_ms - dbg_last > 4000) {
+          dbg_last = now_ms;
+          ESP_LOGI(TAG, "HA update: rendered %d/%d tiles", rendered, n);
+      } }
 }
 
 void ha_page_apply_theme(void) {
