@@ -521,6 +521,7 @@ esp_err_t ha_pages_get_handler(httpd_req_t *req)
     }
     cJSON_AddNumberToObject(root, "count", layout.page_count);
     cJSON_AddNumberToObject(root, "default", layout.default_page);
+    cJSON_AddBoolToObject(root, "enabled", app_config_get()->ha_enabled);
     return send_json_response(req, root);
 }
 
