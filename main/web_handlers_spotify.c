@@ -243,6 +243,7 @@ esp_err_t spotify_status_get_handler(httpd_req_t *req)
     cJSON_AddBoolToObject(root, "is_playing", pb.is_playing);
     cJSON_AddStringToObject(root, "track", pb.track_title);
     cJSON_AddStringToObject(root, "artist", pb.artist_name);
+    cJSON_AddStringToObject(root, "album", pb.album_name);
     cJSON_AddNumberToObject(root, "active_slot", spotify_auth_get_active_slot());
     cJSON_AddBoolToObject(root, "presence_active", spotify_presence_account_active());
     cJSON_AddBoolToObject(root, "suspended", spotify_presence_is_suspended());

@@ -9,7 +9,10 @@
  *   4. lv_bar:   Progress bar + time labels (lower area)
  *   5. lv_obj:   Button row (prev/play-pause/next — bottom, no card)
  *
- * Idle timer hides overlay after 5s of inactivity; tap anywhere to show.
+ * Idle timer hides the overlay after 5s of inactivity; tap anywhere to show.
+ * Normal mode keeps the track title and album readable on a lightly dimmed
+ * album art with the artist/transport controls hidden; minimal mode returns
+ * to album art only.
  * Playback controls send actions via xQueueSend to spotify_action_queue.
  * LVGL refresh rate is throttled to 5000ms when idle, 33ms when active.
  */
@@ -89,7 +92,8 @@ static void spotify_fonts_init(void)
 
 #define IDLE_TIMEOUT_MS_DEFAULT 5000
 #define DIM_OPACITY_ACTIVE  190       /* ~75% black overlay when controls shown */
-#define DIM_OPACITY_IDLE    0         /* No overlay when idle (just album art) */
+#define DIM_OPACITY_IDLE    0         /* Minimal idle: no overlay, just album art */
+#define DIM_OPACITY_IDLE_INFO 120     /* Normal idle: keep title/album readable */
 /* Left and right margin for the progress bar and its two time labels. 60 on
  * square, 165 at 720 round, 178 at 800 round: the bar and the labels are the
  * only chord-width content on this page. */
@@ -400,23 +404,29 @@ static void apply_label_long_mode(void)
     lv_label_long_mode_t mode = scroll ? LV_LABEL_LONG_SCROLL_CIRCULAR
                                        : LV_LABEL_LONG_WRAP;
 
+    /* Normal idle keeps the title/album visible while the refresh timer is
+     * throttled to 5 s; a scrolling label would freeze mid-marquee, so use a
+     * static ellipsis for that state. Active/tapped restores scroll or wrap. */
+    bool idle_normal = is_idle && !app_config_get()->spotify_minimal_mode;
+    lv_label_long_mode_t normal_mode = idle_normal ? LV_LABEL_LONG_DOT : mode;
+
     if (lbl_track_title) {
-        lv_label_set_long_mode(lbl_track_title, mode);
+        lv_label_set_long_mode(lbl_track_title, normal_mode);
         if (scroll) lv_obj_set_style_anim_duration(lbl_track_title,
             lv_anim_speed_clamped(60, 1000, 20000), 0);
     }
     if (lbl_track_subtitle) {
-        lv_label_set_long_mode(lbl_track_subtitle, mode);
+        lv_label_set_long_mode(lbl_track_subtitle, normal_mode);
         if (scroll) lv_obj_set_style_anim_duration(lbl_track_subtitle,
             lv_anim_speed_clamped(60, 1000, 20000), 0);
     }
     if (lbl_artist_name) {
-        lv_label_set_long_mode(lbl_artist_name, mode);
+        lv_label_set_long_mode(lbl_artist_name, normal_mode);
         if (scroll) lv_obj_set_style_anim_duration(lbl_artist_name,
             lv_anim_speed_clamped(60, 1000, 20000), 0);
     }
     if (lbl_album_name) {
-        lv_label_set_long_mode(lbl_album_name, mode);
+        lv_label_set_long_mode(lbl_album_name, normal_mode);
         if (scroll) lv_obj_set_style_anim_duration(lbl_album_name,
             lv_anim_speed_clamped(60, 1000, 20000), 0);
     }
@@ -594,7 +604,8 @@ static void create_track_info_container(void)
     lbl_album_name = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_album_name, "");
     lv_obj_set_style_text_font(lbl_album_name, &s_font_22, 0);
-    lv_obj_set_style_text_color(lbl_album_name, lv_color_make(0x77, 0x77, 0x77), 0);
+    /* Bright enough to survive the idle scrim over busy album art. */
+    lv_obj_set_style_text_color(lbl_album_name, lv_color_make(0xB8, 0xB8, 0xB8), 0);
     lv_obj_set_style_text_align(lbl_album_name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_letter_space(lbl_album_name, 2, 0);
     lv_obj_set_width(lbl_album_name, 580);
@@ -1148,7 +1159,10 @@ static void set_idle_state(bool idle)
     if (is_idle == idle) return;
     is_idle = idle;
 
-    lv_opa_t target_opa = idle ? DIM_OPACITY_IDLE : DIM_OPACITY_ACTIVE;
+    bool minimal = app_config_get()->spotify_minimal_mode;
+    lv_opa_t target_opa = idle
+        ? (minimal ? DIM_OPACITY_IDLE : DIM_OPACITY_IDLE_INFO)
+        : DIM_OPACITY_ACTIVE;
 
     /* Animate dim overlay opacity */
     lv_anim_t a;
@@ -1164,20 +1178,32 @@ static void set_idle_state(bool idle)
     }
     lv_anim_start(&a);
 
-    bool minimal = app_config_get()->spotify_minimal_mode;
-
     /* Show/hide UI elements based on mode */
     if (idle) {
-        /* Hide all overlay content */
-        lv_obj_add_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
+        /* Transport controls always leave with the overlay. */
         lv_obj_add_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
 
+        if (minimal) {
+            /* Minimal idle: album art only. */
+            lv_obj_add_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            /* Normal idle: keep the title and album, drop the artist/subtitle
+             * and the whole control stack. */
+            lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
+            if (lbl_track_subtitle) {
+                lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
+            }
+            if (lbl_artist_name) {
+                lv_obj_add_flag(lbl_artist_name, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+
         /* If nothing is playing (no art, API already responded), show the
          * "Nothing Playing" text so the user doesn't see a blank screen. */
         if (!has_art && has_received_data) {
-            if (app_config_get()->spotify_minimal_mode) {
+            if (minimal) {
                 lv_obj_remove_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
             } else {
                 lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
@@ -1193,13 +1219,24 @@ static void set_idle_state(bool idle)
         }
         set_refr_period(REFR_PERIOD_ACTIVE_MS);
     } else {
-        /* Immersive overlay: full controls */
+        /* Immersive overlay: full controls and all text lines back. */
         lv_obj_add_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
+        if (lbl_artist_name) {
+            lv_obj_remove_flag(lbl_artist_name, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (lbl_track_subtitle &&
+            lv_label_get_text(lbl_track_subtitle)[0] != '\0') {
+            lv_obj_remove_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
+        }
         set_refr_period(REFR_PERIOD_ACTIVE_MS);
     }
+
+    /* Idle normal mode swaps the title/album to a static ellipsis; active
+     * restores the configured scroll/wrap mode. */
+    apply_label_long_mode();
 
     /* Device pill follows the overlay; the picker must not stay open once the
      * overlay auto-hides. */
@@ -1361,11 +1398,13 @@ void nina_spotify_update(const spotify_playback_t *data)
                               sub_buf, sizeof(sub_buf));
             label_set_text_if_changed(lbl_track_title, main_buf);
             if (lbl_track_subtitle) {
-                if (sub_buf[0]) {
+                if (sub_buf[0] && !is_idle) {
                     label_set_text_if_changed(lbl_track_subtitle, sub_buf);
                     lv_obj_remove_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
                 } else {
-                    lv_label_set_text(lbl_track_subtitle, "");
+                    /* Idle keeps only title + album; the subtitle returns on
+                     * the next tap via set_idle_state(false). */
+                    label_set_text_if_changed(lbl_track_subtitle, sub_buf[0] ? sub_buf : "");
                     lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
                 }
             }
@@ -1647,7 +1686,7 @@ void spotify_page_apply_theme(void)
         }
         if (lbl_album_name) {
             lv_obj_set_style_text_color(lbl_album_name,
-                lv_color_make(0x77, 0x77, 0x77), 0);
+                lv_color_make(0xB8, 0xB8, 0xB8), 0);
         }
         if (minimal_track_subtitle) {
             lv_obj_set_style_text_color(minimal_track_subtitle,
