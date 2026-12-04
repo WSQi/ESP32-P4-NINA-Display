@@ -106,7 +106,7 @@ static const page_ops_t s_ha_page_ops = {
     .create       = ha_page_create,
     .destroy      = NULL,
     .get_obj      = ha_ops_get_obj,
-    .show         = NULL,
+    .show         = ha_page_on_show,
     .hide         = NULL,
     .apply_theme  = ha_page_apply_theme,
     .is_available = NULL,
@@ -1394,7 +1394,11 @@ static void gesture_event_cb(lv_event_t *e) {
      * instant swipe feedback AND record a USER claim so the grace window
      * (nav_grace_s) protects this page from lower-priority sources until the
      * next resolve(). */
-    nina_dashboard_show_page_animated(new_page, 0, 0);
+    /* Use the fade-out/fade-in transition (effect 1) for user swipes. The
+     * previous instant cut read as a glitch; the 500 ms cross-fade is cheap
+     * because only the two page roots are invalidated, and the idle refresh
+     * throttle resumes as soon as it lands. */
+    nina_dashboard_show_page_animated(new_page, 0, 1);
     nav_arbiter_submit_user(new_page, esp_timer_get_time() / 1000);
 
     /* Swallow the rest of this press. LVGL raises one gesture per press, then

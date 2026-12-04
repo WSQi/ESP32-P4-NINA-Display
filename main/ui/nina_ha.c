@@ -200,7 +200,18 @@ typedef struct {
 } ha_tile_w_t;
 
 static lv_obj_t *s_root = NULL;
-static lv_obj_t *s_grid = NULL;
+/* One absolutely-positioned container per dashboard sub-page. Only the active
+ * page is visible; hidden pages keep their rendered/cached widgets so a swipe
+ * is instant. s_grids[0] is always created (single-page configs never allocate
+ * more). */
+static lv_obj_t *s_grids[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_page_dots[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_page_dots_cont = NULL;
+static int       s_page_count = 1;
+static int       s_active_page = 0;
+static int       s_default_page = 0;
+static bool      s_page_anim = false;
+static int       s_page_anim_target = -1;
 static lv_obj_t *s_overlay = NULL;
 static lv_obj_t *s_stale_lbl = NULL;
 static bool      s_stale = false;
@@ -592,7 +603,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     uint32_t accent = cfg->has_accent ? app_config_apply_brightness(cfg->accent, gb)
                                       : app_config_apply_brightness(domain_accent(cfg->domain), gb);
 
-    tw->tile = create_bento_box(s_grid);
+    tw->tile = create_bento_box(s_grids[cfg->page < HA_DASH_MAX_PAGES ? cfg->page : 0]);
     lv_obj_set_pos(tw->tile, x, y);
     lv_obj_set_size(tw->tile, w, h);
     lv_obj_clear_flag(tw->tile, LV_OBJ_FLAG_SCROLLABLE);
@@ -1078,8 +1089,8 @@ static void overlay_busy(bool busy) {
 static void set_stale(bool stale) {
     if (s_stale == stale) return;
     s_stale = stale;
-    if (s_grid) {
-        lv_obj_set_style_opa(s_grid, stale ? LV_OPA_60 : LV_OPA_COVER, 0);
+    if (s_page_count > 0 && s_active_page < s_page_count && s_grids[s_active_page]) {
+        lv_obj_set_style_opa(s_grids[s_active_page], stale ? LV_OPA_60 : LV_OPA_COVER, 0);
     }
     if (stale && !s_stale_lbl && s_root) {
         s_stale_lbl = lv_label_create(s_root);
@@ -1109,31 +1120,189 @@ static void clear_tiles(void) {
         }
         s_tiles[i].has_pixels = false;
     }
-    if (s_grid) {
-        lv_obj_delete(s_grid);
-        s_grid = NULL;
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        if (s_grids[p]) {
+            lv_obj_delete(s_grids[p]);
+            s_grids[p] = NULL;
+        }
+        s_page_dots[p] = NULL;
+    }
+    if (s_page_dots_cont) {
+        lv_obj_delete(s_page_dots_cont);
+        s_page_dots_cont = NULL;
     }
     memset(s_tiles, 0, sizeof(s_tiles));
     s_tile_count = 0;
+    s_page_count = 1;
+    s_active_page = 0;
+    s_default_page = 0;
+    s_page_anim = false;
+    s_page_anim_target = -1;
 }
 
-static void build_all(const ha_dashboard_t *layout) {
+/* ── Sub-page pager ──────────────────────────────────────────────────── */
+
+static void page_dots_update(void) {
+    if (!s_page_dots_cont) return;
+    int gb = app_config_get()->color_brightness;
+    bool red = theme_is_red_night(current_theme);
+    for (int p = 0; p < s_page_count; p++) {
+        if (!s_page_dots[p]) continue;
+        uint32_t c;
+        if (p == s_active_page) {
+            c = red ? current_theme->text_color
+                    : (current_theme ? current_theme->progress_color : 0x3b82f6);
+        } else {
+            c = red ? current_theme->bento_border
+                    : 0x4b5563;
+        }
+        lv_obj_set_style_bg_color(s_page_dots[p],
+            lv_color_hex(app_config_apply_brightness(c, gb)), 0);
+    }
+}
+
+static void render_active_page(void) {
+    int gb = app_config_get()->color_brightness;
+    for (int i = 0; i < s_tile_count; i++) {
+        ha_tile_w_t *tw = &s_tiles[i];
+        if (tw->cfg.page != s_active_page) continue;
+        ha_entity_view_t v = tw->view;
+        bool valid = tw->view_valid;
+        render_tile(tw, valid ? &v : NULL, valid, gb);
+    }
+}
+
+static void page_fade_cb(void *var, int32_t v) {
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
+}
+
+static void page_fade_in_done_cb(lv_anim_t *a) {
+    (void)a;
+    s_page_anim = false;
+    if (s_active_page >= 0 && s_active_page < s_page_count && s_grids[s_active_page]) {
+        lv_obj_set_style_opa(s_grids[s_active_page],
+                             s_stale ? LV_OPA_60 : LV_OPA_COVER, 0);
+    }
+}
+
+static void page_fade_out_done_cb(lv_anim_t *a) {
+    (void)a;
+    int target = s_page_anim_target;
+    s_page_anim_target = -1;
+    if (target < 0 || target >= s_page_count || target == s_active_page) {
+        s_page_anim = false;
+        return;
+    }
+    /* Detach the outgoing page, attach + paint the incoming one from cache,
+     * then fade it in. */
+    lv_obj_add_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_opa(s_grids[s_active_page], LV_OPA_COVER, 0);
+    s_active_page = target;
+    render_active_page();
+    lv_obj_set_style_opa(s_grids[s_active_page], LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
+
+    lv_anim_t in;
+    lv_anim_init(&in);
+    lv_anim_set_var(&in, s_grids[s_active_page]);
+    lv_anim_set_exec_cb(&in, page_fade_cb);
+    lv_anim_set_values(&in, LV_OPA_TRANSP, s_stale ? LV_OPA_60 : LV_OPA_COVER);
+    lv_anim_set_duration(&in, 200);
+    lv_anim_set_ready_cb(&in, page_fade_in_done_cb);
+    lv_anim_start(&in);
+
+    page_dots_update();
+}
+
+static void ha_switch_page(int target) {
+    if (!s_root || s_page_count <= 1) return;
+    if (s_page_anim) return;
+    if (target < 0 || target >= s_page_count || target == s_active_page) return;
+    s_page_anim = true;
+    s_page_anim_target = target;
+
+    lv_anim_t out;
+    lv_anim_init(&out);
+    lv_anim_set_var(&out, s_grids[s_active_page]);
+    lv_anim_set_exec_cb(&out, page_fade_cb);
+    lv_anim_set_values(&out, LV_OPA_COVER, LV_OPA_TRANSP);
+    lv_anim_set_duration(&out, 200);
+    lv_anim_set_ready_cb(&out, page_fade_out_done_cb);
+    lv_anim_start(&out);
+}
+
+static void ha_gesture_cb(lv_event_t *e) {
+    if (s_page_anim || s_page_count <= 1) return;
+    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+    int target = s_active_page;
+    if (dir == LV_DIR_LEFT)       target = s_active_page + 1;
+    else if (dir == LV_DIR_RIGHT) target = s_active_page - 1;
+    else return;
+    if (target < 0 || target >= s_page_count) return;
+    /* Consume the gesture so the top-level page swipe does not also fire. */
+    lv_event_stop_bubbling(e);
+    ha_switch_page(target);
+}
+
+static void build_page_dots(void) {
+    if (s_page_count <= 1 || !s_root) return;
+
+    s_page_dots_cont = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_page_dots_cont);
+    lv_obj_set_size(s_page_dots_cont, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(s_page_dots_cont, LV_ALIGN_BOTTOM_MID, 0,
+                 -(10 + screen_safe_inset() / 2));
+    lv_obj_set_flex_flow(s_page_dots_cont, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_page_dots_cont, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_page_dots_cont, 8, 0);
+    lv_obj_remove_flag(s_page_dots_cont, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_page_dots_cont, LV_OBJ_FLAG_CLICKABLE);
+
+    for (int p = 0; p < s_page_count; p++) {
+        s_page_dots[p] = lv_obj_create(s_page_dots_cont);
+        lv_obj_remove_style_all(s_page_dots[p]);
+        lv_obj_set_size(s_page_dots[p], 8, 8);
+        lv_obj_set_style_radius(s_page_dots[p], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(s_page_dots[p], LV_OPA_COVER, 0);
+    }
+    page_dots_update();
+}
+
+static void build_all(const ha_dashboard_t *layout, bool reset_page) {
     s_layout = *layout;
     s_tile_count = layout->count;
     if (s_tile_count > HA_DASH_MAX_TILES) s_tile_count = HA_DASH_MAX_TILES;
 
-    s_grid = lv_obj_create(s_root);
-    lv_obj_remove_style_all(s_grid);
-    lv_obj_clear_flag(s_grid, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(s_grid, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_pos(s_grid, 0, 0);
+    s_page_count = layout->page_count;
+    if (s_page_count < 1) s_page_count = 1;
+    if (s_page_count > HA_DASH_MAX_PAGES) s_page_count = HA_DASH_MAX_PAGES;
+    s_default_page = layout->default_page;
+    if (s_default_page >= s_page_count) s_default_page = 0;
+    if (reset_page) s_active_page = s_default_page;
+    if (s_active_page >= s_page_count) s_active_page = s_default_page;
+
+    for (int p = 0; p < s_page_count; p++) {
+        s_grids[p] = lv_obj_create(s_root);
+        lv_obj_remove_style_all(s_grids[p]);
+        lv_obj_clear_flag(s_grids[p], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(s_grids[p], LV_PCT(100), LV_PCT(100));
+        lv_obj_set_pos(s_grids[p], 0, 0);
+        if (p != s_active_page) lv_obj_add_flag(s_grids[p], LV_OBJ_FLAG_HIDDEN);
+    }
 
     for (int i = 0; i < s_tile_count; i++) {
         build_tile(&s_tiles[i], &layout->tiles[i], i);
     }
 
-    if (s_stale && s_grid) lv_obj_set_style_opa(s_grid, LV_OPA_60, 0);
+    build_page_dots();
+    render_active_page();
+
+    if (s_stale && s_grids[s_active_page]) {
+        lv_obj_set_style_opa(s_grids[s_active_page], LV_OPA_60, 0);
+    }
     if (s_stale_lbl) lv_obj_move_foreground(s_stale_lbl);
+    if (s_page_dots_cont) lv_obj_move_foreground(s_page_dots_cont);
     if (s_overlay) lv_obj_move_foreground(s_overlay);
 }
 
@@ -1148,6 +1317,10 @@ lv_obj_t *ha_page_create(lv_obj_t *parent) {
     lv_obj_center(s_root);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
 
+    /* Internal sub-page swipe: consumed here so the top-level pager does not
+     * also flip pages. */
+    lv_obj_add_event_cb(s_root, ha_gesture_cb, LV_EVENT_GESTURE, NULL);
+
     ha_dashboard_t layout;
     char err[96];
     if (ha_dashboard_parse(app_config_get_ha_tiles(), &layout, err, sizeof(err)) != 0) {
@@ -1157,7 +1330,7 @@ lv_obj_t *ha_page_create(lv_obj_t *parent) {
         layout.cols = HA_DASH_GRID_COLS;
         layout.rows = HA_DASH_GRID_ROWS;
     }
-    build_all(&layout);
+    build_all(&layout, true);
 
     s_overlay = nina_empty_state_create(s_root, ICON_CLOUD_OFF,
                                         "Not Connected",
@@ -1199,7 +1372,7 @@ void ha_page_update(const ha_data_t *data) {
                            memcmp(&data->layout, &s_layout, sizeof(s_layout)) != 0);
     if (layout_changed && (gen_changed || !s_refresh_applied)) {
         clear_tiles();
-        build_all(&data->layout);
+        build_all(&data->layout, false);
     }
 
     if (cfg->ha_base_url[0] == '\0') {
@@ -1241,6 +1414,21 @@ void ha_page_update(const ha_data_t *data) {
         ha_tile_w_t *tw = &s_tiles[i];
         bool valid = data->view_valid[i];
         const ha_entity_view_t *nv = valid ? &data->views[i] : NULL;
+
+        /* Hidden sub-pages only cache the latest view: rendering them costs CPU
+         * and row updates for pixels nobody sees, so paint happens when the page
+         * is swiped in (render_active_page). */
+        if (tw->cfg.page != s_active_page) {
+            if (nv) {
+                tw->view = *nv;
+                tw->view_valid = true;
+            } else {
+                memset(&tw->view, 0, sizeof(tw->view));
+                tw->view_valid = false;
+            }
+            tw->has_rendered = false;
+            continue;
+        }
 
         /* Don't repaint over a live drag; the filling bar is being driven by
          * the press handlers and the poll must not fight it. */
@@ -1295,6 +1483,7 @@ void ha_page_apply_theme(void) {
     if (s_stale_lbl) {
         lv_obj_set_style_text_color(s_stale_lbl, lv_color_hex(theme_label(gb)), 0);
     }
+    page_dots_update();
     lv_obj_invalidate(s_root);
 }
 
@@ -1312,7 +1501,7 @@ void ha_page_refresh_config(void) {
     }
 
     clear_tiles();
-    build_all(&layout);
+    build_all(&layout, true);
     overlay_hide();
 
     /* The published snapshot still belongs to the layout we just replaced.
@@ -1378,4 +1567,31 @@ void ha_page_camera_offer(const char *entity_id, const uint8_t *jpg, size_t len,
     if (tw->cam_hint) lv_obj_add_flag(tw->cam_hint, LV_OBJ_FLAG_HIDDEN);
 
     bsp_display_unlock();
+}
+
+/* ── Sub-page hooks for the nav dispatcher / web ─────────────────────── */
+
+void ha_page_on_show(void) {
+    if (!s_root) return;
+    int target = s_default_page;
+    if (target < 0 || target >= s_page_count) target = 0;
+    if (target == s_active_page || !s_grids[target]) return;
+    if (s_grids[s_active_page]) {
+        lv_obj_add_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_opa(s_grids[s_active_page], LV_OPA_COVER, 0);
+    }
+    s_active_page = target;
+    render_active_page();
+    lv_obj_remove_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_opa(s_grids[s_active_page],
+                         s_stale ? LV_OPA_60 : LV_OPA_COVER, 0);
+    page_dots_update();
+}
+
+int ha_page_get_count(void) {
+    return s_page_count > 0 ? s_page_count : 1;
+}
+
+int ha_page_get_default(void) {
+    return s_default_page;
 }

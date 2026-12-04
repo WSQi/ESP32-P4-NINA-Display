@@ -203,17 +203,17 @@ static void test_grid_placement(void)
     d.tiles[0].x = 0; d.tiles[0].y = 0; d.tiles[0].w = 2; d.tiles[0].h = 2;
     CHECK(ha_dashboard_validate(&d, err, sizeof(err)) == 0);
 
-    CHECK(!ha_dashboard_can_place(&d, -1, 0, 0, 1, 1));
-    CHECK(!ha_dashboard_can_place(&d, -1, 1, 1, 2, 2));
-    CHECK(ha_dashboard_can_place(&d, -1, 2, 0, 2, 2));
-    CHECK(ha_dashboard_can_place(&d, -1, 0, 0, 1, 1) == false);
+    CHECK(!ha_dashboard_can_place(&d, 0, -1, 0, 0, 1, 1));
+    CHECK(!ha_dashboard_can_place(&d, 0, -1, 1, 1, 2, 2));
+    CHECK(ha_dashboard_can_place(&d, 0, -1, 2, 0, 2, 2));
+    CHECK(ha_dashboard_can_place(&d, 0, -1, 0, 0, 1, 1) == false);
     /* Moving the only tile ignores itself. */
-    CHECK(ha_dashboard_can_place(&d, 0, 0, 0, 2, 2));
+    CHECK(ha_dashboard_can_place(&d, 0, 0, 0, 0, 2, 2));
 
     int x = -1, y = -1;
-    CHECK(ha_dashboard_find_free(&d, -1, 2, 1, &x, &y));
+    CHECK(ha_dashboard_find_free(&d, 0, -1, 2, 1, &x, &y));
     CHECK(x == 2 && y == 0);
-    CHECK(ha_dashboard_find_free(&d, -1, 1, 1, &x, &y));
+    CHECK(ha_dashboard_find_free(&d, 0, -1, 1, 1, &x, &y));
     CHECK(x == 2 && y == 0);
 }
 
@@ -376,6 +376,49 @@ static void test_apply_attribute_override(void)
     cJSON_Delete(e);
 }
 
+static void test_pages(void)
+{
+    ha_dashboard_t d;
+    char err[128];
+    const char *v3 =
+        "{\"version\":3,\"cols\":4,\"rows\":4,\"pages\":2,\"default_page\":1,"
+        "\"tiles\":["
+        "{\"id\":\"a\",\"entity_id\":\"light.kitchen\",\"x\":0,\"y\":0,\"w\":2,\"h\":2,\"page\":0},"
+        "{\"id\":\"b\",\"entity_id\":\"sensor.temp\",\"x\":0,\"y\":0,\"w\":2,\"h\":2,\"page\":1}"
+        "]}";
+    CHECK(ha_dashboard_parse(v3, &d, err, sizeof(err)) == 0);
+    CHECK(d.page_count == 2);
+    CHECK(d.default_page == 1);
+    CHECK(d.tiles[0].page == 0);
+    CHECK(d.tiles[1].page == 1);
+
+    /* Same cell on different pages is legal; the same page is not. */
+    const char *cross_ok =
+        "{\"pages\":2,\"tiles\":["
+        "{\"entity_id\":\"light.a\",\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"page\":0},"
+        "{\"entity_id\":\"light.b\",\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"page\":1}"
+        "]}";
+    CHECK(ha_dashboard_parse(cross_ok, &d, err, sizeof(err)) == 0);
+    const char *same_page =
+        "{\"pages\":2,\"tiles\":["
+        "{\"entity_id\":\"light.a\",\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"page\":1},"
+        "{\"entity_id\":\"light.b\",\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"page\":1}"
+        "]}";
+    CHECK(ha_dashboard_parse(same_page, &d, err, sizeof(err)) != 0);
+
+    /* The page cap is 3. */
+    CHECK(ha_dashboard_parse("{\"pages\":9,\"tiles\":[]}", &d, err, sizeof(err)) == 0);
+    CHECK(d.page_count == 3);
+    CHECK(d.default_page == 0);
+
+    char out[1024];
+    CHECK(ha_dashboard_parse(v3, &d, err, sizeof(err)) == 0);
+    CHECK(ha_dashboard_serialize(&d, out, sizeof(out)));
+    CHECK(strstr(out, "\"pages\":2") != NULL);
+    CHECK(strstr(out, "\"default_page\":1") != NULL);
+    CHECK(strstr(out, "\"page\":1") != NULL);
+}
+
 int main(void)
 {
     test_domains();
@@ -385,6 +428,7 @@ int main(void)
     test_legacy_migration();
     test_grid_placement();
     test_serialize_roundtrip();
+    test_pages();
     test_apply_light();
     test_apply_climate_cover_camera();
     test_apply_attribute_override();

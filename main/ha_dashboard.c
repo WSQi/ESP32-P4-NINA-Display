@@ -91,6 +91,13 @@ static int json_int(const cJSON *o, const char *key, int fallback)
     return cJSON_IsNumber(j) ? j->valueint : fallback;
 }
 
+static int clampi(int v, int lo, int hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
 static double json_number(const cJSON *o, const char *key, bool *ok)
 {
     const cJSON *j = obj_item(o, key);
@@ -277,28 +284,30 @@ static bool rect_overlap(int ax, int ay, int aw, int ah,
     return ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
 }
 
-bool ha_dashboard_can_place(const ha_dashboard_t *layout, int skip_index,
+bool ha_dashboard_can_place(const ha_dashboard_t *layout, int page, int skip_index,
                             int x, int y, int w, int h)
 {
     if (!layout) return false;
     if (!ha_tile_size_supported(w, h)) return false;
+    if (page < 0 || page >= HA_DASH_MAX_PAGES) return false;
     if (x < 0 || y < 0) return false;
     if (x + w > HA_DASH_GRID_COLS || y + h > HA_DASH_GRID_ROWS) return false;
     for (int i = 0; i < layout->count; i++) {
         if (i == skip_index) continue;
         const ha_tile_cfg_t *t = &layout->tiles[i];
+        if (t->page != page) continue;
         if (rect_overlap(x, y, w, h, t->x, t->y, t->w, t->h)) return false;
     }
     return true;
 }
 
-bool ha_dashboard_find_free(const ha_dashboard_t *layout, int skip_index,
+bool ha_dashboard_find_free(const ha_dashboard_t *layout, int page, int skip_index,
                             int w, int h, int *x_out, int *y_out)
 {
     if (!layout || !ha_tile_size_supported(w, h)) return false;
     for (int y = 0; y + h <= HA_DASH_GRID_ROWS; y++) {
         for (int x = 0; x + w <= HA_DASH_GRID_COLS; x++) {
-            if (ha_dashboard_can_place(layout, skip_index, x, y, w, h)) {
+            if (ha_dashboard_can_place(layout, page, skip_index, x, y, w, h)) {
                 if (x_out) *x_out = x;
                 if (y_out) *y_out = y;
                 return true;
@@ -342,6 +351,9 @@ int ha_dashboard_validate(ha_dashboard_t *layout, char *err, size_t err_len)
     layout->version = HA_DASH_SCHEMA_VERSION;
     layout->cols = HA_DASH_GRID_COLS;
     layout->rows = HA_DASH_GRID_ROWS;
+    if (layout->page_count < 1) layout->page_count = 1;
+    if (layout->page_count > HA_DASH_MAX_PAGES) layout->page_count = HA_DASH_MAX_PAGES;
+    if (layout->default_page >= layout->page_count) layout->default_page = 0;
 
     if (layout->count < 0 || layout->count > HA_DASH_MAX_TILES) {
         set_err(err, err_len, "too many tiles");
@@ -350,6 +362,7 @@ int ha_dashboard_validate(ha_dashboard_t *layout, char *err, size_t err_len)
 
     for (int i = 0; i < layout->count; i++) {
         ha_tile_cfg_t *t = &layout->tiles[i];
+        if (t->page >= layout->page_count) t->page = 0;
         t->entity_id[HA_DASH_ENTITY_LEN - 1] = '\0';
         t->label[HA_DASH_LABEL_LEN - 1] = '\0';
         t->icon[HA_DASH_ICON_LEN - 1] = '\0';
@@ -382,6 +395,7 @@ int ha_dashboard_validate(ha_dashboard_t *layout, char *err, size_t err_len)
         }
         for (int j = 0; j < i; j++) {
             const ha_tile_cfg_t *o = &layout->tiles[j];
+            if (o->page != t->page) continue;
             if (rect_overlap(t->x, t->y, t->w, t->h, o->x, o->y, o->w, o->h)) {
                 set_err(err, err_len, "tiles overlap");
                 return 6;
@@ -399,6 +413,8 @@ static void init_layout(ha_dashboard_t *out)
     out->version = HA_DASH_SCHEMA_VERSION;
     out->cols = HA_DASH_GRID_COLS;
     out->rows = HA_DASH_GRID_ROWS;
+    out->page_count = 1;
+    out->default_page = 0;
 }
 
 static int parse_new_tiles(const cJSON *root, ha_dashboard_t *out,
@@ -414,6 +430,9 @@ static int parse_new_tiles(const cJSON *root, ha_dashboard_t *out,
         set_err(err, err_len, "too many tiles");
         return 2;
     }
+    out->page_count = (uint8_t)clampi(json_int(root, "pages", 1), 1, HA_DASH_MAX_PAGES);
+    out->default_page = (uint8_t)clampi(json_int(root, "default_page", 0), 0,
+                                        out->page_count - 1);
     out->count = 0;
     const cJSON *tile = NULL;
     cJSON_ArrayForEach(tile, tiles) {
@@ -430,6 +449,7 @@ static int parse_new_tiles(const cJSON *root, ha_dashboard_t *out,
         t->y = (uint8_t)json_int(tile, "y", 0);
         t->w = (uint8_t)json_int(tile, "w", 1);
         t->h = (uint8_t)json_int(tile, "h", 1);
+        t->page = (uint8_t)clampi(json_int(tile, "page", 0), 0, out->page_count - 1);
         char color[HA_DASH_COLOR_LEN + 1] = {0};
         if (json_string(tile, "color", color, sizeof(color)) && parse_color(color, &t->accent)) {
             t->has_accent = true;
@@ -532,6 +552,9 @@ bool ha_dashboard_serialize(const ha_dashboard_t *layout, char *out, size_t out_
     cJSON_AddNumberToObject(root, "version", HA_DASH_SCHEMA_VERSION);
     cJSON_AddNumberToObject(root, "cols", HA_DASH_GRID_COLS);
     cJSON_AddNumberToObject(root, "rows", HA_DASH_GRID_ROWS);
+    cJSON_AddNumberToObject(root, "pages", copy.page_count ? copy.page_count : 1);
+    cJSON_AddNumberToObject(root, "default_page",
+                            copy.default_page < copy.page_count ? copy.default_page : 0);
     cJSON *tiles = cJSON_AddArrayToObject(root, "tiles");
     if (!tiles) { cJSON_Delete(root); return false; }
 
@@ -549,6 +572,7 @@ bool ha_dashboard_serialize(const ha_dashboard_t *layout, char *out, size_t out_
         cJSON_AddNumberToObject(j, "y", t->y);
         cJSON_AddNumberToObject(j, "w", t->w);
         cJSON_AddNumberToObject(j, "h", t->h);
+        if (t->page) cJSON_AddNumberToObject(j, "page", t->page);
         if (t->has_accent) {
             char color[10];
             snprintf(color, sizeof(color), "#%06x", (unsigned)(t->accent & 0xFFFFFFu));

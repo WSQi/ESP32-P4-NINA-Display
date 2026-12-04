@@ -27,6 +27,11 @@
       gap:6px; aspect-ratio:1/1; padding:6px; background:var(--ha-bg);
       border:1px solid var(--ha-border); border-radius:12px; position:relative;
     }
+    /* page tabs + add/remove */
+    #ha-root .ha-pagebar { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+    #ha-root .ha-pagebar .btn { flex:0 0 auto; }
+    #ha-root .ha-pagebar .btn.on { background:rgba(122,162,247,0.28); color:#fff; border-color:rgba(122,162,247,0.6); }
+    #ha-root .ha-pagebar .btn:disabled { opacity:0.4; cursor:default; }
     #ha-root .ha-cell {
       border:1px dashed rgba(255,255,255,0.10); border-radius:8px; pointer-events:none;
     }
@@ -209,6 +214,12 @@
       <button type="button" class="btn btn-primary sm" onclick="haAddTile()">+ Add tile</button>
     </div>
 
+    <div class="ha-pagebar" id="ha_pageBar" role="tablist" aria-label="Dashboard pages"></div>
+    <div class="row2" style="margin-bottom:10px">
+      <button type="button" class="btn btn-outline sm" id="ha_addPageBtn" onclick="haAddPage()">+ Add page</button>
+      <button type="button" class="btn btn-outline sm" id="ha_removePageBtn" onclick="haRemovePage()">Remove page</button>
+    </div>
+
     <div class="ha-editor" id="ha_editor" ondragover="haGridDragOver(event)" ondrop="haGridDrop(event)">
       <div class="ha-cell" style="grid-column:1;grid-row:1"></div>
       <div class="ha-cell" style="grid-column:2;grid-row:1"></div>
@@ -260,7 +271,7 @@
   "use strict";
 
   /* ── constants ─────────────────────────────────────────────────────── */
-  const HA_COLS = 4, HA_ROWS = 4, HA_MAX_TILES = 12;
+  const HA_COLS = 4, HA_ROWS = 4, HA_MAX_TILES = 12, HA_MAX_PAGES = 3;
   const HA_SIZES = [[1,1],[2,1],[1,2],[2,2]];
   const HA_DOMAINS = {
     light:"Light", switch:"Switch", input_boolean:"Input Boolean", button:"Button",
@@ -292,6 +303,9 @@
 
   /* ── state ─────────────────────────────────────────────────────────── */
   let haTiles = [];
+  let haPageCount = 1;
+  let haDefaultPage = 0;
+  let haActivePage = 0;
   let haSelectedId = null;
   let haDragId = null;
   let haEntities = {};      /* entity_id -> {name, domain, state} */
@@ -305,15 +319,28 @@
 
   function tileById(id){ return haTiles.find(t => t.id === id) || null; }
   function overlaps(a,b){ return a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h; }
+  function pageTiles(page){ return haTiles.filter(t => (t.page||0) === page); }
   function canPlace(x,y,w,h,skipId){
     if (x < 0 || y < 0 || x+w > HA_COLS || y+h > HA_ROWS) return false;
     const cand = {x,y,w,h};
-    return !haTiles.some(t => t.id !== skipId && overlaps(t,cand));
+    return !haTiles.some(t => (t.page||0) === haActivePage &&
+                              t.id !== skipId && overlaps(t,cand));
   }
   function findFree(w,h,skipId){
     for (let y=0; y+h<=HA_ROWS; y++)
       for (let x=0; x+w<=HA_COLS; x++)
         if (canPlace(x,y,w,h,skipId)) return {x,y};
+    return null;
+  }
+  /* Page-local placement used by the parser, which validates each page before
+   * haActivePage is meaningful. */
+  function overlapsAny(list,x,y,w,h,skipId){
+    return list.some(o => o.id !== skipId && overlaps(o,{x,y,w,h}));
+  }
+  function findFreeOn(list,w,h){
+    for (let y=0; y+h<=HA_ROWS; y++)
+      for (let x=0; x+w<=HA_COLS; x++)
+        if (!overlapsAny(list,x,y,w,h,null)) return {x,y};
     return null;
   }
 
@@ -409,7 +436,7 @@
     /* Remove old tile nodes, keep the 16 cell placeholders. */
     host.querySelectorAll(".ha-gtile").forEach(n => n.remove());
 
-    haTiles.forEach(t => {
+    pageTiles(haActivePage).forEach(t => {
       const el = document.createElement("div");
       el.className = "ha-gtile" + (t.id === haSelectedId ? " selected" : "");
       el.style.gridColumn = (t.x+1) + " / span " + t.w;
@@ -455,9 +482,71 @@
 
     const count = $("ha_tileCount");
     if (count) {
-      count.textContent = haTiles.length + " / " + HA_MAX_TILES + " tiles";
+      const n = pageTiles(haActivePage).length;
+      count.textContent = "Page " + (haActivePage + 1) + " · " + n + " / " +
+                          HA_MAX_TILES + " tiles";
       count.classList.toggle("full", haTiles.length >= HA_MAX_TILES);
     }
+    haRenderPageBar();
+  }
+
+  /* ── page tabs / add-remove ─────────────────────────────────────────── */
+  function haRenderPageBar(){
+    const bar = $("ha_pageBar"); if (!bar) return;
+    bar.innerHTML = "";
+    for (let p = 0; p < haPageCount; p++) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn sm " + (p === haActivePage ? "btn-primary on" : "btn-outline");
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", p === haActivePage ? "true" : "false");
+      b.textContent = "Page " + (p + 1) + (p === haDefaultPage ? " ★" : "");
+      b.onclick = () => {
+        if (p === haActivePage) return;
+        haActivePage = p;
+        haSelectedId = null;
+        haRenderGrid();
+        haRenderInspector();
+        haRenderPreview();
+      };
+      bar.appendChild(b);
+    }
+    const add = $("ha_addPageBtn");
+    if (add) add.disabled = (haPageCount >= HA_MAX_PAGES);
+    const rem = $("ha_removePageBtn");
+    if (rem) rem.disabled = (haPageCount <= 1);
+  }
+
+  function haAddPage(){
+    if (haPageCount >= HA_MAX_PAGES) {
+      showToast("Maximum of " + HA_MAX_PAGES + " pages", "error");
+      return;
+    }
+    haPageCount++;
+    haActivePage = haPageCount - 1;
+    haSelectedId = null;
+    haMarkDirty();
+    haRenderGrid();
+    haRenderInspector();
+    haRenderPreview();
+    haSchedulePreview();
+    showToast("Added page " + haPageCount, "success");
+  }
+
+  function haRemovePage(){
+    if (haPageCount <= 1) return;
+    const last = haPageCount - 1;
+    haTiles = haTiles.filter(t => (t.page || 0) !== last);
+    haPageCount--;
+    if (haActivePage >= haPageCount) haActivePage = haPageCount - 1;
+    if (haDefaultPage >= haPageCount) haDefaultPage = 0;
+    haSelectedId = null;
+    haMarkDirty();
+    haRenderGrid();
+    haRenderInspector();
+    haRenderPreview();
+    haSchedulePreview();
+    showToast("Removed page " + (last + 1), "success");
   }
 
   function haGridDragOver(ev){
@@ -527,13 +616,15 @@
   function haAddTile(){
     if (haTiles.length >= HA_MAX_TILES) { showToast("Tile limit reached", "error"); return; }
     const spot = findFree(1, 1, null);
-    if (!spot) { showToast("Grid is full", "error"); return; }
+    if (!spot) { showToast("Page " + (haActivePage + 1) + " is full", "error"); return; }
     const t = { id: uid(), entity_id: "", label: "", icon: "", unit: "",
-                attribute: "", color: "", bg: "", x: spot.x, y: spot.y, w: 1, h: 1 };
+                attribute: "", color: "", bg: "", page: haActivePage,
+                x: spot.x, y: spot.y, w: 1, h: 1 };
     haTiles.push(t);
     haSelectedId = t.id;
     haMarkDirty();
     haRenderGrid(); haRenderInspector(); haRenderPreview();
+    haSchedulePreview();
   }
 
   function haDeleteTile(id){
@@ -678,9 +769,10 @@
     const host = $("ha_devGrid"); if (!host) return;
     host.innerHTML = "";
     const empty = $("ha_devEmpty");
-    if (empty) empty.style.display = haTiles.length ? "none" : "flex";
+    const page_tiles = pageTiles(haActivePage);
+    if (empty) empty.style.display = page_tiles.length ? "none" : "flex";
 
-    haTiles.forEach(t => {
+    page_tiles.forEach(t => {
       const el = document.createElement("div");
       el.className = "dev-tile";
       el.style.gridColumn = (t.x+1) + " / span " + t.w;
@@ -716,9 +808,11 @@
   /* ── serialize / parse ─────────────────────────────────────────────── */
   function haSerializeTiles(){
     return JSON.stringify({
-      version: 2, cols: HA_COLS, rows: HA_ROWS,
+      version: 3, cols: HA_COLS, rows: HA_ROWS,
+      pages: haPageCount, default_page: haDefaultPage,
       tiles: haTiles.map(t => {
         const o = { id: t.id, entity_id: t.entity_id || "", label: t.label || "",
+                    page: t.page || 0,
                     x: t.x, y: t.y, w: t.w, h: t.h };
         if (t.icon) o.icon = t.icon;
         if (t.unit) o.unit = t.unit;
@@ -732,10 +826,17 @@
 
   function haParseTiles(str){
     haTiles = [];
+    haPageCount = 1;
+    haDefaultPage = 0;
+    haActivePage = 0;
     let cfg = null;
     try { cfg = JSON.parse(str || "{}"); } catch(e) { cfg = null; }
 
     if (cfg && Array.isArray(cfg.tiles)) {
+      /* v3 carries a page per tile; v2 and older are a single page. */
+      haPageCount = clampInt(cfg.pages != null ? cfg.pages : 1, 1, HA_MAX_PAGES);
+      haDefaultPage = clampInt(cfg.default_page != null ? cfg.default_page : 0,
+                               0, haPageCount - 1);
       cfg.tiles.forEach((raw, i) => {
         if (!raw || typeof raw !== "object") return;
         let w = clampInt(raw.w, 1, 2), h = clampInt(raw.h, 1, 2);
@@ -744,11 +845,6 @@
         let y = clampInt(raw.y, 0, HA_ROWS - 1);
         x = Math.min(x, HA_COLS - w);
         y = Math.min(y, HA_ROWS - h);
-        if (!canPlace(x, y, w, h, null)) {
-          const spot = findFree(w, h, null);
-          if (spot) { x = spot.x; y = spot.y; }
-          else { w = 1; h = 1; const s2 = findFree(1, 1, null); if (s2) { x = s2.x; y = s2.y; } }
-        }
         haTiles.push({
           id: raw.id || ("t" + (i+1)),
           entity_id: raw.entity_id || "",
@@ -758,9 +854,24 @@
           attribute: raw.attribute || "",
           color: raw.color || "",
           bg: raw.bg || "",
+          page: clampInt(raw.page != null ? raw.page : 0, 0, haPageCount - 1),
           x, y, w, h
         });
       });
+
+      /* Resolve collisions per page, farthest-down first so the older tiles
+       * keep the positions the user already knows. */
+      for (let p = 0; p < haPageCount; p++) {
+        const list = haTiles.filter(t => t.page === p);
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          const other_overlap = list.slice(0, i).some(o => overlaps(t, o));
+          if (other_overlap) {
+            const spot = findFreeOn(list.slice(0, i), t.w, t.h);
+            if (spot) { t.x = spot.x; t.y = spot.y; }
+          }
+        }
+      }
     } else if (cfg && Array.isArray(cfg.rows)) {
       /* Legacy row-major layout -> 1x1 cells. */
       let i = 0;
@@ -774,7 +885,7 @@
             id: "t" + (i+1), entity_id: raw.entity_id || "", label: raw.label || "",
             icon: "", unit: raw.unit || "",
             attribute: (raw.attr && raw.attr !== "state") ? raw.attr : "",
-            color: "", x, y, w: 1, h: 1
+            color: "", page: 0, x, y, w: 1, h: 1
           });
           i++;
         });
@@ -788,6 +899,10 @@
       seen.add(t.id);
     });
     haSelectedId = haTiles.length ? haTiles[0].id : null;
+    /* Start the editor on the page the device will show by default. */
+    haActivePage = haDefaultPage;
+    const first = pageTiles(haActivePage)[0];
+    haSelectedId = first ? first.id : null;
   }
 
   /* ── tab populate / preview / save ─────────────────────────────────── */
@@ -940,6 +1055,8 @@
   window.haRevertPreview = haRevertPreview;
   window.haLoadEntities = haLoadEntities;
   window.haAddTile = haAddTile;
+  window.haAddPage = haAddPage;
+  window.haRemovePage = haRemovePage;
   window.haApplyDefaultColors = haApplyDefaultColors;
   window.haGridDragOver = haGridDragOver;
   window.haGridDrop = haGridDrop;

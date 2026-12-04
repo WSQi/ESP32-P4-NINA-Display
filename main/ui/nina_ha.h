@@ -42,6 +42,20 @@ void ha_page_apply_theme(void);
 void ha_page_refresh_config(void);
 
 /**
+ * @brief Reset the pager to the saved default sub-page and repaint from cache.
+ * Called by the nav dispatcher when the HA page becomes visible.
+ * Must be called under the LVGL display lock.
+ */
+void ha_page_on_show(void);
+
+/**
+ * @brief Number of Home Assistant sub-pages (1..HA_DASH_MAX_PAGES) and the
+ *        currently edited/default page. Used by the web Behavior tab.
+ */
+int  ha_page_get_count(void);
+int  ha_page_get_default(void);
+
+/**
  * @brief Offer a fetched camera JPEG to the page.
  *
  * Called from the HA poll task (NOT the LVGL task) by tasks.c after

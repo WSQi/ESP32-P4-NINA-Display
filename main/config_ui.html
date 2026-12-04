@@ -2286,6 +2286,61 @@
       if(cat) cat.textContent=p.cat;
     }
 
+    /* ── Home Assistant default sub-page (Behavior tab) ────────────────
+     * The HA pager count/default live in the ha_tiles blob, so this uses the
+     * small /api/ha-pages endpoint rather than the main config form. Changes
+     * apply immediately (same as the Spotify account/device pills). */
+    function fetchHaPages(haEnabled){
+      return fetch('/api/ha-pages').then(function(r){
+        return r.ok?r.json():null;
+      }).then(function(d){
+        if(!d) return;
+        var host=$('ha_default_page_pills'); if(!host) return;
+        host.innerHTML='';
+        var count=Math.max(1, d.count|0);
+        for(var p=0;p<count;p++){
+          var b=document.createElement('button');
+          b.type='button';
+          b.className='pg-row'+(p===d.default?' pg-on':'');
+          b.setAttribute('role','radio');
+          b.setAttribute('aria-checked',p===d.default?'true':'false');
+          b.style.cssText='display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 10px;margin-bottom:6px;border-radius:8px;';
+          var dot=document.createElement('span');
+          dot.style.cssText='width:8px;height:8px;border-radius:50%;flex-shrink:0;background:'+(p===d.default?'#22c55e':'#64748b');
+          var nm=document.createElement('span');
+          nm.textContent='Page '+(p+1);
+          b.appendChild(dot); b.appendChild(nm);
+          b.onclick=(function(pp){ return function(){ haSetDefaultPage(pp); }; })(p);
+          host.appendChild(b);
+        }
+        var hint=$('ha_pages_hint');
+        if(hint){
+          if(haEnabled===false){
+            hint.textContent='Enable Home Assistant under Pages > Home Assistant.';
+          } else if(count<=1){
+            hint.textContent='Add pages under Pages > Home Assistant to choose a different default.';
+          } else {
+            hint.textContent='Applies immediately; no Save needed.';
+          }
+        }
+      }).catch(function(){});
+    }
+
+    function haSetDefaultPage(p){
+      fetch('/api/ha-pages',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({default:p})
+      }).then(function(r){
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        return fetchHaPages(true);
+      }).then(function(){
+        showToast('Home Assistant default page set','success');
+      }).catch(function(e){
+        showToast('Could not set Home Assistant page: '+e.message,'error');
+      });
+    }
+
     function onStartPageChange(){
       var v=getStartPageValue();
       /* Live preview: navigate by registry id so image-source Home Pages
@@ -3406,6 +3461,7 @@
       buildArpPills();
       await fetchPageRegistry();
       populatePageControls();
+      fetchHaPages(!!data.ha_enabled);
       $('toast_duration').value=data.toast_duration_s||8;
       $('alert_flash_enabled').checked=data.alert_flash_enabled!==false;
       $('alert_voice_enabled').checked=!!data.alert_voice_enabled;

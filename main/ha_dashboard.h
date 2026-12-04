@@ -12,9 +12,11 @@
  * ── Layout schema (stored in the existing "ha_tiles" NVS string key) ──
  *
  *   {
- *     "version": 2,
+ *     "version": 3,
  *     "cols": 4,
  *     "rows": 4,
+ *     "pages": 1,                      // 1..HA_DASH_MAX_PAGES
+ *     "default_page": 0,               // sub-page the display opens on
  *     "tiles": [
  *       {
  *         "id": "t1",
@@ -23,6 +25,7 @@
  *         "icon": "light",              // optional override
  *         "unit": "",                   // optional override
  *         "attribute": "",              // optional: read attributes.<name> instead of state
+ *         "page": 0,                    // sub-page (v3; absent = 0)
  *         "x": 0, "y": 0, "w": 2, "h": 1,
  *         "color": "#f59e0b",           // optional accent
  *         "bg": "#1a1d24"               // optional card background
@@ -30,14 +33,17 @@
  *     ]
  *   }
  *
- * Supported tile sizes are exactly 1x1, 2x1, 1x2 and 2x2. The canvas is a
- * fixed 4x4 grid (the panel is 720x720, the renderer maps cells to pixels).
- * Every tile must be inside the canvas and tiles may not overlap.
+ * Supported tile sizes are exactly 1x1, 2x1, 1x2 and 2x2. Every page is the
+ * same fixed 4x4 grid (the panel is 720x720, the renderer maps cells to
+ * pixels). Every tile must be inside the canvas and tiles may not overlap
+ * within their page; the same cell on two different pages is allowed. Up to
+ * three pages are supported and the tile cap (HA_DASH_MAX_TILES) is shared by
+ * all pages so NVS and RAM stay bounded.
  *
  * A legacy row layout ({"rows":[[tile,...],...]}) is migrated on read: each
- * tile becomes a 1x1 cell in row-major order, preserving entity, label, unit
- * and the old display colour where possible. This keeps devices that upgrade
- * with an existing HA page configured from losing their entities.
+ * tile becomes a 1x1 cell on page 0 in row-major order, preserving entity,
+ * label, unit and the old display colour where possible. This keeps devices
+ * that upgrade with an existing HA page configured from losing their entities.
  */
 
 #include <stdbool.h>
@@ -51,9 +57,10 @@ extern "C" {
 #endif
 
 #define HA_DASH_MAX_TILES      12
+#define HA_DASH_MAX_PAGES       3
 #define HA_DASH_GRID_COLS       4
 #define HA_DASH_GRID_ROWS       4
-#define HA_DASH_SCHEMA_VERSION  2
+#define HA_DASH_SCHEMA_VERSION  3
 
 #define HA_DASH_ID_LEN         16
 #define HA_DASH_ENTITY_LEN     96
@@ -127,6 +134,7 @@ typedef struct {
     char        unit[HA_DASH_UNIT_LEN];
     char        attribute[HA_DASH_ATTR_LEN];
     uint8_t     x, y, w, h;
+    uint8_t     page;              /* 0..HA_DASH_MAX_PAGES-1 */
     ha_domain_t domain;
     bool        has_accent;
     uint32_t    accent;            /* 0xRRGGBB */
@@ -139,6 +147,8 @@ typedef struct {
     uint8_t       version;
     uint8_t       cols;
     uint8_t       rows;
+    uint8_t       page_count;      /* 1..HA_DASH_MAX_PAGES */
+    uint8_t       default_page;    /* 0..page_count-1 shown on page entry */
     int           count;
     ha_tile_cfg_t tiles[HA_DASH_MAX_TILES];
 } ha_dashboard_t;
@@ -180,14 +190,15 @@ int ha_dashboard_validate(ha_dashboard_t *layout, char *err, size_t err_len);
 bool ha_dashboard_serialize(const ha_dashboard_t *layout,
                             char *out, size_t out_len);
 
-/** Find the first free rectangle of @p w x @p h cells. Returns true and writes
- *  the origin on success. @p skip_index ignores one tile (for moving it). */
-bool ha_dashboard_find_free(const ha_dashboard_t *layout, int skip_index,
+/** Find the first free rectangle of @p w x @p h cells on @p page. Returns true
+ *  and writes the origin on success. @p skip_index ignores one tile (for moving
+ *  it). */
+bool ha_dashboard_find_free(const ha_dashboard_t *layout, int page, int skip_index,
                             int w, int h, int *x_out, int *y_out);
 
-/** True when @p w x @p h at (@p x,@p y) fits and does not overlap any tile
- *  except @p skip_index. */
-bool ha_dashboard_can_place(const ha_dashboard_t *layout, int skip_index,
+/** True when @p w x @p h at (@p x,@p y) fits on @p page and does not overlap
+ *  any tile of that page except @p skip_index. */
+bool ha_dashboard_can_place(const ha_dashboard_t *layout, int page, int skip_index,
                             int x, int y, int w, int h);
 
 /** The domain table entry for @p domain (never NULL; unknown returns a generic
