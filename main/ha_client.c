@@ -355,6 +355,49 @@ cJSON *ha_client_fetch_entity(const char *base_url, const char *token,
     return fetch_entity_core(base_url, token, entity_id, NULL);
 }
 
+int ha_client_fetch_entity_states(const char *base_url, const char *token,
+                                  const char *const *entity_ids, int count,
+                                  ha_entity_state_t *out) {
+    if (!base_url || base_url[0] == '\0' || !entity_ids || !out || count <= 0) {
+        return 0;
+    }
+    if (count > 8) count = 8;
+    memset(out, 0, sizeof(*out) * (size_t)count);
+
+    http_fetch_conn_t *conn = http_fetch_conn_create();
+    if (!conn) return 0;
+
+    int ok_count = 0;
+    for (int i = 0; i < count; i++) {
+        const char *id = entity_ids[i];
+        if (!id || id[0] == '\0') continue;
+
+        char path[192];
+        int pn = snprintf(path, sizeof(path), "api/states/%s", id);
+        if (pn <= 0 || pn >= (int)sizeof(path)) continue;
+
+        int status = 0;
+        cJSON *json = fetch_path_core(base_url, token, path, conn, &status);
+        if (json) {
+            cJSON *st = cJSON_GetObjectItem(json, "state");
+            if (cJSON_IsString(st) && st->valuestring) {
+                strlcpy(out[i].state, st->valuestring, sizeof(out[i].state));
+                out[i].ok = true;
+                ok_count++;
+            }
+            cJSON_Delete(json);
+        }
+
+        /* No response at all (DNS/connect/TLS) or auth rejected: the rest of
+         * the batch would just repeat the same failure. A 404 (entity renamed
+         * or deleted) is isolated and the next entity is still tried. */
+        if (status == 0 || status == 401 || status == 403) break;
+    }
+
+    http_fetch_conn_destroy(conn);
+    return ok_count;
+}
+
 cJSON *ha_client_fetch_states(const char *base_url, const char *token) {
     if (!base_url || base_url[0] == '\0') {
         return NULL;

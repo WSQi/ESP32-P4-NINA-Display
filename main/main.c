@@ -52,6 +52,7 @@
 #include "telemetry.h"
 #include "spotify_auth.h"
 #include "spotify_client.h"
+#include "spotify_presence.h"
 #include "weather_client.h"
 #include "ui/nina_spotify.h"
 #include "wifi_manager.h"
@@ -599,6 +600,7 @@ static void event_handler(void *arg, esp_event_base_t event_base,
             /* Spotify client mutex/queue must exist before create_nina_dashboard()
              * builds an enabled Spotify page and its device pill reads the cache. */
             spotify_client_init();
+            spotify_presence_init();
             if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
                 nina_setup_screen_destroy();
                 lv_obj_t *scr = lv_scr_act();
@@ -1025,6 +1027,9 @@ void app_main(void)
     /* Init before create_nina_dashboard(): an enabled Spotify page reads the
      * cached playback state during creation. Idempotent, safe in setup mode. */
     spotify_client_init();
+    if (!setup_mode) {
+        spotify_presence_init();
+    }
 
     /* ── Build UI: dashboard behind splash, everything starts immediately ── */
     if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {

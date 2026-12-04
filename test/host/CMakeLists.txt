@@ -440,3 +440,24 @@ add_nina_host_test(test_ha_dashboard
         ${CMAKE_CURRENT_SOURCE_DIR}/test_ha_dashboard.c
         ${NINA_REPO_ROOT}/main/ha_dashboard.c
 )
+
+# ---------------------------------------------------------------------------
+# test_spotify_presence -- pure HA presence classification + account
+# eligibility rules used by the Spotify presence gate.
+# ---------------------------------------------------------------------------
+add_nina_host_test(test_spotify_presence
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_spotify_presence.c
+        ${NINA_REPO_ROOT}/main/spotify_presence_logic.c
+)
+
+# ---------------------------------------------------------------------------
+# test_spotify_presence_state -- full stateful presence reconciliation with
+# mocked Spotify auth + HA batch fetch. Links the real state machine and rules.
+# ---------------------------------------------------------------------------
+add_nina_host_test(test_spotify_presence_state
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_spotify_presence_state.c
+        ${NINA_REPO_ROOT}/main/spotify_presence.c
+        ${NINA_REPO_ROOT}/main/spotify_presence_logic.c
+)

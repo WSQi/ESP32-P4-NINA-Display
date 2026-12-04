@@ -13,6 +13,7 @@
 #include "app_config.h"
 #include "nina_connection.h"
 #include "spotify_client.h"
+#include "spotify_presence.h"
 #include "nina_idle_indicator.h"
 #include "nina_wait_overlay.h"
 #include "nina_image_page.h"   /* image_page_prefetch / has_image / label */
@@ -371,7 +372,8 @@ void nav_arbiter_resolve(int64_t now_ms) {
      * Manual nav and an explicit pin still win; the normal Home Page returns
      * as soon as playback is gone for the debounce window. */
     bool spotify_now = c->spotify_enabled && c->spotify_auto_home &&
-                       spotify_client_is_playing_cached();
+                       spotify_client_is_playing_cached() &&
+                       spotify_presence_account_active();
     if (spotify_now) {
         s_arb.spotify_seen = true;
         s_arb.spotify_last_ms = now_ms;

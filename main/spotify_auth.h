@@ -62,6 +62,35 @@ esp_err_t spotify_auth_set_slot_label(int slot, const char *label);
  *  kick the poll task so the new account is read immediately. */
 esp_err_t spotify_auth_switch_slot(int slot);
 
+/** Maximum length of a bound Home Assistant presence entity ID. */
+#define SPOTIFY_PRESENCE_ENTITY_MAX 96
+/** Maximum length of the expected HA state string ("home", "on", ...). */
+#define SPOTIFY_PRESENCE_STATE_MAX  24
+
+/**
+ * Per-slot Home Assistant presence binding.
+ *
+ * An empty entity means the slot is unbound: it behaves exactly like the
+ * original firmware (always eligible, no presence polling). A non-empty entity
+ * gates the account on that entity's state.
+ *
+ * @param slot       0..spotify_auth_account_count()-1
+ * @param entity     destination buffer (SPOTIFY_PRESENCE_ENTITY_MAX bytes)
+ * @param state      destination buffer for the optional expected state
+ *                   (SPOTIFY_PRESENCE_STATE_MAX bytes). Empty = auto:
+ *                   "home" for person/device_tracker, "on" for
+ *                   binary_sensor/input_boolean.
+ * @return true on valid arguments (fields may be empty)
+ */
+bool spotify_auth_get_slot_presence(int slot,
+                                    char *entity, size_t entity_len,
+                                    char *state, size_t state_len);
+
+/** Persist a per-slot presence binding. An empty entity clears the binding. */
+esp_err_t spotify_auth_set_slot_presence(int slot,
+                                         const char *entity,
+                                         const char *state);
+
 /**
  * Invalidate the cached access token, forcing a refresh on next use.
  * Call this when a Spotify API request returns HTTP 401.

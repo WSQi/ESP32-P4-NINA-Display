@@ -688,6 +688,66 @@ esp_err_t spotify_auth_set_slot_label(int slot, const char *label) {
     return err;
 }
 
+bool spotify_auth_get_slot_presence(int slot,
+                                    char *entity, size_t entity_len,
+                                    char *state, size_t state_len) {
+    if (!entity || entity_len == 0 || !state || state_len == 0 ||
+        slot < 0 || slot >= SPOTIFY_MAX_ACCOUNTS) {
+        return false;
+    }
+    entity[0] = '\0';
+    state[0] = '\0';
+
+    char ke[NVS_KEY_LABEL_LEN], ks[NVS_KEY_LABEL_LEN];
+    slot_key(ke, sizeof(ke), "pres_ent", slot);
+    slot_key(ks, sizeof(ks), "pres_st", slot);
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = entity_len;
+        if (nvs_get_str(h, ke, entity, &len) != ESP_OK) entity[0] = '\0';
+        len = state_len;
+        if (nvs_get_str(h, ks, state, &len) != ESP_OK) state[0] = '\0';
+        nvs_close(h);
+    }
+    entity[entity_len - 1] = '\0';
+    state[state_len - 1] = '\0';
+    return true;
+}
+
+esp_err_t spotify_auth_set_slot_presence(int slot,
+                                         const char *entity,
+                                         const char *state) {
+    if (slot < 0 || slot >= SPOTIFY_MAX_ACCOUNTS || !entity) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char ke[NVS_KEY_LABEL_LEN], ks[NVS_KEY_LABEL_LEN];
+    slot_key(ke, sizeof(ke), "pres_ent", slot);
+    slot_key(ks, sizeof(ks), "pres_st", slot);
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+
+    if (entity[0] == '\0') {
+        err = nvs_erase_key(h, ke);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        esp_err_t se = nvs_erase_key(h, ks);
+        if (se != ESP_OK && se != ESP_ERR_NVS_NOT_FOUND) err = se;
+    } else {
+        err = nvs_set_str(h, ke, entity);
+        if (err == ESP_OK && state && state[0]) {
+            err = nvs_set_str(h, ks, state);
+        } else if (err == ESP_OK) {
+            esp_err_t se = nvs_erase_key(h, ks);
+            if (se != ESP_OK && se != ESP_ERR_NVS_NOT_FOUND) err = se;
+        }
+    }
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
 esp_err_t spotify_auth_switch_slot(int slot) {
     if (slot < 0 || slot >= SPOTIFY_MAX_ACCOUNTS) return ESP_ERR_INVALID_ARG;
     if (!s_mutex) return ESP_ERR_INVALID_STATE;

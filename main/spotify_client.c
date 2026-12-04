@@ -552,6 +552,30 @@ void spotify_client_get_cached_playback(spotify_playback_t *out)
     }
 }
 
+void spotify_client_clear_devices(void)
+{
+    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        memset(s_devices, 0, sizeof(s_devices));
+        s_device_count = 0;
+        s_devices_revision++;
+        xSemaphoreGive(s_mutex);
+    } else {
+        memset(s_devices, 0, sizeof(s_devices));
+        s_device_count = 0;
+        s_devices_revision++;
+    }
+}
+
+void spotify_client_clear_cached_playback(void)
+{
+    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        memset(&s_cached_playback, 0, sizeof(s_cached_playback));
+        xSemaphoreGive(s_mutex);
+    } else {
+        memset(&s_cached_playback, 0, sizeof(s_cached_playback));
+    }
+}
+
 bool spotify_client_is_playing_cached(void)
 {
     bool playing = false;

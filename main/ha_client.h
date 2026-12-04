@@ -116,6 +116,27 @@ void ha_client_set_page_active(bool active);
 cJSON *ha_client_fetch_entity(const char *base_url, const char *token,
                               const char *entity_id);
 
+/** State string length returned by the batch presence fetch. */
+#define HA_ENTITY_STATE_LEN 32
+
+/** One entry from ha_client_fetch_entity_states(). */
+typedef struct {
+    bool ok;                         /* entity fetched and state parsed */
+    char state[HA_ENTITY_STATE_LEN]; /* HA state string ("" when !ok) */
+} ha_entity_state_t;
+
+/**
+ * Fetch several entity states over ONE keep-alive connection.
+ *
+ * Used by the Spotify presence gate so a 1-3 account binding poll costs a
+ * single TLS handshake. Aborts early on transport/authentication failure so a
+ * powered-off HA host cannot stall the caller once per entity. Returns the
+ * number of entities successfully parsed; every out[] entry is initialized.
+ */
+int ha_client_fetch_entity_states(const char *base_url, const char *token,
+                                  const char *const *entity_ids, int count,
+                                  ha_entity_state_t *out);
+
 /**
  * GET /api/states -- the full entity list, for the web builder's dropdown.
  * One-shot, safe from the httpd worker task. Returns the parsed array (caller

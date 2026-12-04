@@ -1,6 +1,7 @@
 #include "web_server_internal.h"
 #include "spotify_auth.h"
 #include "spotify_client.h"
+#include "spotify_presence.h"
 #include "tasks.h"
 #include "ui/nina_dashboard.h"    /* nina_dashboard_set_spotify_enabled */
 #include "ui/nina_nav_arbiter.h"  /* nav_arbiter_notify_topology_changed */
@@ -191,6 +192,10 @@ esp_err_t spotify_token_exchange_post_handler(httpd_req_t *req)
 
     httpd_resp_set_type(req, "application/json");
     if (err == ESP_OK) {
+        /* A newly linked slot may now be presence-gated; reload bindings and
+         * let the poll task reconcile immediately. */
+        spotify_presence_reset();
+        spotify_kick_poll();
         httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
     } else {
         httpd_resp_send(req, "{\"success\":false,\"error\":\"Token exchange failed\"}", HTTPD_RESP_USE_STRLEN);
@@ -205,6 +210,8 @@ esp_err_t spotify_logout_post_handler(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
     spotify_auth_logout();
+    spotify_presence_reset();
+    spotify_kick_poll();
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
@@ -236,6 +243,9 @@ esp_err_t spotify_status_get_handler(httpd_req_t *req)
     cJSON_AddBoolToObject(root, "is_playing", pb.is_playing);
     cJSON_AddStringToObject(root, "track", pb.track_title);
     cJSON_AddStringToObject(root, "artist", pb.artist_name);
+    cJSON_AddNumberToObject(root, "active_slot", spotify_auth_get_active_slot());
+    cJSON_AddBoolToObject(root, "presence_active", spotify_presence_account_active());
+    cJSON_AddBoolToObject(root, "suspended", spotify_presence_is_suspended());
 
     return send_json_response(req, root);
 }
@@ -246,6 +256,13 @@ esp_err_t spotify_status_get_handler(httpd_req_t *req)
 esp_err_t spotify_devices_get_handler(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
+    if (!spotify_presence_account_active()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Spotify account is paused by presence\"}",
+                        HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
     char *json = NULL;
     size_t len = 0;
     if (spotify_client_get_devices_json(&json, &len) != ESP_OK || !json) {
@@ -283,6 +300,13 @@ esp_err_t spotify_devices_get_handler(httpd_req_t *req)
 esp_err_t spotify_device_post_handler(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
+    if (!spotify_presence_account_active()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"success\":false,\"error\":\"Spotify account is paused by presence\"}",
+                        HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
     cJSON *root = receive_json_body(req, CONFIG_MAX_PAYLOAD);
     if (root == NULL) return ESP_OK;
 
@@ -307,8 +331,49 @@ esp_err_t spotify_device_post_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+
+/** Presence state name used by the admin UI. */
+static const char *presence_state_name(spotify_presence_state_t state)
+{
+    switch (state) {
+        case SPOTIFY_PRESENCE_HOME:    return "home";
+        case SPOTIFY_PRESENCE_AWAY:    return "away";
+        case SPOTIFY_PRESENCE_UNBOUND: return "unbound";
+        case SPOTIFY_PRESENCE_UNKNOWN:
+        default:                       return "unknown";
+    }
+}
+
+/** HA entity ids are lower-case domain.object_id; reject URL/path tricks. */
+static bool valid_presence_entity(const char *entity)
+{
+    if (!entity || entity[0] == '\0') return true;   /* empty clears */
+    size_t len = strlen(entity);
+    if (len >= SPOTIFY_PRESENCE_ENTITY_MAX) return false;
+    const char *dot = strchr(entity, '.');
+    if (!dot || dot == entity || dot[1] == '\0') return false;
+    if (strchr(dot + 1, '.')) return false;
+    for (const char *p = entity; *p; p++) {
+        if (*p == '.') continue;
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t send_presence_conflict(httpd_req_t *req, const char *message)
+{
+    httpd_resp_set_status(req, "409 Conflict");
+    httpd_resp_set_type(req, "application/json");
+    char buf[160];
+    snprintf(buf, sizeof(buf), "{\"success\":false,\"error\":\"%s\"}", message);
+    httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
 /**
- * @brief GET /api/spotify/accounts — enumerate account slots.
+ * @brief GET /api/spotify/accounts — enumerate account slots + presence bindings.
  */
 esp_err_t spotify_accounts_get_handler(httpd_req_t *req)
 {
@@ -319,17 +384,43 @@ esp_err_t spotify_accounts_get_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
 
+    const app_config_t *cfg = app_config_get();
     cJSON_AddNumberToObject(root, "active", spotify_auth_get_active_slot());
+    /* Evaluate account_active first: it lazily clears a stale paused flag after
+     * a manual switch to an eligible slot. */
+    bool presence_active = spotify_presence_account_active();
+    cJSON_AddBoolToObject(root, "presence_active", presence_active);
+    cJSON_AddBoolToObject(root, "suspended", spotify_presence_is_suspended());
+    cJSON_AddBoolToObject(root, "ha_configured",
+                          cfg->ha_base_url[0] != '\0' && cfg->ha_token[0] != '\0');
+
     cJSON *arr = cJSON_AddArrayToObject(root, "accounts");
     int count = spotify_auth_account_count();
     for (int i = 0; arr && i < count; i++) {
         char label[32];
+        char entity[SPOTIFY_PRESENCE_ENTITY_MAX];
+        char expected[SPOTIFY_PRESENCE_STATE_MAX];
         spotify_auth_get_slot_label(i, label, sizeof(label));
+        spotify_auth_get_slot_presence(i, entity, sizeof(entity),
+                                       expected, sizeof(expected));
+        spotify_presence_slot_status_t st;
+        spotify_presence_get_slot_status(i, &st);
+
         cJSON *o = cJSON_CreateObject();
         if (!o) break;
         cJSON_AddNumberToObject(o, "slot", i);
         cJSON_AddStringToObject(o, "label", label);
         cJSON_AddBoolToObject(o, "authorized", spotify_auth_slot_authorized(i));
+        cJSON_AddStringToObject(o, "presence_entity", entity);
+        cJSON_AddStringToObject(o, "presence_state", expected);
+        cJSON_AddStringToObject(o, "presence_status", presence_state_name(st.state));
+        cJSON_AddBoolToObject(o, "presence_fresh", st.fresh);
+        cJSON_AddBoolToObject(o, "eligible", st.eligible);
+        if (st.age_ms >= 0) {
+            cJSON_AddNumberToObject(o, "presence_age_s", (double)(st.age_ms / 1000));
+        } else {
+            cJSON_AddNullToObject(o, "presence_age_s");
+        }
         cJSON_AddItemToArray(arr, o);
     }
     return send_json_response(req, root);
@@ -360,8 +451,34 @@ esp_err_t spotify_account_post_handler(httpd_req_t *req)
     }
     cJSON_Delete(root);
 
+    int active = spotify_auth_get_active_slot();
+    if (slot != active && spotify_auth_slot_authorized(slot)) {
+        /* A bound account may only become active while its person is home.
+         * Use the cached sample (the poll task refreshes every 30 s) instead of
+         * a blocking HA fetch on the httpd worker. Unknown/stale fails closed
+         * and asks the UI to refresh presence. */
+        char entity[SPOTIFY_PRESENCE_ENTITY_MAX];
+        char expected[SPOTIFY_PRESENCE_STATE_MAX];
+        spotify_auth_get_slot_presence(slot, entity, sizeof(entity),
+                                       expected, sizeof(expected));
+        if (entity[0] != '\0') {
+            spotify_presence_slot_status_t st;
+            spotify_presence_get_slot_status(slot, &st);
+            if (!st.eligible) {
+                if (st.state == SPOTIFY_PRESENCE_AWAY && st.fresh) {
+                    return send_presence_conflict(req, "That person is not home");
+                }
+                spotify_presence_request_refresh();
+                spotify_kick_poll();
+                return send_presence_conflict(req,
+                    "Presence is unknown; refreshing now, try again shortly");
+            }
+        }
+    }
+
     esp_err_t err = spotify_auth_switch_slot(slot);
     if (err == ESP_OK) {
+        spotify_presence_request_refresh();
         spotify_kick_poll();
     }
 
@@ -371,6 +488,80 @@ esp_err_t spotify_account_post_handler(httpd_req_t *req)
     } else {
         httpd_resp_send(req, "{\"success\":false,\"error\":\"Could not switch account\"}", HTTPD_RESP_USE_STRLEN);
     }
+    return ESP_OK;
+}
+
+/**
+ * @brief POST /api/spotify/presence — {slot:N, entity:"person.x"[, state:""]}
+ *        binds one Spotify account slot to an HA presence entity.
+ */
+esp_err_t spotify_presence_post_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *root = receive_json_body(req, CONFIG_MAX_PAYLOAD);
+    if (root == NULL) return ESP_OK;
+
+    cJSON *slot_item = cJSON_GetObjectItem(root, "slot");
+    int slot = cJSON_IsNumber(slot_item) ? slot_item->valueint : -1;
+    if (slot < 0 || slot >= spotify_auth_account_count()) {
+        cJSON_Delete(root);
+        return send_400(req, "Invalid account slot");
+    }
+
+    cJSON *ent_item = cJSON_GetObjectItem(root, "entity");
+    const char *entity = cJSON_IsString(ent_item) && ent_item->valuestring
+                             ? ent_item->valuestring : "";
+    if (!valid_presence_entity(entity)) {
+        cJSON_Delete(root);
+        return send_400(req, "Invalid HA entity id");
+    }
+
+    cJSON *state_item = cJSON_GetObjectItem(root, "state");
+    const char *expected = cJSON_IsString(state_item) && state_item->valuestring
+                               ? state_item->valuestring : "";
+
+    const app_config_t *cfg = app_config_get();
+    if (entity[0] != '\0') {
+        if (!spotify_auth_slot_authorized(slot)) {
+            cJSON_Delete(root);
+            return send_400(req, "Link this Spotify account first");
+        }
+        if (cfg->ha_base_url[0] == '\0' || cfg->ha_token[0] == '\0') {
+            cJSON_Delete(root);
+            return send_400(req, "Configure Home Assistant first");
+        }
+        if (strlen(expected) >= SPOTIFY_PRESENCE_STATE_MAX) {
+            cJSON_Delete(root);
+            return send_400(req, "Presence state too long");
+        }
+    } else {
+        expected = "";
+    }
+
+    esp_err_t err = spotify_auth_set_slot_presence(slot, entity, expected);
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    spotify_presence_reset_slot(slot);
+    spotify_presence_request_refresh();
+    spotify_kick_poll();
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+/** @brief POST /api/spotify/presence/refresh — force an immediate presence poll. */
+esp_err_t spotify_presence_refresh_post_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    spotify_presence_request_refresh();
+    spotify_kick_poll();
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
@@ -401,6 +592,15 @@ esp_err_t spotify_control_post_handler(httpd_req_t *req)
 
     const char *action = action_item->valuestring;
     esp_err_t err = ESP_ERR_INVALID_ARG;
+
+    if (!spotify_presence_account_active()) {
+        cJSON_Delete(root);
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"success\":false,\"error\":\"Spotify account is paused by presence\"}",
+                        HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
 
     if (strcmp(action, "play") == 0) {
         err = spotify_client_play();

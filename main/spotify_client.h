@@ -87,6 +87,12 @@ esp_err_t spotify_client_get_currently_playing(spotify_playback_t *out);
  */
 void spotify_client_get_cached_playback(spotify_playback_t *out);
 
+/** Clear the cached playback state (account switch / presence pause). */
+void spotify_client_clear_cached_playback(void);
+
+/** Clear the cached Connect-device list after an account switch. */
+void spotify_client_clear_devices(void);
+
 /**
  * Playback controls. All return ESP_OK on 2xx response from Spotify.
  */

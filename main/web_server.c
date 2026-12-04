@@ -351,7 +351,7 @@ void start_web_server(void)
      * The proper long-term fix is to offload these outbound fetches off the
      * httpd worker onto a dedicated task; until then this stack must stay large. */
     config.stack_size = 40960;
-    config.max_uri_handlers = 96;
+    config.max_uri_handlers = 100;
     config.max_open_sockets = 16;
     config.lru_purge_enable = true;
     config.keep_alive_enable = true;
@@ -424,6 +424,8 @@ void start_web_server(void)
         { { "/api/spotify/device",         HTTP_POST, spotify_device_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/spotify/accounts",       HTTP_GET,  spotify_accounts_get_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/spotify/account",        HTTP_POST, spotify_account_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
+        { { "/api/spotify/presence",       HTTP_POST, spotify_presence_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
+        { { "/api/spotify/presence/refresh", HTTP_POST, spotify_presence_refresh_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/image-display-config",   HTTP_GET,  image_display_config_get_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/image-display-config",   HTTP_POST, image_display_config_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/config/backup",          HTTP_GET,  backup_get_handler,   NULL }, ROUTE_AUTH_REQUIRED },
@@ -467,12 +469,12 @@ void start_web_server(void)
         { { "/api/voice-clip/reset",   HTTP_POST, voice_clip_reset_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
     };
 
-    /* Keep config.max_uri_handlers (set to 96 above) in sync with the route
+    /* Keep config.max_uri_handlers (set to 100 above) in sync with the route
      * table; a route that overflows it would be silently dropped at
      * registration. Bump both together when adding routes. Raised 84 -> 96 when
      * the voice clip endpoints landed (81 routes); the extra headroom is a few
      * pointers per slot in the httpd handler array. */
-    _Static_assert(sizeof(routes) / sizeof(routes[0]) <= 96,
+    _Static_assert(sizeof(routes) / sizeof(routes[0]) <= 100,
                    "max_uri_handlers too small for route table");
 
     for (int i = 0; i < (int)(sizeof(routes)/sizeof(routes[0])); i++) {

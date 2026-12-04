@@ -4939,14 +4939,114 @@
     function spotifyApi(path, body){
       var opts = body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {};
       return fetch(path,opts).then(function(r){
-        if(!r.ok) throw new Error('HTTP '+r.status);
-        return r.json().catch(function(){return null;});
+        return r.text().then(function(txt){
+          var data=null; try{data=txt?JSON.parse(txt):null;}catch(e){}
+          if(!r.ok) throw new Error((data&&data.error)?data.error:('HTTP '+r.status));
+          return data;
+        });
       });
     }
+    function spotifyPresenceBadge(a){
+      if(!a.authorized) return {text:'Not linked', color:'#64748b'};
+      if(!a.presence_entity) return {text:'Always', color:'#94a3b8'};
+      if(a.presence_status==='home') return {text:'Home', color:'#22c55e'};
+      if(a.presence_status==='away') return {text:'Away', color:'#ef4444'};
+      return {text:'Unknown', color:'#f59e0b'};
+    }
+    function spotifyRenderPresence(d){
+      var host=$('spotifyPresenceRows');
+      var summary=$('spotifyPresenceSummary');
+      var act=(d.accounts||[]).filter(function(a){return a.slot===d.active;})[0];
+      if(summary){
+        if(!d.ha_configured){
+          summary.textContent='Home Assistant is not configured. Presence bindings cannot be saved.';
+          summary.style.color='#f59e0b';
+        } else if(act && act.authorized && !d.presence_active){
+          if(act.presence_entity && (act.presence_status==='unknown' || !act.presence_fresh)){
+            summary.textContent='Spotify is paused: waiting for '+act.label+' presence.';
+          } else {
+            summary.textContent='Spotify is paused: no linked account has someone at home.';
+          }
+          summary.style.color='#ef4444';
+        } else if(act){
+          var badge=spotifyPresenceBadge(act);
+          summary.textContent='Active: '+act.label+' · '+badge.text+(act.presence_age_s!=null?' ('+act.presence_age_s+'s ago)':'');
+          summary.style.color=badge.color;
+        }
+      }
+      if(!host) return;
+      host.innerHTML='';
+      (d.accounts||[]).forEach(function(a){
+        var row=document.createElement('div');
+        row.dataset.slot=String(a.slot);
+        row.style.cssText='padding:10px;margin-bottom:8px;border:1px solid rgba(255,255,255,0.08);border-radius:10px;background:rgba(0,0,0,0.18)';
+        var head=document.createElement('div');
+        head.style.cssText='display:flex;align-items:center;gap:8px;margin-bottom:8px';
+        var name=document.createElement('span');
+        name.style.cssText='font-weight:600;color:var(--text)';
+        name.textContent=a.label;
+        var badge=spotifyPresenceBadge(a);
+        var tag=document.createElement('span');
+        tag.style.cssText='font-size:0.72rem;padding:2px 7px;border-radius:999px;border:1px solid '+badge.color+'55;color:'+badge.color+'';
+        tag.textContent=badge.text;
+        head.appendChild(name); head.appendChild(tag);
+        if(a.slot===d.active){
+          var actTag=document.createElement('span');
+          actTag.style.cssText='font-size:0.72rem;color:var(--accent);margin-left:auto';
+          actTag.textContent='ACTIVE';
+          head.appendChild(actTag);
+        }
+        row.appendChild(head);
+
+        var controls=document.createElement('div');
+        controls.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center';
+        var ent=document.createElement('input');
+        ent.type='text'; ent.className='input sm'; ent.placeholder='person.alex or binary_sensor.alex_home';
+        ent.value=a.presence_entity||'';
+        ent.setAttribute('list','spotifyEntityList');
+        ent.style.cssText='flex:2;min-width:210px';
+        var st=document.createElement('input');
+        st.type='text'; st.className='input sm'; st.placeholder='Auto';
+        st.value=a.presence_state||'';
+        st.style.cssText='flex:1;max-width:120px';
+        var save=document.createElement('button');
+        save.type='button'; save.className='btn btn-outline sm'; save.textContent='Save';
+        save.onclick=function(){ spotifySavePresence(a.slot); };
+        controls.appendChild(ent); controls.appendChild(st); controls.appendChild(save);
+        row.appendChild(controls);
+
+        var hint=document.createElement('div');
+        hint.className='field-hint';
+        hint.style.marginTop='6px';
+        if(!a.authorized){
+          hint.textContent='Link this Spotify account before binding presence.';
+        }else if(!a.presence_entity){
+          hint.textContent='Not bound: this account is always eligible (no presence detection).';
+        }else{
+          hint.textContent='Expected state: '+(a.presence_state||'Auto')+
+            '. Accounts bound to an away/unknown person are paused.';
+        }
+        row.appendChild(hint);
+        host.appendChild(row);
+      });
+    }
+    var _spotifyAccountsTimer=null;
+    function spotifyStartAccountsTimer(){
+      if(_spotifyAccountsTimer) return;
+      _spotifyAccountsTimer=setInterval(function(){
+        var card=$('spotifyPresenceCard');
+        if(!card || !card.offsetParent) return;
+        var ae=document.activeElement;
+        if(ae && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName)) return;
+        spotifyRefreshAccounts();
+      },10000);
+    }
     function spotifyRefreshAccounts(){
+      spotifyStartAccountsTimer();
       spotifyApi('/api/spotify/accounts').then(function(d){
         if(!d) return;
         _spotifyActiveSlot=d.active||0;
+        spotifyRenderPresence(d);
         var host=$('spotifyAccountPills'); if(!host) return;
         host.innerHTML='';
         (d.accounts||[]).forEach(function(a){
@@ -4956,13 +5056,57 @@
           var dot=document.createElement('span');
           dot.style.cssText='width:8px;height:8px;border-radius:50%;flex-shrink:0;background:'+(a.authorized?'#22c55e':'#64748b');
           var nm=document.createElement('span'); nm.textContent=a.label+(a.authorized?'':' (not linked)');
-          b.appendChild(dot); b.appendChild(nm);
+          var badge=spotifyPresenceBadge(a);
+          var tag=document.createElement('span');
+          tag.style.cssText='margin-left:auto;font-size:0.72rem;padding:2px 7px;border-radius:999px;border:1px solid '+badge.color+'55;color:'+badge.color;
+          tag.textContent=badge.text;
+          b.appendChild(dot); b.appendChild(nm); b.appendChild(tag);
           b.onclick=function(){ spotifySwitchAccount(a.slot); };
           host.appendChild(b);
         });
         var act=(d.accounts||[]).filter(function(a){return a.slot===d.active;})[0];
         if(act && $('spotifyAccountLabel')) $('spotifyAccountLabel').value=act.label;
-      }).catch(function(){});
+      }).catch(function(e){});
+    }
+    function spotifySavePresence(slot){
+      var row=document.querySelector('#spotifyPresenceRows [data-slot="'+slot+'"]');
+      if(!row) return;
+      var ent=row.querySelector('input[list="spotifyEntityList"]');
+      var st=row.querySelectorAll('input')[1];
+      if(!ent) return;
+      spotifyApi('/api/spotify/presence',{slot:slot,entity:ent.value.trim(),state:st?st.value.trim():''})
+        .then(function(){
+          showToast('Presence binding saved','success');
+          spotifyRefreshAccounts();
+          setTimeout(spotifyRefreshAccounts,1800);
+        })
+        .catch(function(e){showToast('Binding failed: '+e.message,'error');});
+    }
+    function spotifyRefreshPresence(){
+      spotifyApi('/api/spotify/presence/refresh',{}).then(function(){
+        showToast('Presence refresh requested','info');
+        setTimeout(spotifyRefreshAccounts,1200);
+        setTimeout(spotifyRefreshAccounts,5000);
+      }).catch(function(e){showToast('Refresh failed: '+e.message,'error');});
+    }
+    function spotifyLoadHaEntities(){
+      fetch('/api/ha-entities').then(function(r){
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        return r.json();
+      }).then(function(d){
+        var allowed={person:1,device_tracker:1,binary_sensor:1,input_boolean:1,sensor:1};
+        var dl=$('spotifyEntityList'); if(!dl) return;
+        dl.innerHTML='';
+        var n=0;
+        ((d&&d.entities)||[]).forEach(function(e){
+          if(!e||!allowed[e.domain]) return;
+          var o=document.createElement('option');
+          o.value=e.entity_id;
+          o.label=(e.name||e.entity_id)+' ('+(e.state||'?')+')';
+          dl.appendChild(o); n++;
+        });
+        showToast(n+' Home Assistant entities loaded','success');
+      }).catch(function(e){showToast('Could not load HA entities: '+e.message,'error');});
     }
     function spotifySwitchAccount(slot){
       spotifyApi('/api/spotify/account',{slot:slot}).then(function(){
@@ -5038,6 +5182,7 @@
       var d=on?'':'none';
       $('spotifyConnectionFields').style.display=d;
       $('spotifyAccountCard').style.display=on?'block':'none';
+      if($('spotifyPresenceCard')) $('spotifyPresenceCard').style.display=on?'block':'none';
       if($('spotifyPlayerCard')) $('spotifyPlayerCard').style.display=on?'block':'none';
       pgSetRowsAvail(6,on); /* Spotify page rows in all three lists */
       if(on) updateSpotifyStatus();

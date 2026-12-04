@@ -17,6 +17,7 @@
 #include "telemetry.h"
 #include "spotify_auth.h"
 #include "spotify_client.h"
+#include "spotify_presence.h"
 #include "app_config.h"
 #include "screen_geom.h"
 #include "mqtt_ha.h"
@@ -997,6 +998,8 @@ void spotify_poll_task(void *arg)
     char prev_track_id[SPOTIFY_MAX_TRACK_ID_LEN] = {0};
     int consecutive_errors = 0;
     int art_retries = 0;           /* retries for current track's album art */
+    int last_active_slot = spotify_auth_get_active_slot();
+    bool last_acct_active = true;
     #define ART_MAX_RETRIES 3      /* give up on art after this many failures */
 
     while (1) {
@@ -1025,12 +1028,84 @@ void spotify_poll_task(void *arg)
             continue;
         }
 
-        /* Drain the action queue BEFORE the page-active gate: a playback-device
-         * transfer requested from the admin page must fire immediately even
-         * when the Spotify page is not the one on screen. Controls still only
-         * originate from the Spotify page, so moving the drain earlier changes
-         * nothing for them. The connection is torn down below if the page is
-         * hidden. */
+        /* Wait until the Spotify page is active.  data_update_task sets
+         * spotify_page_active AFTER it has torn down NINA WebSocket TLS
+         * sessions, so this gate ensures we don't open new TLS connections
+         * while internal DMA heap is still held by NINA resources.
+         *
+         * v84: when the playback home override is enabled, keep a slow presence
+         * poll running while the display sits on a TLS-free page with no NINA
+         * WebSocket connected. One poll every 30 s lets the nav arbiter notice
+         * playback on another Spotify Connect device without holding a TLS
+         * session and without competing with NINA for internal DMA. */
+        bool page_active = spotify_page_active;
+        bool presence = false;
+        if (!page_active && spotify_presence_page_safe() &&
+            (cfg->spotify_auto_home || spotify_presence_has_bindings())) {
+            /* Background work also runs when auto-home is off but at least one
+             * account is presence-bound: the gate must still notice a person
+             * leaving, even if the display never follows playback. */
+            presence = true;
+        }
+        /* Presence gate: evaluate before using the account's tokens. One HA
+         * connection covers every bound slot. Destroy the parked Spotify slot
+         * first so only one TLS context is open at a time. Only run this on a
+         * page where Spotify networking is allowed. */
+        bool did_presence_poll = false;
+        if ((page_active || presence) && spotify_presence_needs_poll()) {
+            spotify_client_destroy_connection();
+            spotify_presence_poll();
+            did_presence_poll = true;
+        }
+
+        int active_slot = spotify_auth_get_active_slot();
+        if (active_slot != last_active_slot) {
+            /* A presence-driven or manual account switch must not keep the old
+             * account's track, art, target or queued commands. */
+            spotify_client_destroy_connection();
+            spotify_client_clear_cached_playback();
+            spotify_client_clear_devices();
+            prev_track_id[0] = '\0';
+            art_retries = 0;
+            last_active_slot = active_slot;
+            if (spotify_action_queue) xQueueReset(spotify_action_queue);
+            if (page_active && bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
+                nina_spotify_set_idle();
+                bsp_display_unlock();
+            }
+        }
+
+        bool acct_active = spotify_presence_account_active();
+        if (!acct_active) {
+            /* Bound account whose person is away/unknown, or no account has a
+             * person at home. Keep the account tokens loaded but do not call
+             * Spotify, do not run auto-home, and drop stale control actions. */
+            if (spotify_action_queue) xQueueReset(spotify_action_queue);
+            spotify_client_destroy_connection();
+            spotify_client_clear_cached_playback();
+            prev_track_id[0] = '\0';
+            art_retries = 0;
+            if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
+                if (!last_acct_active) {
+                    /* First pause: clear the old track/art once. */
+                    nina_spotify_set_idle();
+                }
+                if (!last_acct_active || did_presence_poll) {
+                    nina_spotify_refresh_status();
+                }
+                bsp_display_unlock();
+            }
+            last_acct_active = false;
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(page_active ? 1000
+                                                              : SPOTIFY_PRESENCE_POLL_MS));
+            continue;
+        }
+        last_acct_active = true;
+
+        /* Drain the action queue: a playback-device transfer requested from the
+         * admin page must fire immediately even when the Spotify page is not
+         * the one on screen. Controls still only originate from the Spotify
+         * page. */
         if (spotify_action_queue) {
             spotify_action_t action;
             while (xQueueReceive(spotify_action_queue, &action, 0) == pdTRUE) {
@@ -1065,39 +1140,27 @@ void spotify_poll_task(void *arg)
             }
         }
 
-        /* Wait until the Spotify page is active.  data_update_task sets
-         * spotify_page_active AFTER it has torn down NINA WebSocket TLS
-         * sessions, so this gate ensures we don't open new TLS connections
-         * while internal DMA heap is still held by NINA resources.
-         *
-         * v84: when the playback home override is enabled, keep a slow presence
-         * poll running while the display sits on a TLS-free page with no NINA
-         * WebSocket connected. One poll every 30 s lets the nav arbiter notice
-         * playback on another Spotify Connect device without holding a TLS
-         * session and without competing with NINA for internal DMA. */
-        bool page_active = spotify_page_active;
-        bool presence = false;
-        if (!page_active && cfg->spotify_auto_home && spotify_presence_page_safe()) {
-            presence = true;
-        }
         if (!page_active && !presence) {
-            /* Tear down our own TLS session while idle so it doesn't hold
-             * internal DMA memory that NINA or SDIO may need. */
+            /* No Spotify page and no background presence work. The action
+             * drain above still handled any web-requested device transfer.
+             * Tear down our TLS session and idle cheaply. */
             spotify_client_destroy_connection();
-            /* Clear prev_track_id so album art is re-fetched when the
-             * page becomes active again (the art buffer was freed). */
             prev_track_id[0] = '\0';
             art_retries = 0;
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
             continue;
         }
+
         if (presence) {
             /* Presence-only: refresh the cached playback state for the nav
-             * arbiter, but skip all UI and album-art work (nobody is looking at
-             * the Spotify page). Destroy the connection immediately after the
-             * fetch to return its TLS/DMA memory. */
-            spotify_playback_t pb;
-            spotify_client_get_currently_playing(&pb);
+             * arbiter when auto-home is enabled, but skip all UI and album-art
+             * work (nobody is looking at the Spotify page). Destroy the
+             * connection immediately after the fetch to return its TLS/DMA
+             * memory. With auto-home off, only the presence gate needs work. */
+            if (cfg->spotify_auto_home) {
+                spotify_playback_t pb;
+                spotify_client_get_currently_playing(&pb);
+            }
             spotify_client_destroy_connection();
             prev_track_id[0] = '\0';
             art_retries = 0;
@@ -1265,7 +1328,7 @@ void spotify_ensure_task_running(void)
 {
     static portMUX_TYPE spotify_spawn_mux = portMUX_INITIALIZER_UNLOCKED;
     if (psram_task_ensure(&spotify_task_handle, &spotify_spawn_mux,
-                          spotify_poll_task, "spotify_poll", 10240, NULL, 4, 0)) {
+                          spotify_poll_task, "spotify_poll", 12288, NULL, 4, 0)) {
         return;
     }
 
@@ -1275,7 +1338,7 @@ void spotify_ensure_task_running(void)
      * the critical section; publish the handle under the mux once it returns. */
     ESP_LOGE(TAG, "Failed to alloc spotify_poll stack from PSRAM, falling back");
     TaskHandle_t dyn = NULL;
-    xTaskCreatePinnedToCore(spotify_poll_task, "spotify_poll", 10240, NULL, 4,
+    xTaskCreatePinnedToCore(spotify_poll_task, "spotify_poll", 12288, NULL, 4,
                             &dyn, 0);
     portENTER_CRITICAL(&spotify_spawn_mux);
     spotify_task_handle = dyn;

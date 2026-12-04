@@ -20,6 +20,7 @@
 #include "themes.h"
 #include "app_config.h"
 #include "spotify_auth.h"
+#include "spotify_presence.h"
 #include "tasks.h"
 #include "nina_empty_state.h"
 #include "image_red_remap.h"
@@ -229,14 +230,27 @@ static void spotify_status_refresh(void)
 {
     if (!status_panel) return;
 
+    const app_config_t *cfg = app_config_get();
+    spotify_auth_state_t state = spotify_auth_get_state();
+
+    /* Presence pause overrides album art and the normal authorized state. The
+     * account is still linked, but its person is away/unknown so the poller has
+     * stopped and the page must not look like a normal now-playing screen. */
+    if (cfg->spotify_enabled && state == SPOTIFY_AUTH_AUTHORIZED &&
+        (!spotify_presence_account_active() || spotify_presence_is_suspended())) {
+        char title[64];
+        char sub[96];
+        spotify_presence_get_pause_message(title, sizeof(title),
+                                           sub, sizeof(sub));
+        spotify_status_set(title, sub);
+        return;
+    }
+
     /* Art present, or data received while playing -> nothing to announce. */
     if (has_art) {
         spotify_status_hide();
         return;
     }
-
-    const app_config_t *cfg = app_config_get();
-    spotify_auth_state_t state = spotify_auth_get_state();
 
     if (cfg->spotify_client_id[0] == '\0') {
         spotify_status_set("Spotify Not Set Up", "Add your Client ID in the web UI");
@@ -807,6 +821,7 @@ static void device_picker_panel_cb(lv_event_t *e)
 static void device_row_click_cb(lv_event_t *e)
 {
     lv_event_stop_bubbling(e);
+    if (!spotify_presence_account_active()) return;
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
 
     char id[SPOTIFY_MAX_DEVICE_ID_LEN] = "";
@@ -835,6 +850,7 @@ static void device_row_click_cb(lv_event_t *e)
 static void device_pill_click_cb(lv_event_t *e)
 {
     lv_event_stop_bubbling(e);
+    if (!spotify_presence_account_active()) return;
     if (device_picker_open) return;
 
     device_picker_open = true;
@@ -1225,6 +1241,7 @@ static void page_touch_cb(lv_event_t *e)
 static void play_pause_click_cb(lv_event_t *e)
 {
     lv_event_stop_bubbling(e);
+    if (!spotify_presence_account_active()) return;
     spotify_action_t action = is_playing ? SPOTIFY_ACTION_PAUSE : SPOTIFY_ACTION_PLAY;
     xQueueSend(spotify_action_queue, &action, 0); /* Don't block LVGL thread */
     spotify_kick_poll();
@@ -1240,6 +1257,7 @@ static void play_pause_click_cb(lv_event_t *e)
 static void prev_click_cb(lv_event_t *e)
 {
     lv_event_stop_bubbling(e);
+    if (!spotify_presence_account_active()) return;
     spotify_action_t action = SPOTIFY_ACTION_PREV;
     xQueueSend(spotify_action_queue, &action, 0);
     spotify_kick_poll();
@@ -1248,6 +1266,7 @@ static void prev_click_cb(lv_event_t *e)
 static void next_click_cb(lv_event_t *e)
 {
     lv_event_stop_bubbling(e);
+    if (!spotify_presence_account_active()) return;
     spotify_action_t action = SPOTIFY_ACTION_NEXT;
     xQueueSend(spotify_action_queue, &action, 0);
     spotify_kick_poll();
@@ -1385,6 +1404,10 @@ void nina_spotify_update(const spotify_playback_t *data)
 
     /* Keep the Connect pill in sync with the active/target device. */
     device_pill_update();
+
+    /* A valid track means the presence pause (if any) is over; hide the status
+     * panel on the first data frame instead of waiting for an art download. */
+    spotify_status_refresh();
 }
 
 /* ── Public API: album art ───────────────────────────────────────────── */
