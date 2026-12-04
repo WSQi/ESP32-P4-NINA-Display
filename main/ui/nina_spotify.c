@@ -748,10 +748,10 @@ static void device_picker_rebuild(void)
     spotify_device_info_t devs[SPOTIFY_MAX_DEVICES];
     int n = spotify_client_get_devices(devs, SPOTIFY_MAX_DEVICES);
 
-    /* Row 0: follow the active device. */
+    /* Row 0: follow the active device. Named devices below pin the target. */
     bool active_selected = (target[0] == '\0');
     lv_obj_remove_flag(device_row[0], LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(device_row_name[0], "Active device");
+    lv_label_set_text(device_row_name[0], "Follow active device");
     lv_obj_set_style_text_color(device_row_name[0],
         device_row_text_color(active_selected), 0);
     if (active_selected) lv_obj_remove_flag(device_row_check[0], LV_OBJ_FLAG_HIDDEN);

@@ -1621,7 +1621,11 @@
           _pageOrder=ROTATION_PAGES.map(function(p){return p.id;});
         }).then(function(){
           if(_pageOrder.length===0) _pageOrder=ROTATION_PAGES.map(function(p){return p.id;});
+          /* This is the persisted order: a populate/reload/revert starts a new
+             baseline, so any earlier unsaved drag no longer counts. */
+          _pageOrderDirty=false;
           pageOrderRender();
+          if(typeof checkDirty==='function') checkDirty();
           if(host.dataset.wired!=='1'){
             var dragId=null;
             host.addEventListener('dragstart',function(e){
@@ -1647,21 +1651,27 @@
               if(e.clientY>=rect.top+rect.height/2) to++;
               _pageOrder.splice(to,0,dragId);
               dragId=null; _pageOrderDirty=true;
-              var btn=$('pageOrderSaveBtn'); if(btn) btn.classList.add('btn-primary');
               pageOrderRender();
+              checkDirty();
             });
             host.addEventListener('dragend',function(){ dragId=null; pageOrderRender(); });
             host.dataset.wired='1';
           }
         });
     }
-    function savePageOrder(){
-      spotifyApi('/api/page-order',{order:_pageOrder}).then(function(){
+    /* Persist the drag order through its own endpoint (it lives in the
+       page_order NVS namespace, not app_config), but ride on the global Save
+       button: save()/saveAndReboot() call this after the config POST. */
+    function savePageOrder(silent){
+      if(!_pageOrderDirty) return Promise.resolve();
+      return spotifyApi('/api/page-order',{order:_pageOrder}).then(function(){
         _pageOrderDirty=false;
-        var btn=$('pageOrderSaveBtn'); if(btn) btn.classList.remove('btn-primary');
-        showToast('Page order saved','success');
         pageOrderRender();
-      }).catch(function(e){showToast('Page order failed: '+e.message,'error');});
+        if(!silent) showToast('Page order saved','success');
+      }).catch(function(e){
+        if(!silent) showToast('Page order failed: '+e.message,'error');
+        throw e;
+      });
     }
 
     /* Refresh .pg-on / .pg-num / draggable on the rotation rows from
@@ -2470,9 +2480,9 @@
         if(hostnameSpan) hostnameSpan.textContent=urls[i]?urls[i]:'';
         var instLbl=$('inst_lbl_'+i);
         if(instLbl) instLbl.textContent=label;
-        /* Same name in all three page lists (rows share data-arp-idx = registry id). */
-        var pgLabel=urls[i]||('NINA '+(i+1));
-        $$('.pg-row[data-arp-idx="'+(i+1)+'"] .pg-label').forEach(function(l){ l.textContent=pgLabel; });
+        /* Page-navigation rows keep their stable names (NINA 1/2/3); the URL
+           belongs on the node card, not in the Home Page / Idle / rotation
+           pickers. */
       }
       updateInstanceStates();
       updateStartPageSummary();
@@ -4085,6 +4095,8 @@
         if(!r.ok) throw new Error('Save failed');
         return r.text();
       }).then(txt=>{ _profSkipped=handleProfileSkipped(txt,false); return savePageFragments(); }).then(()=>{
+        return savePageOrder(true);
+      }).then(()=>{
         _touched.clear();
         invalidateConfigCache();
         if(!_profSkipped) showToast('Settings saved','success');
@@ -4212,6 +4224,8 @@
       }).then(txt=>{
         handleProfileSkipped(txt,false);
         return savePageFragments();
+      }).then(()=>{
+        return savePageOrder(true);
       }).then(()=>{
         _touched.clear();
         invalidateConfigCache();
@@ -4849,7 +4863,7 @@
     function checkDirty(){
       if(_populating) return;
       if(!_cfgCache||_populateFailed) return;  /* nothing loaded to compare against */
-      var dirty=_deviceDirty||pageFragmentsDirty()||Object.keys(touchedPayload(getConfigData())).length>0;
+      var dirty=_deviceDirty||_pageOrderDirty||pageFragmentsDirty()||Object.keys(touchedPayload(getConfigData())).length>0;
       $('saveBar').classList.toggle('visible',dirty);
     }
     /* Fragments drive structural edits (add/move/resize/delete tiles) through
