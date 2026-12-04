@@ -12,6 +12,7 @@
 #include "page_registry.h"             /* page_ref_resolve / page_ref_t */
 #include "app_config.h"
 #include "nina_connection.h"
+#include "spotify_client.h"
 #include "nina_idle_indicator.h"
 #include "nina_wait_overlay.h"
 #include "nina_image_page.h"   /* image_page_prefetch / has_image / label */
@@ -56,6 +57,8 @@ static struct {
     _Atomic int32_t tap_hold_page; /* v83: default-screen tap shortcut target
                                     * (-1 = inactive); holds until ..._until_ms */
     _Atomic int64_t tap_hold_until_ms;
+    bool     spotify_seen;         /* v84: a Spotify poll has seen playback */
+    int64_t  spotify_last_ms;      /* last resolve that saw playback (release debounce) */
 } s_arb;
 
 void nav_arbiter_init(void) {
@@ -72,6 +75,8 @@ void nav_arbiter_init(void) {
     s_arb.dwell_restart = false;
     s_arb.tap_hold_page = -1;
     s_arb.tap_hold_until_ms = 0;
+    s_arb.spotify_seen = false;
+    s_arb.spotify_last_ms = 0;
     s_arb.current_committed = nina_dashboard_get_active_page();
     ESP_LOGI(TAG, "nav arbiter init (committed page=%d)", s_arb.current_committed);
 }
@@ -360,6 +365,21 @@ void nav_arbiter_resolve(int64_t now_ms) {
     bool user_active = (user_page >= 0)
         && ((now_ms - s_arb.user_stamp_ms) < (int64_t)c->nav_grace_s * 1000);
 
+    /* v84 Spotify home override: while the linked account is playing, the
+     * Spotify page behaves as the Home Page. A short release debounce (5 s)
+     * keeps a one-cycle 204 between tracks from bouncing the display away.
+     * Manual nav and an explicit pin still win; the normal Home Page returns
+     * as soon as playback is gone for the debounce window. */
+    bool spotify_now = c->spotify_enabled && c->spotify_auto_home &&
+                       spotify_client_is_playing_cached();
+    if (spotify_now) {
+        s_arb.spotify_seen = true;
+        s_arb.spotify_last_ms = now_ms;
+    }
+    bool spotify_override = s_arb.spotify_seen &&
+                            ((now_ms - s_arb.spotify_last_ms) < 5000);
+    if (!spotify_override) s_arb.spotify_seen = false;
+
     /* v83 tap shortcut hold: while active, the target wins over every automatic
      * rung. It self-clears at the deadline (then the normal ladder resumes) or
      * if the target became unavailable. */
@@ -393,6 +413,13 @@ void nav_arbiter_resolve(int64_t now_ms) {
     } else if (user_active) {
         desired = user_page;
         src = NAV_SRC_USER;
+    } else if (spotify_override &&
+               nina_dashboard_page_is_available(PAGE_IDX_SPOTIFY)) {
+        /* Spotify playback rung: outranks Home Page lock, auto-cycle, session,
+         * idle and default, but yields to an explicit pin and the USER grace
+         * window. */
+        desired = PAGE_IDX_SPOTIFY;
+        src = NAV_SRC_SPOTIFY;
     } else if (c->home_page_lock) {
         /* HOME LOCK rung: persisted always-show-Home-Page. Outranks slideshow,
          * session, idle, and default; yields to modal freeze, the runtime pin,

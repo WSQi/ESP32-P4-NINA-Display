@@ -751,6 +751,7 @@ static const backup_field_t s_backup_fields[] = {
     {"idle_indicator_enabled",   "Idle Indicator Enabled", "Behavior", false, false},
     {"nav_grace_s",              "Manual Nav Grace (s)",   "Behavior", false, false},
     {"home_page_lock",           "Always show Home Page",  "Behavior", false, false},
+    {"spotify_auto_home",        "Spotify Home Override",  "Behavior", false, false},
     {"auth_enabled",             "Authentication Enabled", "System",   false, false},
 
     /* Sensitive. mask_preview (6th column) is set on everything whose VALUE is a

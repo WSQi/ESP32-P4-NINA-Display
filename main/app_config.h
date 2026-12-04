@@ -88,7 +88,7 @@ extern "C" {
 #define ARP_ORDER_CAPACITY_RETIRED 16
 
 // Current config struct version — bump on every layout change.
-#define APP_CONFIG_VERSION 83
+#define APP_CONFIG_VERSION 84
 
 /* Tiles-config blobs no longer live inside app_config_t (v52 split them out to
  * dedicated NVS string keys "json_tiles"/"ha_tiles"). These bound the value
@@ -629,6 +629,16 @@ typedef struct {
                                        // 0..PAGE_REF_ID_MAX-1, never Settings.
     uint16_t default_tap_return_s;     // v83: seconds to stay on the target page
                                        // before returning (5..600, default 30).
+
+    // Added after v83 (Spotify playback home override) -- must stay at end
+    bool     spotify_auto_home;        // v84: while Spotify is playing on the
+                                       // linked account, open the Spotify page
+                                       // as the Home Page; return to the normal
+                                       // Home Page when playback stops. Detection
+                                       // polls every 30 s only while the display
+                                       // is on a TLS-free page and no NINA
+                                       // WebSocket is connected, to protect the
+                                       // tight internal DMA heap. Default true.
 } app_config_t;
 
 /* ── Version 43 config struct — used only for NVS migration to v44 ────── */

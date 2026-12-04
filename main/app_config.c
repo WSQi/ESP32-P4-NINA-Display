@@ -1094,6 +1094,7 @@ static void set_defaults(app_config_t *cfg) {
     }
     cfg->active_page_override = PAGE_REF_SUMMARY;  /* Home Page = Summary (page_ref_t registry id) */
     cfg->default_tap_target_page = PAGE_REF_HA;    /* v83: tap the Home page -> HA dashboard */
+    cfg->spotify_auto_home = true;                 /* v84: Spotify playback -> Home Page */
     /* Retired legacy rotation fields (auto_rotate_pages/_hi, auto_rotate_order[])
      * are left at their memset(0) value: nothing outside the migration chain
      * reads them, and every migration that does read them takes the values from
@@ -3510,6 +3511,19 @@ static void migrate_from_v81(const void *raw, size_t raw_size, app_config_t *cfg
 /* --- v82 -> v83 migration: appends the default-screen tap shortcut
  * (default_tap_enabled / default_tap_target_page / default_tap_return_s). The
  * prefix through nina_layout_cycle_s is the v82 layout byte for byte. --- */
+static void migrate_from_v83(const void *raw, size_t raw_size, app_config_t *cfg)
+{
+    set_defaults(cfg);
+    size_t v83_size = offsetof(app_config_t, spotify_auto_home);
+    size_t copy = raw_size < v83_size ? raw_size : v83_size;
+    memcpy(cfg, raw, copy);
+    /* v84 appended spotify_auto_home past the copied prefix. Enable it by
+     * default so the requested Spotify takeover is active after upgrade. */
+    cfg->spotify_auto_home = true;
+    cfg->config_version = APP_CONFIG_VERSION;
+    ESP_LOGI(TAG, "Migrated config from v83 to v%d", APP_CONFIG_VERSION);
+}
+
 static void migrate_from_v82(const void *raw, size_t raw_size, app_config_t *cfg)
 {
     set_defaults(cfg);
@@ -4567,6 +4581,13 @@ void app_config_init(void) {
             nvs_commit(handle);
         }
         /* tiles_loaded stays false -> tail loads "json_tiles"/"ha_tiles" keys */
+    } else if (version_check == 83) {
+        /* v83 -> v84: appended spotify_auto_home. Tiles already live in NVS
+         * keys, so tiles_loaded stays false. */
+        migrate_from_v83(raw, stored_size, &s_config);
+        validate_config(&s_config);
+        nvs_set_blob(handle, "config", &s_config, sizeof(app_config_t));
+        nvs_commit(handle);
     } else if (version_check == 82) {
         /* v82 -> v83: appended the default-screen tap shortcut fields.
          * tiles_loaded stays false: tiles already live in NVS keys. */

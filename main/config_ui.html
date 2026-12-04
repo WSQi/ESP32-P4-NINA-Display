@@ -2743,6 +2743,7 @@
 
     function collectTab_behavior(data){
       data.active_page_override=getStartPageValue();
+      data.spotify_auto_home=!!$('spotify_auto_home').checked;
       data.auto_rotate_enabled=!!$('auto_cycle_toggle').checked;
       data.auto_rotate_interval_s=parseInt($('auto_rotate_interval').value)||30;
       data.auto_rotate_effect=parseInt($('auto_rotate_effect').value);
@@ -3478,6 +3479,7 @@
       // during load. The server normalizes exclusivity, so no handler call is
       // needed here (the lock has no dependent controls to show/hide).
       if($('home_page_lock')) $('home_page_lock').checked=!!data.home_page_lock;
+      if($('spotify_auto_home')) $('spotify_auto_home').checked=data.spotify_auto_home!==false;
 
       // Home Page list was just (re)built above by populatePageControls().
       // active_page_override is a registry id after migration (never -1);

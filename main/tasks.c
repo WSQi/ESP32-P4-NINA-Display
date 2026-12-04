@@ -962,6 +962,31 @@ void octoprint_wake_now(void)
 // Spotify Poll Task — fetches currently-playing, album art on track change
 // =============================================================================
 
+/* v84: background presence poll interval while Spotify is hidden and the
+ * playback home override is enabled. 30 s keeps detection cheap and is within
+ * the accepted latency. */
+#define SPOTIFY_PRESENCE_POLL_MS 30000
+
+/* Only poll Spotify in the background on pages that do not own a TLS session,
+ * and only when no NINA WebSocket is connected: the internal DMA heap cannot
+ * hold Spotify TLS alongside NINA WS TLS. Clock/Settings/SysInfo (and Summary
+ * with every rig offline) are safe. */
+static bool spotify_presence_page_safe(void)
+{
+    /* Keep the radio quiet while the panel is asleep. */
+    if (screen_asleep) return false;
+    int p = nina_dashboard_get_active_page();
+    if (!(p == PAGE_IDX_CLOCK || p == PAGE_IDX_SUMMARY ||
+          p == SETTINGS_PAGE_IDX(page_count) ||
+          p == SYSINFO_PAGE_IDX(page_count))) {
+        return false;
+    }
+    for (int i = 0; i < MAX_NINA_INSTANCES; i++) {
+        if (nina_connection_is_ws_connected(i)) return false;
+    }
+    return true;
+}
+
 void spotify_poll_task(void *arg)
 {
     ESP_LOGI(TAG, "Spotify poll task started");
@@ -1043,8 +1068,19 @@ void spotify_poll_task(void *arg)
         /* Wait until the Spotify page is active.  data_update_task sets
          * spotify_page_active AFTER it has torn down NINA WebSocket TLS
          * sessions, so this gate ensures we don't open new TLS connections
-         * while internal DMA heap is still held by NINA resources. */
-        if (!spotify_page_active) {
+         * while internal DMA heap is still held by NINA resources.
+         *
+         * v84: when the playback home override is enabled, keep a slow presence
+         * poll running while the display sits on a TLS-free page with no NINA
+         * WebSocket connected. One poll every 30 s lets the nav arbiter notice
+         * playback on another Spotify Connect device without holding a TLS
+         * session and without competing with NINA for internal DMA. */
+        bool page_active = spotify_page_active;
+        bool presence = false;
+        if (!page_active && cfg->spotify_auto_home && spotify_presence_page_safe()) {
+            presence = true;
+        }
+        if (!page_active && !presence) {
             /* Tear down our own TLS session while idle so it doesn't hold
              * internal DMA memory that NINA or SDIO may need. */
             spotify_client_destroy_connection();
@@ -1053,6 +1089,19 @@ void spotify_poll_task(void *arg)
             prev_track_id[0] = '\0';
             art_retries = 0;
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
+            continue;
+        }
+        if (presence) {
+            /* Presence-only: refresh the cached playback state for the nav
+             * arbiter, but skip all UI and album-art work (nobody is looking at
+             * the Spotify page). Destroy the connection immediately after the
+             * fetch to return its TLS/DMA memory. */
+            spotify_playback_t pb;
+            spotify_client_get_currently_playing(&pb);
+            spotify_client_destroy_connection();
+            prev_track_id[0] = '\0';
+            art_retries = 0;
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(SPOTIFY_PRESENCE_POLL_MS));
             continue;
         }
 

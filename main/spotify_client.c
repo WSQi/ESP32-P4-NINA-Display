@@ -543,6 +543,16 @@ void spotify_client_get_cached_playback(spotify_playback_t *out)
     }
 }
 
+bool spotify_client_is_playing_cached(void)
+{
+    bool playing = false;
+    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        playing = s_cached_playback.is_playing && s_cached_playback.is_active;
+        xSemaphoreGive(s_mutex);
+    }
+    return playing;
+}
+
 // =============================================================================
 // Public API — Playback Controls
 // =============================================================================

@@ -246,7 +246,9 @@
     INT_RESET (nina_notify_scope,            "nina_notify_scope",            0,     0,     1)     /* which rigs may raise toasts, border flashes and spoken alerts: 0 = every online rig (default), 1 = only the rig whose page is on screen (Summary counts as every rig, any other page fires none). RESET, not clamp: an unknown value falls back to "every rig" */ \
     /* -- Default-screen tap shortcut (v83); target page handled manually -- */ \
     BOOL      (default_tap_enabled,          "default_tap_enabled",          false) \
-    INT_RESET (default_tap_return_s,         "default_tap_return_s",         30,    5,     600)   /* seconds to stay on the tapped target page before returning to the Home page */
+    INT_RESET (default_tap_return_s,         "default_tap_return_s",         30,    5,     600)   /* seconds to stay on the tapped target page before returning to the Home page */ \
+    /* -- Spotify playback home override (v84) -- */ \
+    BOOL      (spotify_auto_home,            "spotify_auto_home",            true)  /* while Spotify is playing on the linked account, show the Spotify page as Home; return to the normal Home when playback stops */
 
 /* Apply every row's default value to *cfg. Called from set_defaults()
  * immediately after the memset(). Does not touch excluded/complex fields

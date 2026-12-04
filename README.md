@@ -305,6 +305,8 @@ Setup: Pages > Spotify. You need a free app at [developer.spotify.com](https://d
 
 Up to three Spotify accounts can be linked. Slots keep their own login and only the active slot is polled, so switching accounts costs no extra network or memory. Use **Playback device** to pin controls to a specific Spotify Connect speaker; selecting a device transfers playback to it immediately. Leave it on *Active device* to follow whichever speaker or phone is currently playing. With several P4 panels on one account, each panel can target the same or a different Connect device. On the player page itself, tap the small speaker pill at the top to open the same device picker and switch the active speaker without leaving the display.
 
+When **Spotify becomes the Home Page when playing** is enabled (Device > Behavior > Spotify Playback), the display treats the Spotify page as its Home Page while the active linked account is playing on any device. When playback stops it returns to the configured Home Page. Detection runs a background check every 30 seconds, only while the display is on a TLS-free page and no NINA WebSocket is connected, so it does not compete with NINA for internal DMA. An explicit page pin wins over this override; turn the toggle off to keep the Home Page fixed.
+
 <table align="center">
   <tr>
     <td align="center"><img src="images/Spotify_desk.jpg" alt="Spotify Now Playing page" width="400"></td>

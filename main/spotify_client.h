@@ -107,6 +107,10 @@ esp_err_t spotify_client_set_target_device(const char *device_id);
 /** Copy the target device id ("" = active device). */
 void spotify_client_get_target_device(char *buf, size_t buf_size);
 
+/** True when the last poll saw active playback on the linked account. Safe from
+ *  any task; used by the nav arbiter's Spotify home override. */
+bool spotify_client_is_playing_cached(void);
+
 /** Transfer playback to @p device_id (PUT /me/player) and make it the target. */
 esp_err_t spotify_client_transfer(const char *device_id);
 

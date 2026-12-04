@@ -1208,6 +1208,7 @@ static const char *nav_level_str(nav_source_t src)
     switch (src) {
         case NAV_SRC_HOLD:      return "menu";
         case NAV_SRC_HOME_LOCK: return "lock";
+        case NAV_SRC_SPOTIFY:   return "spotify";
         case NAV_SRC_USER:      return "override";
         case NAV_SRC_SLIDESHOW: return "slideshow";
         case NAV_SRC_SESSION:   return "session";
