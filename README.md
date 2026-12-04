@@ -325,6 +325,17 @@ Up to three Spotify accounts can be linked. Slots keep their own login and only 
   </tr>
 </table>
 
+<table align="center">
+  <tr>
+    <td align="center"><img src="images/spotify_device_page.jpg" alt="Spotify player with the Connect device pill" width="360"></td>
+    <td align="center"><img src="images/spotify_device_picker.jpg" alt="Spotify Connect device picker on the display" width="360"></td>
+  </tr>
+  <tr>
+    <td align="center"><em>Player page with the Connect device pill</em></td>
+    <td align="center"><em>Tap the pill to pick a Connect device</em></td>
+  </tr>
+</table>
+
 ---
 
 ### AllSky
