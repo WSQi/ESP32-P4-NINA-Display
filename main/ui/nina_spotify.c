@@ -36,6 +36,51 @@
 
 static const char *TAG = "spotify_ui";
 
+/* CJK fallback: Montserrat has no Han glyphs. Common-subset bitmap fonts are
+ * chained behind the Spotify label fonts so Chinese track/artist/album text
+ * renders. Montserrat still owns the primary metrics, so Latin text, layout and
+ * spacing are unchanged; Han glyphs are drawn from the best matching face.
+ * The three C font files are generated from Noto Sans CJK SC (SIL OFL) with
+ * lv_font_conv: 40 px top-1100, 22 px top-2000, 16 px next-1500, 2/2/1 bpp. */
+LV_FONT_DECLARE(lv_font_cjk_40);
+LV_FONT_DECLARE(lv_font_cjk_22);
+LV_FONT_DECLARE(lv_font_cjk_rest_16);
+
+static lv_font_t s_cjk_40, s_cjk_22;
+static lv_font_t s_font_48, s_font_36, s_font_28, s_font_26;
+static lv_font_t s_font_24, s_font_22, s_font_20, s_font_18;
+
+static void spotify_fonts_init(void)
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    /* Chain: Montserrat -> 40 px CJK (top 1100) -> 22 px CJK (top 2000) ->
+     * 16 px CJK (next 1500). Covers the 3500 most common Han characters; large
+     * title text uses the 40 px face so Chinese titles keep their visual weight
+     * next to 48/36 px Montserrat. */
+    s_cjk_40 = lv_font_cjk_40;
+    s_cjk_40.fallback = &s_cjk_22;
+    s_cjk_22 = lv_font_cjk_22;
+    s_cjk_22.fallback = &lv_font_cjk_rest_16;
+    s_font_48 = lv_font_montserrat_48;
+    s_font_36 = lv_font_montserrat_36;
+    s_font_28 = lv_font_montserrat_28;
+    s_font_26 = lv_font_montserrat_26;
+    s_font_24 = lv_font_montserrat_24;
+    s_font_22 = lv_font_montserrat_22;
+    s_font_20 = lv_font_montserrat_20;
+    s_font_18 = lv_font_montserrat_18;
+    s_font_48.fallback = &s_cjk_40;
+    s_font_36.fallback = &s_cjk_40;
+    s_font_28.fallback = &s_cjk_22;
+    s_font_26.fallback = &s_cjk_22;
+    s_font_24.fallback = &s_cjk_22;
+    s_font_22.fallback = &s_cjk_22;
+    s_font_20.fallback = &s_cjk_22;
+    s_font_18.fallback = &s_cjk_22;
+}
+
 /* ── Layout constants ────────────────────────────────────────────────── */
 
 #define IDLE_TIMEOUT_MS_DEFAULT 5000
@@ -399,6 +444,7 @@ static void apply_label_long_mode(void)
 
 lv_obj_t *spotify_page_create(lv_obj_t *parent)
 {
+    spotify_fonts_init();
     spotify_page = lv_obj_create(parent);
     lv_obj_set_size(spotify_page, screen_size(), screen_size());
     /* Full bleed: the album art fills the panel edge to edge. Centring rather
@@ -505,7 +551,7 @@ static void create_track_info_container(void)
     /* Track title (large, white) */
     lbl_track_title = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_track_title, "");
-    lv_obj_set_style_text_font(lbl_track_title, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_font(lbl_track_title, &s_font_48, 0);
     lv_obj_set_style_text_color(lbl_track_title, lv_color_white(), 0);
     lv_obj_set_style_text_align(lbl_track_title, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(lbl_track_title, 580);
@@ -513,7 +559,7 @@ static void create_track_info_container(void)
     /* Track subtitle (smaller, for remaster/edition info in wrap mode) */
     lbl_track_subtitle = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_track_subtitle, "");
-    lv_obj_set_style_text_font(lbl_track_subtitle, &lv_font_montserrat_36, 0);
+    lv_obj_set_style_text_font(lbl_track_subtitle, &s_font_36, 0);
     lv_obj_set_style_text_color(lbl_track_subtitle, lv_color_make(0xAA, 0xAA, 0xAA), 0);
     lv_obj_set_style_text_align(lbl_track_subtitle, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(lbl_track_subtitle, 580);
@@ -522,7 +568,7 @@ static void create_track_info_container(void)
     /* Artist name (medium, light gray) */
     lbl_artist_name = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_artist_name, "");
-    lv_obj_set_style_text_font(lbl_artist_name, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_font(lbl_artist_name, &s_font_22, 0);
     lv_obj_set_style_text_color(lbl_artist_name, lv_color_make(0xAA, 0xAA, 0xAA), 0);
     lv_obj_set_style_text_align(lbl_artist_name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(lbl_artist_name, 580);
@@ -530,7 +576,7 @@ static void create_track_info_container(void)
     /* Album name (same size as artist, dim gray, letter-spaced) */
     lbl_album_name = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_album_name, "");
-    lv_obj_set_style_text_font(lbl_album_name, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_font(lbl_album_name, &s_font_22, 0);
     lv_obj_set_style_text_color(lbl_album_name, lv_color_make(0x77, 0x77, 0x77), 0);
     lv_obj_set_style_text_align(lbl_album_name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_letter_space(lbl_album_name, 2, 0);
@@ -570,13 +616,13 @@ static void create_controls(void)
 
     /* Time labels below progress bar */
     lbl_time_elapsed = lv_label_create(controls_zone);
-    lv_obj_set_style_text_font(lbl_time_elapsed, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_font(lbl_time_elapsed, &s_font_22, 0);
     lv_obj_set_style_text_color(lbl_time_elapsed, lv_color_make(0x88, 0x88, 0x88), 0);
     lv_label_set_text(lbl_time_elapsed, "0:00");
     lv_obj_align_to(lbl_time_elapsed, bar_progress, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 6);
 
     lbl_time_total = lv_label_create(controls_zone);
-    lv_obj_set_style_text_font(lbl_time_total, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_font(lbl_time_total, &s_font_22, 0);
     lv_obj_set_style_text_color(lbl_time_total, lv_color_make(0x88, 0x88, 0x88), 0);
     lv_label_set_text(lbl_time_total, "0:00");
     lv_obj_align_to(lbl_time_total, bar_progress, LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 6);
@@ -614,7 +660,7 @@ static void create_controls(void)
     lv_obj_t *lbl_pp = lv_label_create(btn_play_pause);
     lv_label_set_text(lbl_pp, LV_SYMBOL_PLAY);
     lv_obj_set_style_text_color(lbl_pp, lv_color_black(), 0);
-    lv_obj_set_style_text_font(lbl_pp, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_font(lbl_pp, &s_font_22, 0);
     lv_obj_center(lbl_pp);
     lv_obj_add_event_cb(btn_play_pause, play_pause_click_cb, LV_EVENT_CLICKED, NULL);
 
@@ -833,12 +879,12 @@ static void create_device_selector(void)
 
     device_pill_icon = lv_label_create(device_pill);
     lv_label_set_text(device_pill_icon, LV_SYMBOL_AUDIO);
-    lv_obj_set_style_text_font(device_pill_icon, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(device_pill_icon, &s_font_18, 0);
     lv_obj_set_style_text_color(device_pill_icon, text_c, 0);
 
     lbl_device_pill = lv_label_create(device_pill);
     lv_label_set_text(lbl_device_pill, "Active device");
-    lv_obj_set_style_text_font(lbl_device_pill, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(lbl_device_pill, &s_font_18, 0);
     lv_obj_set_style_text_color(lbl_device_pill, text_c, 0);
     lv_label_set_long_mode(lbl_device_pill, LV_LABEL_LONG_DOT);
     lv_obj_set_width(lbl_device_pill, 190);
@@ -881,13 +927,13 @@ static void create_device_selector(void)
 
     device_picker_title = lv_label_create(device_picker_panel);
     lv_label_set_text(device_picker_title, "Connect");
-    lv_obj_set_style_text_font(device_picker_title, &lv_font_montserrat_26, 0);
+    lv_obj_set_style_text_font(device_picker_title, &s_font_26, 0);
     lv_obj_set_style_text_color(device_picker_title, lv_color_white(), 0);
     lv_obj_set_width(device_picker_title, LV_PCT(100));
 
     device_picker_hint = lv_label_create(device_picker_panel);
     lv_label_set_text(device_picker_hint, "");
-    lv_obj_set_style_text_font(device_picker_hint, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(device_picker_hint, &s_font_18, 0);
     lv_obj_set_style_text_color(device_picker_hint, dim_c, 0);
     lv_obj_set_width(device_picker_hint, LV_PCT(100));
     lv_label_set_long_mode(device_picker_hint, LV_LABEL_LONG_WRAP);
@@ -919,12 +965,12 @@ static void create_device_selector(void)
 
         device_row_icon[i] = lv_label_create(row);
         lv_label_set_text(device_row_icon[i], LV_SYMBOL_AUDIO);
-        lv_obj_set_style_text_font(device_row_icon[i], &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(device_row_icon[i], &s_font_18, 0);
         lv_obj_set_style_text_color(device_row_icon[i], dim_c, 0);
 
         device_row_name[i] = lv_label_create(row);
         lv_label_set_text(device_row_name[i], "");
-        lv_obj_set_style_text_font(device_row_name[i], &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(device_row_name[i], &s_font_18, 0);
         lv_obj_set_style_text_color(device_row_name[i], text_c, 0);
         lv_obj_set_flex_grow(device_row_name[i], 1);
         lv_label_set_long_mode(device_row_name[i], LV_LABEL_LONG_DOT);
@@ -932,7 +978,7 @@ static void create_device_selector(void)
 
         device_row_check[i] = lv_label_create(row);
         lv_label_set_text(device_row_check[i], LV_SYMBOL_OK);
-        lv_obj_set_style_text_font(device_row_check[i], &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(device_row_check[i], &s_font_18, 0);
         lv_obj_set_style_text_color(device_row_check[i], device_accent_color(), 0);
         lv_obj_add_flag(device_row_check[i], LV_OBJ_FLAG_HIDDEN);
 
@@ -966,7 +1012,7 @@ static void create_minimal_widgets(void)
     /* Track title — large, white, tight tracking */
     minimal_track_title = lv_label_create(minimal_info_cont);
     lv_label_set_text(minimal_track_title, "");
-    lv_obj_set_style_text_font(minimal_track_title, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_font(minimal_track_title, &s_font_48, 0);
     lv_obj_set_style_text_color(minimal_track_title, lv_color_white(), 0);
     lv_obj_set_style_text_align(minimal_track_title, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_letter_space(minimal_track_title, -2, 0);
@@ -975,7 +1021,7 @@ static void create_minimal_widgets(void)
     /* Track subtitle (smaller, for remaster/edition info in wrap mode) */
     minimal_track_subtitle = lv_label_create(minimal_info_cont);
     lv_label_set_text(minimal_track_subtitle, "");
-    lv_obj_set_style_text_font(minimal_track_subtitle, &lv_font_montserrat_36, 0);
+    lv_obj_set_style_text_font(minimal_track_subtitle, &s_font_36, 0);
     lv_obj_set_style_text_color(minimal_track_subtitle, lv_color_make(0xAA, 0xAA, 0xAA), 0);
     lv_obj_set_style_text_align(minimal_track_subtitle, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_letter_space(minimal_track_subtitle, -2, 0);
@@ -985,7 +1031,7 @@ static void create_minimal_widgets(void)
     /* Artist name — medium, light gray, slight letter spacing */
     minimal_artist_name = lv_label_create(minimal_info_cont);
     lv_label_set_text(minimal_artist_name, "");
-    lv_obj_set_style_text_font(minimal_artist_name, &lv_font_montserrat_36, 0);
+    lv_obj_set_style_text_font(minimal_artist_name, &s_font_36, 0);
     lv_obj_set_style_text_color(minimal_artist_name, lv_color_make(0xD1, 0xD5, 0xDB), 0);
     lv_obj_set_style_text_align(minimal_artist_name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_letter_space(minimal_artist_name, 1, 0);
@@ -995,7 +1041,7 @@ static void create_minimal_widgets(void)
     /* Album name — small, medium gray, very wide letter spacing, uppercase */
     minimal_album_name = lv_label_create(minimal_info_cont);
     lv_label_set_text(minimal_album_name, "");
-    lv_obj_set_style_text_font(minimal_album_name, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_font(minimal_album_name, &s_font_28, 0);
     lv_obj_set_style_text_color(minimal_album_name, lv_color_make(0x9C, 0xA3, 0xAF), 0);
     lv_obj_set_style_text_align(minimal_album_name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_letter_space(minimal_album_name, 7, 0);
@@ -1043,7 +1089,7 @@ static void create_status_panel(void)
 
     status_title = lv_label_create(status_panel);
     lv_label_set_text(status_title, "");
-    lv_obj_set_style_text_font(status_title, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_font(status_title, &s_font_48, 0);
     lv_obj_set_style_text_color(status_title,
         lv_color_hex(current_theme ? current_theme->text_color : 0xFFFFFF), 0);
     lv_obj_set_style_text_align(status_title, LV_TEXT_ALIGN_CENTER, 0);
@@ -1051,7 +1097,7 @@ static void create_status_panel(void)
 
     status_subtitle = lv_label_create(status_panel);
     lv_label_set_text(status_subtitle, "");
-    lv_obj_set_style_text_font(status_subtitle, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(status_subtitle, &s_font_24, 0);
     lv_obj_set_style_text_color(status_subtitle,
         lv_color_hex(current_theme ? current_theme->label_color : 0x999999), 0);
     lv_obj_set_style_text_align(status_subtitle, LV_TEXT_ALIGN_CENTER, 0);

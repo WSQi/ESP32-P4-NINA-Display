@@ -596,6 +596,9 @@ static void event_handler(void *arg, esp_event_base_t event_base,
             /* Create Spotify auth mutex before dashboard build so the Spotify page's
              * spotify_status_refresh() (spotify_auth_get_state) is safe. No display lock needed. */
             spotify_auth_init();
+            /* Spotify client mutex/queue must exist before create_nina_dashboard()
+             * builds an enabled Spotify page and its device pill reads the cache. */
+            spotify_client_init();
             if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
                 nina_setup_screen_destroy();
                 lv_obj_t *scr = lv_scr_act();
@@ -608,8 +611,6 @@ static void event_handler(void *arg, esp_event_base_t event_base,
             nina_dashboard_set_page_change_cb(on_page_changed);
             nina_client_init();
             /* Image fetch + thumbnail zoom buffers are allocated on first use. */
-            /* spotify_auth_init() already ran before dashboard creation above. */
-            spotify_client_init();
 
             /* bsp_display_started(), not board_display_present(): the RDDID can
              * validate and bsp_display_start_with_config() still fail, and these
@@ -1021,6 +1022,9 @@ void app_main(void)
     if (!setup_mode) {
         spotify_auth_init();
     }
+    /* Init before create_nina_dashboard(): an enabled Spotify page reads the
+     * cached playback state during creation. Idempotent, safe in setup mode. */
+    spotify_client_init();
 
     /* ── Build UI: dashboard behind splash, everything starts immediately ── */
     if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
@@ -1136,9 +1140,7 @@ void app_main(void)
         /* The 1 MB image fetch buffer and 4 MB thumbnail zoom buffer are
          * allocated on first thumbnail use, not at boot. */
 
-        /* Spotify init — always called so web handlers (config, login) work even when disabled.
-         * spotify_auth_init() already ran before dashboard creation above. */
-        spotify_client_init();
+        /* spotify_client_init() already ran before dashboard creation above. */
 
         /* weather_client_init() already called above, before dashboard creation */
 

@@ -285,6 +285,13 @@ static bool s_player_shutdown = false;
 
 void spotify_client_init(void)
 {
+    /* Idempotent: called early (before the dashboard is built, so pages that
+     * read cached Spotify state during creation see a valid mutex) and again
+     * from the boot paths as a guard against future reordering. */
+    static bool initialized = false;
+    if (initialized) return;
+    initialized = true;
+
     s_mutex = xSemaphoreCreateMutex();
     s_player_mutex = xSemaphoreCreateMutex();
     memset(&s_cached_playback, 0, sizeof(s_cached_playback));
@@ -535,7 +542,9 @@ void spotify_client_get_cached_playback(spotify_playback_t *out)
 {
     if (!out) return;
 
-    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    /* The web server starts before spotify_client_init(); callers reached from
+     * HTTP handlers or the first dashboard build must not touch a NULL mutex. */
+    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
         memcpy(out, &s_cached_playback, sizeof(s_cached_playback));
         xSemaphoreGive(s_mutex);
     } else {
