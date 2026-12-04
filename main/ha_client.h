@@ -147,10 +147,12 @@ void ha_client_request_service(const ha_service_call_t *call);
 int ha_client_process_pending(const char *base_url, const char *token);
 
 /**
- * Fetch periodic JPEG snapshots for every camera/image tile in the layout and
- * hand each to @p offer. Runs on the poll task only; no LVGL calls. @p data is
- * read under its mutex only long enough to copy the layout.
+ * Fetch periodic JPEG snapshots for every camera/image tile on @p visible_page
+ * and hand each to @p offer. Runs on the poll task only; no LVGL calls. @p data
+ * is read under its mutex only long enough to copy the layout. Tiles on hidden
+ * sub-pages are skipped so a camera the user cannot see costs no traffic,
+ * decode CPU or PSRAM.
  */
 void ha_client_poll_cameras(const char *base_url, const char *token,
-                            ha_data_t *data, ha_camera_offer_cb offer,
-                            void *ctx);
+                            ha_data_t *data, int visible_page,
+                            ha_camera_offer_cb offer, void *ctx);

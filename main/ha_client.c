@@ -689,7 +689,8 @@ int ha_client_process_pending(const char *base_url, const char *token) {
 // =============================================================================
 
 void ha_client_poll_cameras(const char *base_url, const char *token,
-                            ha_data_t *data, ha_camera_offer_cb offer,
+                            ha_data_t *data, int visible_page,
+                            ha_camera_offer_cb offer,
                             void *ctx) {
     if (!data || !offer || !base_url || base_url[0] == '\0') {
         return;
@@ -708,6 +709,7 @@ void ha_client_poll_cameras(const char *base_url, const char *token,
 
     for (int i = 0; i < count; i++) {
         const ha_tile_cfg_t *t = &layout.tiles[i];
+        if (t->page != visible_page) continue;
         if (t->domain != HA_DOMAIN_CAMERA && t->domain != HA_DOMAIN_IMAGE) {
             continue;
         }

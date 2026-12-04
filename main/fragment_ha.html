@@ -27,11 +27,46 @@
       gap:6px; aspect-ratio:1/1; padding:6px; background:var(--ha-bg);
       border:1px solid var(--ha-border); border-radius:12px; position:relative;
     }
-    /* page tabs + add/remove */
-    #ha-root .ha-pagebar { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
-    #ha-root .ha-pagebar .btn { flex:0 0 auto; }
-    #ha-root .ha-pagebar .btn.on { background:rgba(122,162,247,0.28); color:#fff; border-color:rgba(122,162,247,0.6); }
-    #ha-root .ha-pagebar .btn:disabled { opacity:0.4; cursor:default; }
+    /* page tabs + add/remove (compact toolbar) */
+    #ha-root .ha-toolbar {
+      display:flex; align-items:center; gap:8px 18px; flex-wrap:wrap; margin-bottom:10px;
+    }
+    #ha-root .ha-toolgroup { display:flex; align-items:center; gap:6px; min-width:0; }
+    #ha-root .ha-toolgroup.ha-pagegrp { margin-left:auto; }
+    #ha-root .ha-toolbar .btn { min-height:32px; padding:5px 11px; font-size:0.74rem; }
+    #ha-root .ha-tool-label {
+      font-size:0.64rem; letter-spacing:0.08em; text-transform:uppercase;
+      color:var(--text-hint,#7a8ba4); font-weight:600; margin-right:1px;
+    }
+    #ha-root .ha-pagebar { display:flex; gap:4px; }
+    #ha-root .ha-pgbtn {
+      min-width:30px; height:32px; padding:0 7px; border-radius:8px; cursor:pointer;
+      background:rgba(255,255,255,0.04); color:var(--text-muted,#94a3b8);
+      border:1px solid var(--border,rgba(255,255,255,0.12));
+      font-size:0.78rem; font-weight:600; line-height:1;
+      font-variant-numeric:tabular-nums;
+      transition:background 0.12s, color 0.12s, border-color 0.12s;
+    }
+    #ha-root .ha-pgbtn:hover { background:rgba(255,255,255,0.08); color:var(--text,#e5e7eb); }
+    #ha-root .ha-pgbtn.on {
+      background:rgba(var(--accent-rgb,122,162,247),0.28); color:#fff;
+      border-color:rgba(var(--accent-rgb,122,162,247),0.6);
+    }
+    #ha-root .ha-pgbtn .star { font-size:0.58rem; margin-left:3px; opacity:0.9; }
+    #ha-root .ha-page-ops { display:flex; gap:4px; margin-left:2px; }
+    #ha-root .ha-iconbtn {
+      width:32px; height:32px; padding:0; border-radius:8px; cursor:pointer;
+      background:rgba(255,255,255,0.04); color:var(--text-muted,#94a3b8);
+      border:1px solid var(--border,rgba(255,255,255,0.12));
+      font-size:1.05rem; font-weight:600; line-height:1;
+      transition:background 0.12s, color 0.12s;
+    }
+    #ha-root .ha-iconbtn:hover { background:rgba(255,255,255,0.08); color:var(--text,#e5e7eb); }
+    #ha-root .ha-iconbtn:disabled { opacity:0.35; cursor:default; }
+    #ha-root .ha-iconbtn:disabled:hover {
+      background:rgba(255,255,255,0.04); color:var(--text-muted,#94a3b8);
+    }
+    @media (max-width:560px) { #ha-root .ha-toolbar { gap:8px; } }
     #ha-root .ha-cell {
       border:1px dashed rgba(255,255,255,0.10); border-radius:8px; pointer-events:none;
     }
@@ -209,15 +244,19 @@
       The canvas is a fixed 4x4 grid scaled to the 720x720 panel; tiles cannot overlap or leave the grid.
     </div>
 
-    <div class="row2" style="margin-bottom:10px">
-      <button type="button" class="btn btn-outline sm" id="ha_loadEntitiesBtn" onclick="haLoadEntities(true)">Load entities</button>
-      <button type="button" class="btn btn-primary sm" onclick="haAddTile()">+ Add tile</button>
-    </div>
-
-    <div class="ha-pagebar" id="ha_pageBar" role="tablist" aria-label="Dashboard pages"></div>
-    <div class="row2" style="margin-bottom:10px">
-      <button type="button" class="btn btn-outline sm" id="ha_addPageBtn" onclick="haAddPage()">+ Add page</button>
-      <button type="button" class="btn btn-outline sm" id="ha_removePageBtn" onclick="haRemovePage()">Remove page</button>
+    <div class="ha-toolbar">
+      <div class="ha-toolgroup">
+        <button type="button" class="btn btn-outline sm" id="ha_loadEntitiesBtn" onclick="haLoadEntities(true)">Load entities</button>
+        <button type="button" class="btn btn-primary sm" onclick="haAddTile()">+ Add tile</button>
+      </div>
+      <div class="ha-toolgroup ha-pagegrp">
+        <span class="ha-tool-label">Page</span>
+        <div class="ha-pagebar" id="ha_pageBar" role="tablist" aria-label="Dashboard pages"></div>
+        <div class="ha-page-ops">
+          <button type="button" class="ha-iconbtn" id="ha_addPageBtn" onclick="haAddPage()" title="Add page" aria-label="Add page">+</button>
+          <button type="button" class="ha-iconbtn" id="ha_removePageBtn" onclick="haRemovePage()" title="Remove page" aria-label="Remove page">&minus;</button>
+        </div>
+      </div>
     </div>
 
     <div class="ha-editor" id="ha_editor" ondragover="haGridDragOver(event)" ondrop="haGridDrop(event)">
@@ -497,10 +536,18 @@
     for (let p = 0; p < haPageCount; p++) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "btn sm " + (p === haActivePage ? "btn-primary on" : "btn-outline");
+      b.className = "ha-pgbtn" + (p === haActivePage ? " on" : "");
       b.setAttribute("role", "tab");
       b.setAttribute("aria-selected", p === haActivePage ? "true" : "false");
-      b.textContent = "Page " + (p + 1) + (p === haDefaultPage ? " ★" : "");
+      b.title = "Page " + (p + 1) + (p === haDefaultPage ? " (default)" : "");
+      b.setAttribute("aria-label", b.title);
+      b.textContent = String(p + 1);
+      if (p === haDefaultPage) {
+        const s = document.createElement("span");
+        s.className = "star";
+        s.textContent = "\u2605";
+        b.appendChild(s);
+      }
       b.onclick = () => {
         if (p === haActivePage) return;
         haActivePage = p;

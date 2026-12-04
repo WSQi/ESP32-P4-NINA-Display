@@ -808,6 +808,7 @@ static bool ha_poll_once(void *arg) {
          * JPEG is the largest allocation in this loop. */
         if (ha_page_active) {
             ha_client_poll_cameras(cfg->ha_base_url, cfg->ha_token, &ha_data,
+                                   ha_page_get_active(),
                                    ha_page_camera_offer, NULL);
         }
     }

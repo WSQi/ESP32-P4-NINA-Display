@@ -1183,14 +1183,25 @@ static void page_fade_in_done_cb(lv_anim_t *a) {
         lv_obj_set_style_opa(s_grids[s_active_page],
                              s_stale ? LV_OPA_60 : LV_OPA_COVER, 0);
     }
+    /* Camera/image tiles on the newly-visible page were skipped while hidden;
+     * fetch them now instead of waiting a full poll interval. */
+    ha_kick_poll();
 }
 
 static void page_fade_out_done_cb(lv_anim_t *a) {
     (void)a;
     int target = s_page_anim_target;
     s_page_anim_target = -1;
-    if (target < 0 || target >= s_page_count || target == s_active_page) {
+    if (target < 0 || target >= s_page_count || target == s_active_page ||
+        !s_grids[target]) {
+        /* Target vanished (page removed) or a duplicate callback landed: put the
+         * current page back at full opacity instead of leaving it faded out. */
         s_page_anim = false;
+        if (s_grids[s_active_page]) {
+            lv_obj_remove_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_opa(s_grids[s_active_page],
+                                 s_stale ? LV_OPA_60 : LV_OPA_COVER, 0);
+        }
         return;
     }
     /* Detach the outgoing page, attach + paint the incoming one from cache,
@@ -1594,4 +1605,8 @@ int ha_page_get_count(void) {
 
 int ha_page_get_default(void) {
     return s_default_page;
+}
+
+int ha_page_get_active(void) {
+    return s_active_page;
 }

@@ -54,6 +54,8 @@ void ha_page_on_show(void);
  */
 int  ha_page_get_count(void);
 int  ha_page_get_default(void);
+/** Index of the sub-page currently on screen (safe to read from the poll task). */
+int  ha_page_get_active(void);
 
 /**
  * @brief Offer a fetched camera JPEG to the page.
