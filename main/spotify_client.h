@@ -43,6 +43,10 @@ typedef enum {
     SPOTIFY_ACTION_PAUSE,
     SPOTIFY_ACTION_NEXT,
     SPOTIFY_ACTION_PREV,
+    /* Transfer playback to the currently stored target device. The target id
+     * itself lives in spotify_client (set by the web handler before enqueue),
+     * so the queue element stays a bare enum. */
+    SPOTIFY_ACTION_TRANSFER,
 } spotify_action_t;
 
 /** Action queue — poll task or web handler can enqueue, poll task dequeues */

@@ -994,6 +994,30 @@ void spotify_poll_task(void *arg)
             continue;
         }
 
+        /* Drain the action queue BEFORE the page-active gate: a playback-device
+         * transfer requested from the admin page must fire immediately even
+         * when the Spotify page is not the one on screen. Controls still only
+         * originate from the Spotify page, so moving the drain earlier changes
+         * nothing for them. The connection is torn down below if the page is
+         * hidden. */
+        if (spotify_action_queue) {
+            spotify_action_t action;
+            while (xQueueReceive(spotify_action_queue, &action, 0) == pdTRUE) {
+                switch (action) {
+                    case SPOTIFY_ACTION_PLAY:  spotify_client_play();     break;
+                    case SPOTIFY_ACTION_PAUSE: spotify_client_pause();    break;
+                    case SPOTIFY_ACTION_NEXT:  spotify_client_next();     break;
+                    case SPOTIFY_ACTION_PREV:  spotify_client_previous(); break;
+                    case SPOTIFY_ACTION_TRANSFER: {
+                        char dev[64];
+                        spotify_client_get_target_device(dev, sizeof(dev));
+                        if (dev[0]) spotify_client_transfer(dev);
+                        break;
+                    }
+                }
+            }
+        }
+
         /* Wait until the Spotify page is active.  data_update_task sets
          * spotify_page_active AFTER it has torn down NINA WebSocket TLS
          * sessions, so this gate ensures we don't open new TLS connections
@@ -1008,19 +1032,6 @@ void spotify_poll_task(void *arg)
             art_retries = 0;
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
             continue;
-        }
-
-        /* Drain action queue — process playback control requests */
-        if (spotify_action_queue) {
-            spotify_action_t action;
-            while (xQueueReceive(spotify_action_queue, &action, 0) == pdTRUE) {
-                switch (action) {
-                    case SPOTIFY_ACTION_PLAY:  spotify_client_play();     break;
-                    case SPOTIFY_ACTION_PAUSE: spotify_client_pause();    break;
-                    case SPOTIFY_ACTION_NEXT:  spotify_client_next();     break;
-                    case SPOTIFY_ACTION_PREV:  spotify_client_previous(); break;
-                }
-            }
         }
 
         perf_timer_start(&g_perf.spotify_poll_cycle);

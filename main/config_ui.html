@@ -4983,7 +4983,7 @@
     function spotifySelectDevice(){
       var v=$('spotifyDeviceSelect')?$('spotifyDeviceSelect').value:'';
       spotifyApi('/api/spotify/device',{device_id:v}).then(function(){
-        showToast(v?'Playback device selected':'Following the active device','success');
+        showToast(v?'Transferring playback to selected device':'Following the active device','success');
       }).catch(function(e){showToast('Device switch failed: '+e.message,'error');});
     }
 

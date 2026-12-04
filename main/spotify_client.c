@@ -196,7 +196,7 @@ static esp_err_t send_control_request(const char *path, int method,
         ESP_LOGW(TAG, "HTTP 401 for %s — invalidating token", url);
         spotify_auth_invalidate_token();
         player_conn_destroy();
-    } else if (status == 404 && use_target && target[0]) {
+    } else if (status == 404 && (use_target || !path || !path[0]) && target[0]) {
         /* The chosen device disappeared; fall back to the active device so the
          * next press still works instead of failing forever. */
         ESP_LOGW(TAG, "Target device %s not found — clearing target", target);
