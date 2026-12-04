@@ -1149,6 +1149,10 @@ void spotify_poll_task(void *arg)
              * is re-fetched when returning (buffer was freed by page transition). */
             prev_track_id[0] = '\0';
             art_retries = 0;
+        } else if (interval > 1000) {
+            /* Keep the visible page responsive without a fast poll when hidden:
+             * 1 s while on screen, the configured interval otherwise. */
+            interval = 1000;
         }
         /* Exponential backoff on errors: 2x, 4x, ... up to 30s */
         if (consecutive_errors > 0) {
@@ -1158,7 +1162,16 @@ void spotify_poll_task(void *arg)
         }
         perf_timer_stop(&g_perf.spotify_poll_cycle);
         net_sched_note(pcTaskGetName(NULL), (uint32_t)(esp_timer_get_time() / 1000) + interval);
-        vTaskDelay(pdMS_TO_TICKS(interval));
+        /* A control enqueue (spotify_kick_poll) wakes this early instead of
+         * waiting the full interval. */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(interval));
+    }
+}
+
+void spotify_kick_poll(void)
+{
+    if (spotify_task_handle) {
+        xTaskNotifyGive(spotify_task_handle);
     }
 }
 
@@ -2020,15 +2033,19 @@ main_loop:
             }
         }
 
-        // Check for WiFi power save toggle
+        // Check for WiFi power save toggle (also overridden while the Spotify
+        // page is on-screen: 1 s polling means the radio cannot deep-sleep
+        // anyway, and WIFI_PS_NONE removes DTIM latency from control presses).
         {
-            static bool last_wifi_ps = true;
+            static bool last_effective_ps = true;
             static bool first_ps_check = true;
-            bool current_ps = app_config_get()->wifi_power_save;
-            if (first_ps_check || current_ps != last_wifi_ps) {
-                esp_wifi_set_ps(current_ps ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
-                ESP_LOGI(TAG, "WiFi power save %s", current_ps ? "enabled" : "disabled");
-                last_wifi_ps = current_ps;
+            bool configured_ps = app_config_get()->wifi_power_save;
+            bool effective_ps = configured_ps && !spotify_page_active;
+            if (first_ps_check || effective_ps != last_effective_ps) {
+                esp_wifi_set_ps(effective_ps ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+                ESP_LOGI(TAG, "WiFi power save %s%s", effective_ps ? "enabled" : "disabled",
+                         (configured_ps && !effective_ps) ? " (Spotify page active)" : "");
+                last_effective_ps = effective_ps;
                 first_ps_check = false;
             }
         }

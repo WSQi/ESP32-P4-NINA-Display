@@ -48,6 +48,20 @@ esp_err_t spotify_auth_get_access_token(char *buf, size_t buf_size);
  */
 void spotify_auth_logout(void);
 
+/** Number of account slots (each holds its own OAuth token pair). */
+int spotify_auth_account_count(void);
+/** Index of the account currently used by the poller and controls. */
+int spotify_auth_get_active_slot(void);
+/** True if @p slot has a stored refresh token (i.e. is authorized). */
+bool spotify_auth_slot_authorized(int slot);
+/** Copy the friendly label for @p slot (defaults to "Account N"). */
+void spotify_auth_get_slot_label(int slot, char *buf, size_t buf_size);
+/** Persist a friendly label for @p slot. */
+esp_err_t spotify_auth_set_slot_label(int slot, const char *label);
+/** Switch the active account. Swaps the in-RAM token set; the caller should
+ *  kick the poll task so the new account is read immediately. */
+esp_err_t spotify_auth_switch_slot(int slot);
+
 /**
  * Invalidate the cached access token, forcing a refresh on next use.
  * Call this when a Spotify API request returns HTTP 401.

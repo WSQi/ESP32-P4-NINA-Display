@@ -30,6 +30,9 @@ static const char *TAG = "spotify_auth";
 #define NVS_KEY_REFRESH         "refresh_tok"
 #define NVS_KEY_ACCESS          "access_tok"
 #define NVS_KEY_EXPIRY          "tok_expiry"
+#define NVS_KEY_ACTIVE          "active_acct"
+#define SPOTIFY_MAX_ACCOUNTS    3
+#define NVS_KEY_LABEL_LEN       24
 #define TOKEN_ENDPOINT          "https://accounts.spotify.com/api/token"
 #define TOKEN_REFRESH_MARGIN_MS 60000   /* Refresh 60s before expiry */
 #define TOKEN_RESPONSE_BUF_SIZE 4096    /* 4KB SPIRAM for token responses */
@@ -45,6 +48,16 @@ static char *s_refresh_token = NULL;
 #define REFRESH_TOKEN_SIZE 512
 static int64_t s_token_expiry_ms;       /* Monotonic ms when access token expires */
 static spotify_auth_state_t s_state = SPOTIFY_AUTH_NONE;
+
+/* Multi-account: slot 0 keeps the legacy key names (so an existing login is
+ * preserved); slots 1..N-1 use suffixed keys. Only the active slot's tokens
+ * are held in RAM, so adding accounts costs no poll-loop work or memory. */
+static int s_active_slot = 0;
+
+static void slot_key(char *out, size_t n, const char *base, int slot) {
+    if (slot == 0) snprintf(out, n, "%s", base);
+    else           snprintf(out, n, "%s%d", base, slot);
+}
 
 /* A token request must never run under s_mutex (it performs blocking HTTPS).
  * These guard against duplicate concurrent requests and rate-limit retries
@@ -86,6 +99,16 @@ static int64_t now_ms(void) {
 
 static void load_tokens_from_nvs(void) {
     nvs_handle_t nvs;
+    char kref[NVS_KEY_LABEL_LEN], kacc[NVS_KEY_LABEL_LEN], kexp[NVS_KEY_LABEL_LEN];
+    slot_key(kref, sizeof(kref), NVS_KEY_REFRESH, s_active_slot);
+    slot_key(kacc, sizeof(kacc), NVS_KEY_ACCESS,  s_active_slot);
+    slot_key(kexp, sizeof(kexp), NVS_KEY_EXPIRY,  s_active_slot);
+
+    s_access_token[0] = '\0';
+    s_refresh_token[0] = '\0';
+    s_token_expiry_ms = 0;
+    s_state = SPOTIFY_AUTH_NONE;
+
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs);
     if (err != ESP_OK) {
         ESP_LOGD(TAG, "NVS namespace '%s' not found — no stored tokens", NVS_NAMESPACE);
@@ -96,14 +119,14 @@ static void load_tokens_from_nvs(void) {
 
     /* Refresh token */
     len = REFRESH_TOKEN_SIZE;
-    err = nvs_get_str(nvs, NVS_KEY_REFRESH, s_refresh_token, &len);
+    err = nvs_get_str(nvs, kref, s_refresh_token, &len);
     if (err != ESP_OK) {
         s_refresh_token[0] = '\0';
     }
 
     /* Access token */
     len = ACCESS_TOKEN_SIZE;
-    err = nvs_get_str(nvs, NVS_KEY_ACCESS, s_access_token, &len);
+    err = nvs_get_str(nvs, kacc, s_access_token, &len);
     if (err != ESP_OK) {
         s_access_token[0] = '\0';
     }
@@ -119,7 +142,7 @@ static void load_tokens_from_nvs(void) {
 
     if (s_refresh_token[0] != '\0') {
         s_state = SPOTIFY_AUTH_AUTHORIZED;
-        ESP_LOGI(TAG, "Loaded Spotify tokens from NVS (refresh token present)");
+        ESP_LOGI(TAG, "Loaded Spotify tokens for slot %d from NVS", s_active_slot);
     }
 }
 
@@ -131,13 +154,18 @@ static void save_tokens_to_nvs(void) {
         return;
     }
 
-    nvs_set_str(nvs, NVS_KEY_REFRESH, s_refresh_token);
-    nvs_set_str(nvs, NVS_KEY_ACCESS, s_access_token);
-    nvs_set_blob(nvs, NVS_KEY_EXPIRY, &s_token_expiry_ms, sizeof(s_token_expiry_ms));
+    char kref[NVS_KEY_LABEL_LEN], kacc[NVS_KEY_LABEL_LEN], kexp[NVS_KEY_LABEL_LEN];
+    slot_key(kref, sizeof(kref), NVS_KEY_REFRESH, s_active_slot);
+    slot_key(kacc, sizeof(kacc), NVS_KEY_ACCESS,  s_active_slot);
+    slot_key(kexp, sizeof(kexp), NVS_KEY_EXPIRY,  s_active_slot);
+
+    nvs_set_str(nvs, kref, s_refresh_token);
+    nvs_set_str(nvs, kacc, s_access_token);
+    nvs_set_blob(nvs, kexp, &s_token_expiry_ms, sizeof(s_token_expiry_ms));
     nvs_commit(nvs);
     nvs_close(nvs);
 
-    ESP_LOGD(TAG, "Tokens saved to NVS");
+    ESP_LOGD(TAG, "Tokens saved to NVS (slot %d)", s_active_slot);
 }
 
 static void clear_tokens_from_nvs(void) {
@@ -148,13 +176,18 @@ static void clear_tokens_from_nvs(void) {
         return;
     }
 
-    nvs_erase_key(nvs, NVS_KEY_REFRESH);
-    nvs_erase_key(nvs, NVS_KEY_ACCESS);
-    nvs_erase_key(nvs, NVS_KEY_EXPIRY);
+    char kref[NVS_KEY_LABEL_LEN], kacc[NVS_KEY_LABEL_LEN], kexp[NVS_KEY_LABEL_LEN];
+    slot_key(kref, sizeof(kref), NVS_KEY_REFRESH, s_active_slot);
+    slot_key(kacc, sizeof(kacc), NVS_KEY_ACCESS,  s_active_slot);
+    slot_key(kexp, sizeof(kexp), NVS_KEY_EXPIRY,  s_active_slot);
+
+    nvs_erase_key(nvs, kref);
+    nvs_erase_key(nvs, kacc);
+    nvs_erase_key(nvs, kexp);
     nvs_commit(nvs);
     nvs_close(nvs);
 
-    ESP_LOGI(TAG, "Tokens cleared from NVS");
+    ESP_LOGI(TAG, "Tokens cleared from NVS (slot %d)", s_active_slot);
 }
 
 // =============================================================================
@@ -335,6 +368,20 @@ void spotify_auth_init(void) {
     s_refresh_token[0] = '\0';
     s_token_expiry_ms = 0;
     s_state = SPOTIFY_AUTH_NONE;
+
+    /* Restore the last active account slot before loading its tokens. */
+    s_active_slot = 0;
+    {
+        nvs_handle_t h;
+        uint8_t slot = 0;
+        if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, NVS_KEY_ACTIVE, &slot) == ESP_OK &&
+                slot < SPOTIFY_MAX_ACCOUNTS) {
+                s_active_slot = slot;
+            }
+            nvs_close(h);
+        }
+    }
 
     load_tokens_from_nvs();
 }
@@ -587,5 +634,87 @@ void spotify_auth_logout(void) {
 
     xSemaphoreGive(s_mutex);
 
-    ESP_LOGI(TAG, "Logged out — all tokens cleared");
+    ESP_LOGI(TAG, "Logged out — active account tokens cleared");
+}
+
+// =============================================================================
+// Public API — Multi-account slots
+// =============================================================================
+
+int spotify_auth_account_count(void) { return SPOTIFY_MAX_ACCOUNTS; }
+
+int spotify_auth_get_active_slot(void) { return s_active_slot; }
+
+bool spotify_auth_slot_authorized(int slot) {
+    if (slot < 0 || slot >= SPOTIFY_MAX_ACCOUNTS) return false;
+    char kref[NVS_KEY_LABEL_LEN];
+    slot_key(kref, sizeof(kref), NVS_KEY_REFRESH, slot);
+    bool ok = false;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = 0;
+        ok = (nvs_get_str(h, kref, NULL, &len) == ESP_OK && len > 1);
+        nvs_close(h);
+    }
+    return ok;
+}
+
+void spotify_auth_get_slot_label(int slot, char *buf, size_t buf_size) {
+    if (!buf || buf_size == 0) return;
+    buf[0] = '\0';
+    if (slot < 0 || slot >= SPOTIFY_MAX_ACCOUNTS) return;
+
+    char k[NVS_KEY_LABEL_LEN];
+    slot_key(k, sizeof(k), "label", slot);
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = buf_size;
+        if (nvs_get_str(h, k, buf, &len) != ESP_OK) buf[0] = '\0';
+        nvs_close(h);
+    }
+    if (buf[0] == '\0') snprintf(buf, buf_size, "Account %d", slot + 1);
+}
+
+esp_err_t spotify_auth_set_slot_label(int slot, const char *label) {
+    if (slot < 0 || slot >= SPOTIFY_MAX_ACCOUNTS || !label) return ESP_ERR_INVALID_ARG;
+    char k[NVS_KEY_LABEL_LEN];
+    slot_key(k, sizeof(k), "label", slot);
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_str(h, k, label);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+esp_err_t spotify_auth_switch_slot(int slot) {
+    if (slot < 0 || slot >= SPOTIFY_MAX_ACCOUNTS) return ESP_ERR_INVALID_ARG;
+    if (!s_mutex) return ESP_ERR_INVALID_STATE;
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (slot == s_active_slot) {
+        xSemaphoreGive(s_mutex);
+        return ESP_OK;
+    }
+
+    /* Persist the outgoing slot, then load the incoming one into RAM. Only the
+     * active account is held in memory, so switching costs no extra poll work. */
+    save_tokens_to_nvs();
+    s_active_slot = slot;
+    s_refresh_in_flight = false;
+    s_next_refresh_ms = 0;
+    s_refresh_backoff_ms = REFRESH_BACKOFF_INITIAL_MS;
+    load_tokens_from_nvs();
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, NVS_KEY_ACTIVE, (uint8_t)slot);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    xSemaphoreGive(s_mutex);
+
+    ESP_LOGI(TAG, "Switched to Spotify account slot %d", slot);
+    return ESP_OK;
 }

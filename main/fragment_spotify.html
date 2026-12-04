@@ -36,6 +36,18 @@
               </div>
               <button class="btn btn-primary" id="spotifySubmitBtn" onclick="spotifySubmitCallback()" style="width:100%">Submit</button>
             </div>
+            <div class="field" style="margin-top:18px">
+              <label class="field-label">Accounts</label>
+              <div class="pg-list" id="spotifyAccountPills" role="radiogroup" aria-label="Spotify accounts"></div>
+              <div class="field-hint" style="margin-top:4px">Each slot keeps its own Spotify login. Tap a slot to make it the active account used by the player page and controls.</div>
+            </div>
+            <div class="field" style="margin-top:10px">
+              <label class="field-label">Active account name</label>
+              <div style="display:flex;gap:8px;align-items:center">
+                <input type="text" class="input sm" id="spotifyAccountLabel" maxlength="23" placeholder="e.g. Lounge">
+                <button type="button" class="btn btn-outline sm" onclick="spotifyRenameAccount()">Save</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -48,6 +60,14 @@
             <label class="field-label">Poll Interval (ms)</label>
             <input type="number" class="input" id="spotifyPollInterval" min="1000" max="30000" step="500" value="3000">
             <div class="field-hint">How often to check playback state (1000 &ndash; 30000 ms)</div>
+          </div>
+          <div class="field" style="margin-top:12px">
+            <label class="field-label">Playback device</label>
+            <select class="input sm" id="spotifyDeviceSelect" onchange="spotifySelectDevice()"></select>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <button type="button" class="btn btn-outline sm" onclick="spotifyRefreshDevices()">Refresh devices</button>
+            </div>
+            <div class="field-hint">Controls are sent to this Spotify Connect device. "Active device" follows whichever speaker or phone is currently playing.</div>
           </div>
           <div class="toggle-row">
             <span class="toggle-label">Minimal Mode</span>

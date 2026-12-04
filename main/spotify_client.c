@@ -23,6 +23,8 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "net_trace.h"
 
 static const char *TAG = "spotify_client";
@@ -51,99 +53,163 @@ static spotify_playback_t s_cached_playback;
 
 QueueHandle_t spotify_action_queue;
 
-/* Auth header buffer — allocated once from PSRAM to avoid 2.1KB stack usage
- * per API call. Safe: all Spotify API calls run on the single poll task. */
-static char *s_auth_header_buf = NULL;
+/* Player keep-alive slot + auth scratch, defined further down; the control
+ * path shares this one TLS session instead of opening a second one. */
+static SemaphoreHandle_t s_player_mutex;
+static http_fetch_conn_t *s_player_conn;
+static char *s_player_token_buf;
 #define AUTH_HEADER_BUF_SIZE 1100
+#define SPOTIFY_TOKEN_BUF_SIZE AUTH_HEADER_BUF_SIZE
+static void player_conn_destroy(void);
 
 // =============================================================================
 // Helpers
 // =============================================================================
 
-/**
- * Set the Authorization header on an existing HTTP client handle.
- * Returns ESP_OK if a valid token was obtained, ESP_FAIL otherwise.
- */
-static esp_err_t set_auth_header(esp_http_client_handle_t client)
+/* Target Spotify Connect device id ("" = whatever is currently active).
+ * Persisted to the shared "spotify" NVS namespace under "target_dev".
+ * Written by the httpd task and read by the poll task, so the string is
+ * guarded by a spinlock (NVS I/O happens outside the critical section). */
+static char s_target_device[64];
+static portMUX_TYPE s_target_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void load_target_device(void)
 {
-    /* Lazy-allocate PSRAM buffer on first use */
-    if (!s_auth_header_buf) {
-        s_auth_header_buf = heap_caps_malloc(AUTH_HEADER_BUF_SIZE, MALLOC_CAP_SPIRAM);
-        if (!s_auth_header_buf) {
-            ESP_LOGE(TAG, "Failed to allocate auth header buffer from PSRAM");
-            return ESP_FAIL;
+    char tmp[sizeof(s_target_device)];
+    tmp[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open("spotify", NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(tmp);
+        if (nvs_get_str(h, "target_dev", tmp, &len) != ESP_OK) {
+            tmp[0] = '\0';
         }
+        nvs_close(h);
     }
+    portENTER_CRITICAL(&s_target_mux);
+    memcpy(s_target_device, tmp, sizeof(s_target_device));
+    portEXIT_CRITICAL(&s_target_mux);
+}
 
-    /* Fetch token into the tail of the buffer, then prepend "Bearer " */
-    char *token_start = s_auth_header_buf + 7;  /* room for "Bearer " */
-    size_t token_max = AUTH_HEADER_BUF_SIZE - 7;
-    if (spotify_auth_get_access_token(token_start, token_max) != ESP_OK) {
-        ESP_LOGW(TAG, "No valid access token available");
-        return ESP_FAIL;
+esp_err_t spotify_client_set_target_device(const char *device_id)
+{
+    portENTER_CRITICAL(&s_target_mux);
+    snprintf(s_target_device, sizeof(s_target_device), "%s", device_id ? device_id : "");
+    portEXIT_CRITICAL(&s_target_mux);
+
+    char tmp[sizeof(s_target_device)];
+    spotify_client_get_target_device(tmp, sizeof(tmp));
+    nvs_handle_t h;
+    if (nvs_open("spotify", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_str(h, "target_dev", tmp);
+        nvs_commit(h);
+        nvs_close(h);
     }
-
-    /* Prepend "Bearer " in-place */
-    memcpy(s_auth_header_buf, "Bearer ", 7);
-    esp_http_client_set_header(client, "Authorization", s_auth_header_buf);
+    ESP_LOGI(TAG, "Spotify control target: %s", tmp[0] ? tmp : "(active device)");
     return ESP_OK;
 }
 
+void spotify_client_get_target_device(char *buf, size_t buf_size)
+{
+    if (!buf || buf_size == 0) return;
+    portENTER_CRITICAL(&s_target_mux);
+    snprintf(buf, buf_size, "%s", s_target_device);
+    portEXIT_CRITICAL(&s_target_mux);
+}
+
 /**
- * Send an HTTP request with an empty body and Bearer auth.
- * Used for playback control endpoints (play, pause, next, previous).
+ * Send a playback control request over the SAME keep-alive slot the poll uses.
+ * Sharing one TLS session is deliberate: internal DMA-capable RAM cannot hold a
+ * second concurrent TLS context alongside the SDIO WiFi buffers, and a control
+ * press must not force a fresh handshake.
  *
- * @param url     Full API URL
- * @param method  HTTP_METHOD_PUT or HTTP_METHOD_POST
+ * @param path   API path after /me/player, e.g. "/play" or "" for the player
+ * @param method esp_http_client_method_t (HTTP_METHOD_PUT / HTTP_METHOD_POST)
+ * @param json   optional small JSON body; NULL = empty body
+ * @param use_target  true = append ?device_id=<target> when a target is set
  * @return ESP_OK on 2xx response, ESP_FAIL otherwise
  */
-static esp_err_t send_control_request(const char *url, esp_http_client_method_t method)
+static esp_err_t send_control_request(const char *path, int method,
+                                      const char *json, bool use_target)
 {
-    esp_http_client_config_t http_cfg = {
-        .url = url,
-        .method = method,
+    if (!s_player_mutex) return ESP_FAIL;
+    if (xSemaphoreTake(s_player_mutex, portMAX_DELAY) != pdTRUE) return ESP_FAIL;
+
+    esp_err_t ret = ESP_FAIL;
+
+    if (!s_player_conn) {
+        s_player_conn = http_fetch_conn_create();
+        if (!s_player_conn) {
+            ESP_LOGE(TAG, "Failed to create control connection slot");
+            goto unlock;
+        }
+    }
+    if (!s_player_token_buf) {
+        s_player_token_buf = heap_caps_malloc(SPOTIFY_TOKEN_BUF_SIZE, MALLOC_CAP_SPIRAM);
+        if (!s_player_token_buf) {
+            ESP_LOGE(TAG, "Failed to allocate control token buffer");
+            goto unlock;
+        }
+    }
+    if (spotify_auth_get_access_token(s_player_token_buf, SPOTIFY_TOKEN_BUF_SIZE) != ESP_OK) {
+        goto unlock;
+    }
+
+    char url[384];
+    int n;
+    char target[sizeof(s_target_device)];
+    spotify_client_get_target_device(target, sizeof(target));
+    if (use_target && target[0]) {
+        n = snprintf(url, sizeof(url), "%s%s?device_id=%s",
+                     SPOTIFY_API_BASE, path ? path : "", target);
+    } else {
+        n = snprintf(url, sizeof(url), "%s%s", SPOTIFY_API_BASE, path ? path : "");
+    }
+    if (n <= 0 || n >= (int)sizeof(url)) {
+        ESP_LOGW(TAG, "Control URL truncated");
+        goto unlock;
+    }
+
+    int status = 0;
+    http_fetch_opts_t opts = {
+        .use_tls_bundle = true,
         .timeout_ms = SPOTIFY_HTTP_TIMEOUT_MS,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .keep_alive_enable = false,
+        .max_attempts = 1,
+        .max_response_bytes = 1024,
+        .bearer_token = s_player_token_buf,
+        .conn = s_player_conn,
+        .status_out = &status,
+        .method = method,
+        .post_body = json,
+        .content_type = "application/json",
     };
 
-    esp_http_client_handle_t client = esp_http_client_init(&http_cfg);
-    if (!client) {
-        ESP_LOGE(TAG, "Failed to init HTTP client for %s", url);
-        return ESP_FAIL;
-    }
-
-    if (set_auth_header(client) != ESP_OK) {
-        esp_http_client_cleanup(client);
-        return ESP_FAIL;
-    }
-
-    /* Set content length to 0 — empty body */
-    esp_http_client_set_header(client, "Content-Length", "0");
-
+    char *body = NULL;
+    size_t body_len = 0;
     net_ev_note(pcTaskGetName(NULL));
-    esp_err_t err = esp_http_client_perform(client);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "HTTP request failed for %s: %s", url, esp_err_to_name(err));
-        esp_http_client_cleanup(client);
-        return ESP_FAIL;
-    }
+    esp_err_t err = http_fetch_text(url, &opts, &body, &body_len);
+    if (body) heap_caps_free(body);
 
-    int status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
-
-    if (status >= 200 && status < 300) {
+    if (err == ESP_OK && status >= 200 && status < 300) {
         ESP_LOGD(TAG, "Control request OK: %s → %d", url, status);
-        return ESP_OK;
-    }
-
-    if (status == 401) {
+        ret = ESP_OK;
+    } else if (status == 401) {
         ESP_LOGW(TAG, "HTTP 401 for %s — invalidating token", url);
         spotify_auth_invalidate_token();
+        player_conn_destroy();
+    } else if (status == 404 && use_target && target[0]) {
+        /* The chosen device disappeared; fall back to the active device so the
+         * next press still works instead of failing forever. */
+        ESP_LOGW(TAG, "Target device %s not found — clearing target", target);
+        spotify_client_set_target_device("");
     } else {
-        ESP_LOGW(TAG, "Control request failed: %s → HTTP %d", url, status);
+        ESP_LOGW(TAG, "Control request failed: %s → HTTP %d (%s)", url, status,
+                 esp_err_to_name(err));
+        if (err != ESP_OK) player_conn_destroy();
     }
-    return ESP_FAIL;
+
+unlock:
+    xSemaphoreGive(s_player_mutex);
+    return ret;
 }
 
 // =============================================================================
@@ -153,7 +219,6 @@ static esp_err_t send_control_request(const char *url, esp_http_client_method_t 
 /* Guards s_player_conn and s_player_shutdown. Held for the full lifetime of
  * any player/album-art HTTP request so spotify_client_prepare_shutdown can
  * guarantee no request is in flight before it destroys the handle. */
-static SemaphoreHandle_t s_player_mutex;
 static bool s_player_shutdown = false;
 
 void spotify_client_init(void)
@@ -162,6 +227,7 @@ void spotify_client_init(void)
     s_player_mutex = xSemaphoreCreateMutex();
     memset(&s_cached_playback, 0, sizeof(s_cached_playback));
     spotify_action_queue = xQueueCreate(4, sizeof(spotify_action_t));
+    load_target_device();
     ESP_LOGI(TAG, "Spotify client initialized");
 }
 
@@ -172,14 +238,13 @@ void spotify_client_init(void)
 /* Persistent keep-alive slot for the currently-playing endpoint. http_fetch's
  * conn owns the underlying esp_http_client handle and its own stale/dead
  * keep-alive reconnect-once logic (mirrors the hand-rolled retry this used
- * to do here directly). */
-static http_fetch_conn_t *s_player_conn = NULL;
+ * to do here directly). Shared by the poll GET and the playback controls. */
+/* s_player_conn is declared near the top (control path shares it). */
 
 /* PSRAM buffer for the raw access token passed to http_fetch's bearer_token
  * option (http_fetch prepends "Bearer " itself, so no prefix room needed
  * here, unlike s_auth_header_buf above). Lazy-allocated on first use. */
-static char *s_player_token_buf = NULL;
-#define SPOTIFY_TOKEN_BUF_SIZE AUTH_HEADER_BUF_SIZE
+/* s_player_token_buf / SPOTIFY_TOKEN_BUF_SIZE declared near the top. */
 
 /* Caller must hold s_player_mutex. */
 static void player_conn_destroy(void)
@@ -409,22 +474,97 @@ void spotify_client_get_cached_playback(spotify_playback_t *out)
 
 esp_err_t spotify_client_play(void)
 {
-    return send_control_request(SPOTIFY_API_BASE "/play", HTTP_METHOD_PUT);
+    return send_control_request("/play", HTTP_METHOD_PUT, NULL, true);
 }
 
 esp_err_t spotify_client_pause(void)
 {
-    return send_control_request(SPOTIFY_API_BASE "/pause", HTTP_METHOD_PUT);
+    return send_control_request("/pause", HTTP_METHOD_PUT, NULL, true);
 }
 
 esp_err_t spotify_client_next(void)
 {
-    return send_control_request(SPOTIFY_API_BASE "/next", HTTP_METHOD_POST);
+    return send_control_request("/next", HTTP_METHOD_POST, NULL, true);
 }
 
 esp_err_t spotify_client_previous(void)
 {
-    return send_control_request(SPOTIFY_API_BASE "/previous", HTTP_METHOD_POST);
+    return send_control_request("/previous", HTTP_METHOD_POST, NULL, true);
+}
+
+esp_err_t spotify_client_transfer(const char *device_id)
+{
+    if (!device_id || !device_id[0]) return ESP_ERR_INVALID_ARG;
+    char body[160];
+    snprintf(body, sizeof(body), "{\"device_ids\":[\"%s\"],\"play\":true}", device_id);
+    esp_err_t err = send_control_request("", HTTP_METHOD_PUT, body, false);
+    if (err == ESP_OK) spotify_client_set_target_device(device_id);
+    return err;
+}
+
+esp_err_t spotify_client_get_devices_json(char **out_json, size_t *out_len)
+{
+    if (!out_json || !out_len) return ESP_ERR_INVALID_ARG;
+    *out_json = NULL;
+    *out_len = 0;
+    if (!s_player_mutex) return ESP_FAIL;
+
+    /* Share the player keep-alive slot for the same reason controls do: one
+     * TLS session at a time, so a config-page listing cannot race the poll
+     * task's connection or exhaust internal DMA. */
+    if (xSemaphoreTake(s_player_mutex, portMAX_DELAY) != pdTRUE) return ESP_FAIL;
+
+    esp_err_t ret = ESP_FAIL;
+
+    if (!s_player_conn) {
+        s_player_conn = http_fetch_conn_create();
+        if (!s_player_conn) {
+            ESP_LOGE(TAG, "Failed to create connection slot for devices");
+            goto unlock;
+        }
+    }
+    if (!s_player_token_buf) {
+        s_player_token_buf = heap_caps_malloc(SPOTIFY_TOKEN_BUF_SIZE, MALLOC_CAP_SPIRAM);
+        if (!s_player_token_buf) {
+            ESP_LOGE(TAG, "Failed to allocate token buffer for devices");
+            goto unlock;
+        }
+    }
+    if (spotify_auth_get_access_token(s_player_token_buf, SPOTIFY_TOKEN_BUF_SIZE) != ESP_OK) {
+        goto unlock;
+    }
+
+    int status = 0;
+    http_fetch_opts_t opts = {
+        .use_tls_bundle = true,
+        .timeout_ms = SPOTIFY_HTTP_TIMEOUT_MS,
+        .max_attempts = 1,
+        .max_response_bytes = 8192,
+        .bearer_token = s_player_token_buf,
+        .conn = s_player_conn,
+        .status_out = &status,
+    };
+    char *body = NULL;
+    size_t len = 0;
+    esp_err_t err = http_fetch_text(SPOTIFY_API_BASE "/devices", &opts, &body, &len);
+
+    if (err != ESP_OK || status != 200 || !body) {
+        if (body) heap_caps_free(body);
+        if (status == 401) {
+            spotify_auth_invalidate_token();
+            player_conn_destroy();
+        } else if (err != ESP_OK) {
+            player_conn_destroy();
+        }
+        goto unlock;
+    }
+    *out_json = body;
+    *out_len = len;
+    ret = ESP_OK;
+
+unlock:
+    xSemaphoreGive(s_player_mutex);
+    return ret;
 }
 
 // =============================================================================

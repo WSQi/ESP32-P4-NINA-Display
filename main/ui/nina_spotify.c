@@ -20,6 +20,7 @@
 #include "themes.h"
 #include "app_config.h"
 #include "spotify_auth.h"
+#include "tasks.h"
 #include "nina_empty_state.h"
 #include "image_red_remap.h"
 
@@ -828,6 +829,7 @@ static void play_pause_click_cb(lv_event_t *e)
     lv_event_stop_bubbling(e);
     spotify_action_t action = is_playing ? SPOTIFY_ACTION_PAUSE : SPOTIFY_ACTION_PLAY;
     xQueueSend(spotify_action_queue, &action, 0); /* Don't block LVGL thread */
+    spotify_kick_poll();
 
     /* Toggle local state immediately for responsive UI */
     is_playing = !is_playing;
@@ -842,6 +844,7 @@ static void prev_click_cb(lv_event_t *e)
     lv_event_stop_bubbling(e);
     spotify_action_t action = SPOTIFY_ACTION_PREV;
     xQueueSend(spotify_action_queue, &action, 0);
+    spotify_kick_poll();
 }
 
 static void next_click_cb(lv_event_t *e)
@@ -849,6 +852,7 @@ static void next_click_cb(lv_event_t *e)
     lv_event_stop_bubbling(e);
     spotify_action_t action = SPOTIFY_ACTION_NEXT;
     xQueueSend(spotify_action_queue, &action, 0);
+    spotify_kick_poll();
 }
 
 /* ── Public API: update ──────────────────────────────────────────────── */

@@ -77,6 +77,21 @@ esp_err_t spotify_client_next(void);
 esp_err_t spotify_client_previous(void);
 
 /**
+ * Fetch GET /me/player/devices and copy the raw JSON body into a PSRAM buffer.
+ * Caller frees *out_json with heap_caps_free(). Used by the web device picker.
+ */
+esp_err_t spotify_client_get_devices_json(char **out_json, size_t *out_len);
+
+/** Select the Spotify Connect device controls target ("" = active device). */
+esp_err_t spotify_client_set_target_device(const char *device_id);
+
+/** Copy the target device id ("" = active device). */
+void spotify_client_get_target_device(char *buf, size_t buf_size);
+
+/** Transfer playback to @p device_id (PUT /me/player) and make it the target. */
+esp_err_t spotify_client_transfer(const char *device_id);
+
+/**
  * Fetch album art JPEG from the given URL.
  * @param url       HTTPS URL of album art (from spotify_playback_t.album_art_url)
  * @param out_buf   Receives heap_caps_malloc'd JPEG buffer (caller frees with free())

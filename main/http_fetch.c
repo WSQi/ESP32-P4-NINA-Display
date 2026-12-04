@@ -140,7 +140,15 @@ static void apply_headers(esp_http_client_handle_t client, const http_fetch_opts
      * handle needs re-arming for this request, and a reused handle would
      * otherwise carry the previous request's method. Setting it explicitly in
      * both directions keeps a POST from leaking onto the next GET. */
-    esp_http_client_set_method(client, opts->post_body ? HTTP_METHOD_POST : HTTP_METHOD_GET);
+    esp_http_client_method_t method = opts->method
+        ? (esp_http_client_method_t)opts->method
+        : (opts->post_body ? HTTP_METHOD_POST : HTTP_METHOD_GET);
+    esp_http_client_set_method(client, method);
+    /* A previous body-less PUT/POST left an explicit "Content-Length: 0" on
+     * this reused handle. Drop it before re-arming: a body-carrying POST gets
+     * its length from esp_http_client_open(), and a GET must not carry one at
+     * all. Re-added below only for the body-less non-GET case. */
+    esp_http_client_delete_header(client, "Content-Length");
     if (opts->post_body) {
         set_header_checked(client, "Content-Type",
                            opts->content_type ? opts->content_type : "application/json");
@@ -149,6 +157,11 @@ static void apply_headers(esp_http_client_handle_t client, const http_fetch_opts
          * on its own: drop a Content-Type left behind by a previous POST on this
          * keep-alive handle so it cannot ride along on this GET. */
         esp_http_client_delete_header(client, "Content-Type");
+        if (method != HTTP_METHOD_GET) {
+            /* A body-less PUT/POST/DELETE still needs an explicit zero length
+             * (Spotify's player controls reject a chunked/absent length). */
+            set_header_checked(client, "Content-Length", "0");
+        }
     }
     if (opts->host_header) {
         /* Re-assert on every call: a reused keep-alive handle may have served

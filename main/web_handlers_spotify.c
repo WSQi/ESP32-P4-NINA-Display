@@ -241,6 +241,132 @@ esp_err_t spotify_status_get_handler(httpd_req_t *req)
 }
 
 /**
+ * @brief GET /api/spotify/devices — proxy GET /me/player/devices for the picker.
+ */
+esp_err_t spotify_devices_get_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    char *json = NULL;
+    size_t len = 0;
+    if (spotify_client_get_devices_json(&json, &len) != ESP_OK || !json) {
+        httpd_resp_set_status(req, "502 Bad Gateway");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Could not list Spotify devices\"}", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
+
+    /* Wrap the device array with the currently selected target so the picker
+     * can show it without a second request. */
+    cJSON *dev_root = cJSON_Parse(json);
+    heap_caps_free(json);
+    cJSON *wrap = cJSON_CreateObject();
+    if (!wrap) {
+        if (dev_root) cJSON_Delete(dev_root);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    char target[64];
+    spotify_client_get_target_device(target, sizeof(target));
+    cJSON_AddStringToObject(wrap, "target_device", target);
+    if (dev_root) {
+        cJSON_AddItemToObject(wrap, "devices", dev_root);
+    } else {
+        cJSON_AddArrayToObject(wrap, "devices");
+    }
+    return send_json_response(req, wrap);
+}
+
+/**
+ * @brief POST /api/spotify/device — {device_id:"..."} selects the control
+ *        target ("" = active device) and, when non-empty, transfers playback.
+ */
+esp_err_t spotify_device_post_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *root = receive_json_body(req, CONFIG_MAX_PAYLOAD);
+    if (root == NULL) return ESP_OK;
+
+    cJSON *id_item = cJSON_GetObjectItem(root, "device_id");
+    const char *id = (cJSON_IsString(id_item) && id_item->valuestring) ? id_item->valuestring : "";
+    /* Only record the target here; the actual transfer happens implicitly on
+     * the next play command (?device_id=), which runs on the poll task so this
+     * handler never races the shared keep-alive connection. */
+    spotify_client_set_target_device(id);
+    cJSON_Delete(root);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+/**
+ * @brief GET /api/spotify/accounts — enumerate account slots.
+ */
+esp_err_t spotify_accounts_get_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    cJSON_AddNumberToObject(root, "active", spotify_auth_get_active_slot());
+    cJSON *arr = cJSON_AddArrayToObject(root, "accounts");
+    int count = spotify_auth_account_count();
+    for (int i = 0; arr && i < count; i++) {
+        char label[32];
+        spotify_auth_get_slot_label(i, label, sizeof(label));
+        cJSON *o = cJSON_CreateObject();
+        if (!o) break;
+        cJSON_AddNumberToObject(o, "slot", i);
+        cJSON_AddStringToObject(o, "label", label);
+        cJSON_AddBoolToObject(o, "authorized", spotify_auth_slot_authorized(i));
+        cJSON_AddItemToArray(arr, o);
+    }
+    return send_json_response(req, root);
+}
+
+/**
+ * @brief POST /api/spotify/account — {slot:N[, label:"..."]} switches the
+ *        active Spotify account (and optionally renames the slot).
+ */
+esp_err_t spotify_account_post_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *root = receive_json_body(req, CONFIG_MAX_PAYLOAD);
+    if (root == NULL) return ESP_OK;
+
+    cJSON *slot_item = cJSON_GetObjectItem(root, "slot");
+    int slot = cJSON_IsNumber(slot_item) ? slot_item->valueint : -1;
+    if (slot < 0 || slot >= spotify_auth_account_count()) {
+        cJSON_Delete(root);
+        return send_400(req, "Invalid account slot");
+    }
+
+    cJSON *label_item = cJSON_GetObjectItem(root, "label");
+    if (cJSON_IsString(label_item) && label_item->valuestring && label_item->valuestring[0]) {
+        char lbl[24];
+        snprintf(lbl, sizeof(lbl), "%.23s", label_item->valuestring);
+        spotify_auth_set_slot_label(slot, lbl);
+    }
+    cJSON_Delete(root);
+
+    esp_err_t err = spotify_auth_switch_slot(slot);
+    if (err == ESP_OK) {
+        spotify_kick_poll();
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) {
+        httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
+    } else {
+        httpd_resp_send(req, "{\"success\":false,\"error\":\"Could not switch account\"}", HTTPD_RESP_USE_STRLEN);
+    }
+    return ESP_OK;
+}
+
+/**
  * @brief POST /api/spotify/control — accepts {action: "play"/"pause"/"next"/"previous"},
  *        calls the corresponding spotify_client function.
  */

@@ -67,6 +67,12 @@ typedef struct {
 
 typedef struct {
     int timeout_ms;             /**< 0 -> 8000 */
+    int method;                 /**< 0 = auto (GET, or POST when post_body is set);
+                                  * otherwise an esp_http_client_method_t value
+                                  * (e.g. 3 = PUT, 4 = PATCH, 5 = DELETE). Lets a
+                                  * caller send PUT/POST controls over the same
+                                  * keep-alive slot it uses for GET, so only one
+                                  * TLS session is ever open. */
     bool use_tls_bundle;        /**< true -> esp_crt_bundle_attach (HTTPS cert validation) */
     int max_redirects;          /**< 0 = don't follow redirects */
     int max_attempts;           /**< 0 -> 1 (no retry) */
