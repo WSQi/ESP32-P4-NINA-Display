@@ -316,6 +316,15 @@ Up to three Spotify accounts can be linked. Slots keep their own login and only 
   </tr>
 </table>
 
+<table align="center">
+  <tr>
+    <td align="center"><img src="images/spotify_admin.jpg" alt="Spotify settings: account slots and playback-device picker" width="640"></td>
+  </tr>
+  <tr>
+    <td align="center"><em>Settings &mdash; Pages &gt; Spotify: account slots and playback-device targeting (example data)</em></td>
+  </tr>
+</table>
+
 ---
 
 ### AllSky
