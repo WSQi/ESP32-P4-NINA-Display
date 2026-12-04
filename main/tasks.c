@@ -1505,6 +1505,8 @@ void fetch_worker_task(void *arg) {
 // guard makes the whole block idempotent regardless.
 // =============================================================================
 
+static void upstream_ensure_task_running(void);
+
 static void ensure_network_stack(void) {
     static bool s_net_stack_started = false;
     if (s_net_stack_started) {
@@ -1579,11 +1581,77 @@ static void ensure_network_stack(void) {
     if (s_fetch_queue && s_fetch_result_queue) {
         psram_task_spawn(fetch_worker_task, "fetch_wk", 12288, NULL, 4, 0);  /* jpeg_decode_rgb565 wants ~10 KB headroom */
     }
+    upstream_ensure_task_running();
 }
 
 // =============================================================================
 // UI Coordinator Task — fast loop, never blocks on HTTP data polling
 // =============================================================================
+
+/* The original repository is checked for notification only. Its release asset
+ * is never installed: the OTA source is this fork's release list. */
+static void notify_upstream_update(void)
+{
+    github_release_info_t *rel = heap_caps_calloc(1, sizeof(github_release_info_t),
+                                                  MALLOC_CAP_SPIRAM);
+    if (!rel) return;
+    ota_check_result_t chk = ota_github_check_upstream(
+        ota_github_get_upstream_base_version(), rel);
+    if (chk == OTA_CHECK_UPDATE_AVAILABLE && rel->tag[0]) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Upstream %s available - merge and rebuild", rel->tag);
+        ESP_LOGI(TAG, "Upstream newer release available: %s", rel->tag);
+        nina_toast_show(TOAST_INFO, msg);
+    }
+    heap_caps_free(rel);
+}
+
+#define UPSTREAM_CHECK_PERIOD_MS (24LL * 3600LL * 1000LL)
+
+/* Low-priority periodic upstream check. The boot path already checks once; this
+ * keeps a long-running device informed without delaying boot or the UI. It
+ * skips while OTA is in progress and while a NINA WebSocket owns the TLS/DMA
+ * budget, then waits for the next daily slot. */
+static void upstream_check_task(void *arg)
+{
+    (void)arg;
+    xEventGroupWaitBits(s_wifi_event_group, WIFI_CONNECTED_BIT,
+                        pdFALSE, pdFALSE, portMAX_DELAY);
+
+    for (;;) {
+        /* One-hour chunks keep the FreeRTOS tick conversion comfortably below
+         * its wrap point even if the tick rate changes. */
+        for (int hour = 0; hour < 24; hour++) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3600u * 1000u));
+        }
+        if (!app_config_get()->auto_update_check) continue;
+        if (atomic_load(&ota_in_progress)) continue;
+
+        bool ws_busy = false;
+        for (int i = 0; i < MAX_NINA_INSTANCES; i++) {
+            if (nina_connection_is_ws_connected(i)) {
+                ws_busy = true;
+                break;
+            }
+        }
+        if (ws_busy ||
+            spotify_page_active || ha_page_active || allsky_page_active ||
+            json_page_active || octoprint_page_active || adsb_page_active) {
+            ESP_LOGI(TAG, "Skipping daily upstream check while a TLS-using page is active");
+            continue;
+        }
+        notify_upstream_update();
+    }
+}
+
+static TaskHandle_t s_upstream_task_handle = NULL;
+static portMUX_TYPE s_upstream_spawn_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void upstream_ensure_task_running(void)
+{
+    psram_task_ensure(&s_upstream_task_handle, &s_upstream_spawn_mux,
+                      upstream_check_task, "upstream", 12288, NULL, 2, 0);
+}
 
 void data_update_task(void *arg) {
     data_task_handle = xTaskGetCurrentTaskHandle();
@@ -1779,6 +1847,9 @@ void data_update_task(void *arg) {
                 ESP_LOGW(TAG, "Boot firmware update check failed (network/GitHub); will retry next check");
             } else {
                 ESP_LOGI(TAG, "No firmware update available");
+            }
+            if (chk == OTA_CHECK_UP_TO_DATE) {
+                notify_upstream_update();
             }
             heap_caps_free(rel);
         }
@@ -2297,6 +2368,9 @@ main_loop:
                     while (nina_ota_prompt_visible()) {
                         vTaskDelay(pdMS_TO_TICKS(200));
                     }
+                }
+                if (chk == OTA_CHECK_UP_TO_DATE) {
+                    notify_upstream_update();
                 }
                 heap_caps_free(rel);
             }

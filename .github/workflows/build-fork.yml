@@ -1,0 +1,286 @@
+name: Build Fork Firmware
+
+# Builds this fork's installable firmware. Upstream releases are never built or
+# published here; the firmware's update checker only uses this repository's
+# releases for OTA and treats the original repository as notification-only.
+#
+# A tag push like v2.0.31-fork.1 publishes a stable GitHub release with the OTA
+# assets. A branch push or manual run only uploads workflow artifacts, so
+# ordinary development does not create release noise.
+#
+# Requires a self-hosted runner with ESP-IDF v5.5.2 at ~/esp/esp-idf and tools
+# at ~/esp/tools, matching the other build workflows in this repository.
+
+on:
+  push:
+    branches: [feat/ha-custom-dashboard]
+    tags: ['v*-fork.*']
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'images/**'
+      - 'tests/**'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+
+env:
+  IDF_VERSION: v5.5.2
+  IDF_TARGET: esp32p4
+  CCACHE_DIR: /opt/actions-runner-esp32/.ccache
+  CCACHE_MAXSIZE: 1G
+  CCACHE_COMPRESSLEVEL: 6
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    name: Host tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Configure host test project
+        run: cmake -S test/host -B build_host
+
+      - name: Build host tests
+        run: cmake --build build_host
+
+      - name: Run host tests
+        run: ctest --test-dir build_host --output-on-failure
+
+  build:
+    name: Build fork images
+    needs: tests
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          clean: false
+
+      - name: Restore tracked files
+        run: git checkout --force HEAD -- .
+
+      - name: Check for skip CI
+        id: check_skip
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%B)
+          if echo "$COMMIT_MSG" | grep -qi '\[skip ci\]'; then
+            echo "Skipping CI due to [skip ci] in commit message"
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Read version and release tag
+        if: steps.check_skip.outputs.skip != 'true'
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(cat version.txt | tr -d '[:space:]')
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            PUBLISH=true
+          else
+            TAG="v${VERSION}-fork.${{ github.run_number }}"
+            PUBLISH=false
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "short_sha=$SHORT_SHA" >> $GITHUB_OUTPUT
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "publish=$PUBLISH" >> $GITHUB_OUTPUT
+
+      - name: Read upstream base
+        if: steps.check_skip.outputs.skip != 'true'
+        id: upstream
+        shell: bash
+        run: |
+          # The base is the upstream release this fork has actually merged,
+          # tracked in upstream_base.txt. Do not substitute the latest upstream
+          # main here: a fork built from older code must still be told that
+          # upstream has moved on.
+          BASE=$(tr -d '[:space:]' < upstream_base.txt)
+          echo "base=$BASE" >> $GITHUB_OUTPUT
+          echo "Upstream base: $BASE"
+
+      - name: Export embedded version overrides
+        if: steps.check_skip.outputs.skip != 'true'
+        run: |
+          echo "BUILD_GIT_TAG_OVERRIDE=${{ steps.version.outputs.tag }}" >> $GITHUB_ENV
+          echo "BUILD_UPSTREAM_BASE_TAG_OVERRIDE=${{ steps.upstream.outputs.base }}" >> $GITHUB_ENV
+
+      - name: Set ESP-IDF paths
+        if: steps.check_skip.outputs.skip != 'true'
+        run: |
+          echo "IDF_PATH=$HOME/esp/esp-idf" >> $GITHUB_ENV
+          echo "IDF_TOOLS_PATH=$HOME/esp/tools" >> $GITHUB_ENV
+
+      - name: Ensure ESP-IDF ${{ env.IDF_VERSION }} is installed
+        if: steps.check_skip.outputs.skip != 'true'
+        run: |
+          if [ -f "$IDF_PATH/export.sh" ]; then
+            INSTALLED_VERSION=$(git -C "$IDF_PATH" describe --tags --exact-match 2>/dev/null || echo "")
+            if [ -z "$INSTALLED_VERSION" ] && [ -f "$IDF_PATH/version.txt" ]; then
+              INSTALLED_VERSION="v$(cat "$IDF_PATH/version.txt" | tr -d '[:space:]')"
+            fi
+            echo "ESP-IDF found: ${INSTALLED_VERSION:-unknown}"
+            if [ "$INSTALLED_VERSION" = "$IDF_VERSION" ]; then
+              echo "Correct version already installed. Skipping."
+              exit 0
+            else
+              echo "Version mismatch ($INSTALLED_VERSION != $IDF_VERSION). Reinstalling..."
+              rm -rf "$IDF_PATH"
+              rm -rf "$IDF_TOOLS_PATH"
+            fi
+          fi
+
+          echo "Installing ESP-IDF $IDF_VERSION..."
+          echo "::group::Clone ESP-IDF $IDF_VERSION"
+          mkdir -p "$(dirname "$IDF_PATH")" "$(dirname "$IDF_TOOLS_PATH")"
+          git clone --branch "$IDF_VERSION" --depth 1 --recursive \
+            https://github.com/espressif/esp-idf.git "$IDF_PATH"
+          echo "::endgroup::"
+          echo "::group::Install ESP-IDF tools for $IDF_TARGET"
+          "$IDF_PATH/install.sh" "$IDF_TARGET"
+          echo "::endgroup::"
+          echo "ESP-IDF $IDF_VERSION installation complete."
+
+      - name: Setup ccache
+        if: steps.check_skip.outputs.skip != 'true'
+        run: |
+          if ! command -v ccache &>/dev/null; then
+            echo "Installing ccache..."
+            sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+          fi
+          echo "ccache version: $(ccache --version | head -1)"
+          ccache --zero-stats
+
+      - name: Clean build state
+        if: steps.check_skip.outputs.skip != 'true'
+        run: |
+          rm -rf build build_square build_round sdkconfig
+          echo "Removed family build directories and stale sdkconfig"
+
+      - name: Build project
+        if: steps.check_skip.outputs.skip != 'true'
+        env:
+          IDF_CCACHE_ENABLE: 1
+        run: |
+          . $IDF_PATH/export.sh
+          for FAMILY in square round; do
+            echo "=== building family: $FAMILY ==="
+            idf.py -B "build_${FAMILY}" \
+              -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.${FAMILY}" \
+              -DSDKCONFIG="build_${FAMILY}/sdkconfig" \
+              build
+          done
+
+      - name: Show ccache stats
+        if: steps.check_skip.outputs.skip != 'true'
+        run: ccache --show-stats
+
+      - name: Generate firmware binaries
+        if: steps.check_skip.outputs.skip != 'true'
+        run: |
+          . $IDF_PATH/export.sh
+          mkdir -p firmware
+
+          for FAMILY in square round; do
+            BDIR="build_${FAMILY}"
+            if [ "$FAMILY" = "round" ]; then PREFIX="nina-display-round"; else PREFIX="nina-display"; fi
+
+            APP_BIN=$(python3 -c "
+          import json
+          with open('${BDIR}/project_description.json') as f:
+              d = json.load(f)
+          print('${BDIR}/' + d['app_bin'])
+          ")
+            APP_ELF=$(python3 -c "
+          import json
+          with open('${BDIR}/project_description.json') as f:
+              d = json.load(f)
+          print('${BDIR}/' + d['app_elf'])
+          ")
+
+            python3 -m esptool --chip esp32p4 merge_bin \
+              --flash_mode dio \
+              --flash_size 32MB \
+              --flash_freq 80m \
+              -o "firmware/${PREFIX}-factory.bin" \
+              0x2000  "${BDIR}/bootloader/bootloader.bin" \
+              0x8000  "${BDIR}/partition_table/partition-table.bin" \
+              0x20000 "$APP_BIN"
+
+            cp "$APP_BIN" "firmware/${PREFIX}-ota.bin"
+            cp "$APP_ELF" "firmware/${PREFIX}.elf"
+
+            echo "${FAMILY} factory: $(du -h firmware/${PREFIX}-factory.bin | cut -f1)"
+            echo "${FAMILY} OTA:     $(du -h firmware/${PREFIX}-ota.bin | cut -f1)"
+          done
+
+      - name: Include network adapter firmware
+        if: steps.check_skip.outputs.skip != 'true'
+        run: |
+          if [ -f network_adapter.bin ]; then
+            cp network_adapter.bin firmware/
+            echo "Included network_adapter.bin"
+          fi
+
+      - name: Upload firmware artifacts
+        if: steps.check_skip.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-fork-${{ steps.version.outputs.tag }}
+          path: firmware/*
+          if-no-files-found: error
+
+      - name: Publish fork release
+        if: steps.check_skip.outputs.skip != 'true' && steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          BASE="${{ steps.upstream.outputs.base }}"
+
+          gh release delete "$TAG" --yes 2>/dev/null || true
+
+          cat > /tmp/fork-notes.md << EOF
+          Fork build from ${GITHUB_REF_NAME}. Installable OTA for this repository only.
+
+          Commit: ${GITHUB_SHA}
+          Upstream base: ${BASE}
+
+          ### Firmware Files
+          | File | Board | Description |
+          |------|-------|-------------|
+          | \`nina-display-factory.bin\` | ESP32-P4-WIFI6-Touch-LCD-4B (square, 720x720) | Full factory image (flash at 0x0000) |
+          | \`nina-display-ota.bin\` | ESP32-P4-WIFI6-Touch-LCD-4B (square, 720x720) | OTA update binary (upload via web UI) |
+          | \`nina-display.elf\` | ESP32-P4-WIFI6-Touch-LCD-4B (square, 720x720) | Firmware ELF (for decoding core dumps) |
+          | \`nina-display-round-factory.bin\` | ESP32-P4-WIFI6-Touch-LCD-3.4C (round, 800x800) and ESP32-P4-WIFI6-Touch-LCD-4C (round, 720x720) | Full factory image (flash at 0x0000) |
+          | \`nina-display-round-ota.bin\` | ESP32-P4-WIFI6-Touch-LCD-3.4C and ESP32-P4-WIFI6-Touch-LCD-4C | OTA update binary (upload via web UI) |
+          | \`nina-display-round.elf\` | ESP32-P4-WIFI6-Touch-LCD-3.4C and ESP32-P4-WIFI6-Touch-LCD-4C | Firmware ELF (for decoding core dumps) |
+
+          <!-- nina:full_erase=0 -->
+          EOF
+
+          ASSETS=(
+            firmware/nina-display-factory.bin
+            firmware/nina-display-ota.bin
+            firmware/nina-display.elf
+            firmware/nina-display-round-factory.bin
+            firmware/nina-display-round-ota.bin
+            firmware/nina-display-round.elf
+          )
+          if [ -f firmware/network_adapter.bin ]; then
+            ASSETS+=(firmware/network_adapter.bin)
+          fi
+
+          gh release create "$TAG" "${ASSETS[@]}" \
+            --target "$GITHUB_SHA" \
+            --title "Fork ${TAG}" \
+            --notes-file /tmp/fork-notes.md

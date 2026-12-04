@@ -151,6 +151,21 @@ void ota_github_reconcile_version(bool first_boot_new_image);
  */
 const char *ota_github_get_current_version(void);
 
+/**
+ * Base upstream release of this fork (e.g. "v2.0.30"). This is what the
+ * upstream notification compares against; it is NOT the fork's installable
+ * version.
+ */
+const char *ota_github_get_upstream_base_version(void);
+
+/**
+ * Check the ORIGINAL repository for a newer stable release than
+ * @p base_version. The result is notification-only: *out never carries an OTA
+ * asset URL and the caller must not offer to install it.
+ */
+ota_check_result_t ota_github_check_upstream(const char *base_version,
+                                             github_release_info_t *out);
+
 #ifdef __cplusplus
 }
 #endif

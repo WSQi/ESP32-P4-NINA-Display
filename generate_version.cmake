@@ -50,6 +50,30 @@ if(GIT_FOUND)
     )
 endif()
 
+# Upstream base tag: the original repository's release this fork was based on.
+# Used only to notify about upstream updates; the installable OTA target comes
+# from this fork's own releases. The tracked file names the upstream release the
+# fork has actually merged, so update it when merging upstream. CI may override
+# it for one-off builds.
+set(UPSTREAM_BASE_TAG "unknown")
+if(DEFINED ENV{BUILD_UPSTREAM_BASE_TAG_OVERRIDE} AND NOT "$ENV{BUILD_UPSTREAM_BASE_TAG_OVERRIDE}" STREQUAL "")
+    set(UPSTREAM_BASE_TAG "$ENV{BUILD_UPSTREAM_BASE_TAG_OVERRIDE}")
+elseif(EXISTS "${SRC_DIR}/upstream_base.txt")
+    file(STRINGS "${SRC_DIR}/upstream_base.txt" UPSTREAM_BASE_TAG LIMIT_COUNT 1)
+endif()
+
+if(UPSTREAM_BASE_TAG STREQUAL "unknown")
+    if(NOT GIT_TAG STREQUAL "unknown")
+        set(UPSTREAM_BASE_TAG "${GIT_TAG}")
+    else()
+        set(UPSTREAM_BASE_TAG "${PROJECT_VER}")
+    endif()
+endif()
+string(STRIP "${UPSTREAM_BASE_TAG}" UPSTREAM_BASE_TAG)
+if(UPSTREAM_BASE_TAG STREQUAL "")
+    set(UPSTREAM_BASE_TAG "unknown")
+endif()
+
 # Only writes the file if content actually changed
 configure_file(
     ${SRC_DIR}/main/build_version.h.in

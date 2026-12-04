@@ -739,6 +739,8 @@ esp_err_t version_get_handler(httpd_req_t *req)
     cJSON_AddStringToObject(root, "git_tag", BUILD_GIT_TAG);
     cJSON_AddStringToObject(root, "git_sha", BUILD_GIT_SHA);
     cJSON_AddStringToObject(root, "git_branch", BUILD_GIT_BRANCH);
+    cJSON_AddStringToObject(root, "upstream_base",
+                            ota_github_get_upstream_base_version());
 
     /* Board identity. The bench needs to tell a square build from a round one
      * without reading the console, and the web UI's circular preview masks
@@ -850,8 +852,11 @@ esp_err_t panel_post_handler(httpd_req_t *req)
 #define UPD_WORKER_STACK       12288
 
 static SemaphoreHandle_t s_upd_mutex = NULL;      /* guards the cache fields below */
-static github_release_info_t *s_upd_rel = NULL;   /* PSRAM; last release info */
+static github_release_info_t *s_upd_rel = NULL;   /* PSRAM; last fork release info */
 static ota_check_result_t s_upd_result = OTA_CHECK_ERROR;
+static github_release_info_t *s_upd_upstream_rel = NULL; /* PSRAM; notification only */
+static ota_check_result_t s_upd_upstream_result = OTA_CHECK_ERROR;
+static bool s_upd_upstream_ok = false;
 static int64_t s_upd_stamp_us = 0;                /* esp_timer_get_time() at completion */
 static bool s_upd_have_result = false;
 
@@ -892,6 +897,19 @@ static void update_check_worker(void *arg)
             ESP_LOGE(TAG, "Update check: no PSRAM for release info");
         }
 
+        /* Upstream notification is independent of the installable fork check:
+         * even if the fork check fails, still tell the user when the original
+         * project has a newer release. Never populate an install URL here. */
+        github_release_info_t *upstream_scratch =
+            heap_caps_calloc(1, sizeof(github_release_info_t), MALLOC_CAP_SPIRAM);
+        ota_check_result_t upstream_chk = OTA_CHECK_ERROR;
+        if (upstream_scratch) {
+            upstream_chk = ota_github_check_upstream(
+                ota_github_get_upstream_base_version(), upstream_scratch);
+        } else {
+            ESP_LOGE(TAG, "Update check: no PSRAM for upstream release info");
+        }
+
         /* Publish under the mutex. The long HTTPS call above ran outside it, so
          * a concurrent reader never waits on the network.
          *
@@ -903,6 +921,15 @@ static void update_check_worker(void *arg)
         if (scratch && s_upd_rel) {
             memcpy(s_upd_rel, scratch, sizeof(*s_upd_rel));
         }
+        if (upstream_scratch && s_upd_upstream_rel) {
+            memcpy(s_upd_upstream_rel, upstream_scratch,
+                   sizeof(*s_upd_upstream_rel));
+            s_upd_upstream_result = upstream_chk;
+            s_upd_upstream_ok = true;
+        } else {
+            s_upd_upstream_result = OTA_CHECK_ERROR;
+            s_upd_upstream_ok = false;
+        }
         s_upd_result = chk;
         s_upd_stamp_us = esp_timer_get_time();
         s_upd_have_result = true;
@@ -912,6 +939,9 @@ static void update_check_worker(void *arg)
         if (scratch) {
             heap_caps_free(scratch);
         }
+        if (upstream_scratch) {
+            heap_caps_free(upstream_scratch);
+        }
         ESP_LOGI(TAG, "Async update check finished (result=%d)", (int)chk);
     }
 }
@@ -919,6 +949,24 @@ static void update_check_worker(void *arg)
 /* Serialise the cached result into `root`. Caller must hold s_upd_mutex. */
 static void upd_cache_to_json(cJSON *root)
 {
+    cJSON_AddStringToObject(root, "upstream_base_version",
+                            ota_github_get_upstream_base_version());
+    if (s_upd_upstream_ok &&
+        s_upd_upstream_result == OTA_CHECK_UPDATE_AVAILABLE && s_upd_upstream_rel) {
+        cJSON_AddBoolToObject(root, "upstream_update_available", true);
+        cJSON_AddStringToObject(root, "upstream_tag", s_upd_upstream_rel->tag);
+        cJSON_AddStringToObject(root, "upstream_summary", s_upd_upstream_rel->summary);
+    } else {
+        cJSON_AddBoolToObject(root, "upstream_update_available", false);
+        if (s_upd_upstream_ok && s_upd_upstream_result == OTA_CHECK_RATE_LIMITED) {
+            cJSON_AddStringToObject(root, "upstream_error",
+                                    "Upstream check hit the GitHub rate limit.");
+        } else if (s_upd_upstream_ok && s_upd_upstream_result == OTA_CHECK_ERROR) {
+            cJSON_AddStringToObject(root, "upstream_error",
+                                    "Could not reach the upstream repository.");
+        }
+    }
+
     if (s_upd_result == OTA_CHECK_UPDATE_AVAILABLE && s_upd_rel) {
         cJSON_AddBoolToObject(root, "update_available", true);
         cJSON_AddStringToObject(root, "tag", s_upd_rel->tag);
@@ -955,6 +1003,14 @@ esp_err_t check_update_json_handler(httpd_req_t *req)
     if (!s_upd_rel) {
         s_upd_rel = heap_caps_calloc(1, sizeof(github_release_info_t), MALLOC_CAP_SPIRAM);
         if (!s_upd_rel) {
+            httpd_resp_send_500(req);
+            return ESP_FAIL;
+        }
+    }
+    if (!s_upd_upstream_rel) {
+        s_upd_upstream_rel = heap_caps_calloc(1, sizeof(github_release_info_t),
+                                              MALLOC_CAP_SPIRAM);
+        if (!s_upd_upstream_rel) {
             httpd_resp_send_500(req);
             return ESP_FAIL;
         }

@@ -228,13 +228,14 @@
 
       <div class="card">
         <div class="card-title"><span class="card-title-label">Firmware <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
-        <div class="help-popover"><div class="help-popover-title">Firmware and updates</div><p>The info grid is read-only build detail: running version and build date, the ESP-IDF version, and the exact release version. Updates are pulled from GitHub releases; the device keeps the previous firmware so a failed or bad update can roll back automatically.</p><p>Check for updates on boot queries GitHub at startup. Update channel selects which releases qualify: Stable only ignores pre-releases, Include pre-releases also offers beta builds. Check for Updates queries now and, if a newer build exists, shows release notes and an Install button. The file picker below it flashes a local .bin you supply instead of downloading from GitHub.</p><p>Example: set Update channel to Stable only and leave Check for updates on boot enabled to be notified of tagged releases without receiving test builds.</p></div>
+        <div class="help-popover"><div class="help-popover-title">Firmware and updates</div><p>The info grid is read-only build detail: running version and build date, the ESP-IDF version, and the exact release version. Updates install from this fork's own GitHub releases; the device keeps the previous firmware so a failed or bad update can roll back automatically.</p><p>The original upstream project is checked only for notifications. If it publishes a newer release, the device tells you to merge it and rebuild the fork; upstream firmware is never offered for install.</p><p>Check for updates on boot queries GitHub at startup. Update channel selects which fork releases qualify: Stable only ignores pre-releases, Include pre-releases also offers beta builds. Check for Updates queries now and, if a newer fork build exists, shows release notes and an Install button. The file picker below it flashes a local .bin you supply instead of downloading from GitHub.</p><p>Example: set Update channel to Stable only and leave Check for updates on boot enabled to be notified of tagged releases without receiving test builds.</p></div>
         <div class="fw-grid">
           <div class="fw-item"><div class="fw-label">Version</div><div class="fw-value" id="fw_version">--</div></div>
           <div class="fw-item"><div class="fw-label">Built</div><div class="fw-value" id="fw_date">--</div></div>
           <div class="fw-item"><div class="fw-label">IDF</div><div class="fw-value" id="fw_idf">--</div></div>
           <div class="fw-item"><div class="fw-label">Partition</div><div class="fw-value" id="fw_partition">--</div></div>
           <div class="fw-item"><div class="fw-label">Release</div><div class="fw-value" id="fw_git_tag">--</div></div>
+          <div class="fw-item"><div class="fw-label">Upstream base</div><div class="fw-value" id="fw_upstream_base">--</div></div>
           <div class="fw-item"><div class="fw-label">Commit</div><div class="fw-value" id="fw_git_sha">--</div></div>
         </div>
         <div class="subsection">
@@ -251,7 +252,7 @@
             <option value="1">Include pre-releases</option>
             <option value="2">Alpha (snd)</option>
           </select>
-          <div class="field-hint">Stable only skips pre-release builds; Include pre-releases also offers beta firmware. Alpha (snd) installs experimental snd-branch builds; expect frequent changes.</div>
+          <div class="field-hint">Updates install from this fork's GitHub releases, never from the upstream project. Stable only skips pre-release builds; Include pre-releases also offers beta firmware. Alpha (snd) installs experimental snd-branch builds; expect frequent changes.</div>
         </div>
         <button class="btn btn-primary" style="margin-top:12px;width:100%" id="checkUpdateBtn" onclick="checkForUpdates()">Check for Updates</button>
         <div id="updateResult" style="display:none;margin-top:12px;padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.03)">
@@ -259,6 +260,7 @@
           <div id="updateSummary" style="display:none;margin-top:8px;font-size:0.78rem;color:var(--text-muted);max-height:120px;overflow-y:auto;white-space:pre-wrap"></div>
           <button class="btn btn-primary" id="otaGithubBtn" style="display:none;margin-top:12px;width:100%" onclick="startGithubOta()">Install Update</button>
         </div>
+        <div id="upstreamNotice" style="display:none;margin-top:10px;padding:10px;border-radius:8px;border:1px solid rgba(245,158,11,0.35);background:rgba(245,158,11,0.08);color:#fbbf24;font-size:0.78rem;line-height:1.45"></div>
         </div>
         <!-- action parameters, not device settings — excluded from dirty/liveApply (see isNonSettingTarget) -->
         <div class="subsection" data-no-dirty>

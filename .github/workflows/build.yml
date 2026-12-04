@@ -745,7 +745,7 @@ jobs:
           ERASE_FLOOR="${{ steps.erase_check.outputs.erase_floor }}"
 
           if [ -n "$PREV_TAG" ]; then
-            COMPARE_URL="https://github.com/chvvkumar/ESP32-P4-NINA-Display/compare/${PREV_TAG}...${TAG}"
+            COMPARE_URL="https://github.com/WSQi/ESP32-P4-NINA-Display/compare/${PREV_TAG}...${TAG}"
           else
             COMPARE_URL=""
           fi

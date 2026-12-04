@@ -28,7 +28,14 @@ static const char *TAG = "ota_github";
  * (issue 313: a page hit 132,672 bytes against the old 128 KB cap). The full
  * per-page URL is composed by appending "&page=N" into a stack buffer (see
  * fetch_releases_page). */
-#define GITHUB_API_URL    "https://api.github.com/repos/chvvkumar/ESP32-P4-NINA-Display/releases?per_page=10"
+/* Fork releases are the only installable OTA source. Upstream releases are
+ * checked separately for a merge notification and never offered for install. */
+#define FORK_REPO         "WSQi/ESP32-P4-NINA-Display"
+#define UPSTREAM_REPO     "chvvkumar/ESP32-P4-NINA-Display"
+#define GITHUB_RELEASES_URL(repo) \
+    "https://api.github.com/repos/" repo "/releases?per_page=10"
+#define GITHUB_API_URL    GITHUB_RELEASES_URL(FORK_REPO)
+#define UPSTREAM_API_URL  GITHUB_RELEASES_URL(UPSTREAM_REPO)
 #define MAX_RELEASE_PAGES 10       /* safety cap: 10 pages x per_page=10 = 100 releases (>2x current 43) */
 #define RELEASE_URL_BUF   256      /* generous bound for GITHUB_API_URL + "&page=NN" */
 #define OTA_BUF_SIZE      4096
@@ -477,9 +484,11 @@ static esp_err_t redirect_event_handler(esp_http_client_event_t *evt) {
  * *rate_limited_out is set true only when GitHub answered 403/429 (quota exhausted);
  * both are left untouched on other failures. The helper frees its own response buffer.
  */
-static cJSON *fetch_releases_page(int page, bool *overflow_out, bool *rate_limited_out) {
+static cJSON *fetch_releases_page_url(const char *api_url, int page,
+                                      bool *overflow_out, bool *rate_limited_out) {
+    if (!api_url || api_url[0] == '\0') return NULL;
     char url[RELEASE_URL_BUF];
-    snprintf(url, sizeof(url), "%s&page=%d", GITHUB_API_URL, page);
+    snprintf(url, sizeof(url), "%s&page=%d", api_url, page);
 
     int status = 0;   /* 0 = no response reached (transport failure) */
     http_fetch_opts_t opts = {
@@ -530,6 +539,12 @@ static cJSON *fetch_releases_page(int page, bool *overflow_out, bool *rate_limit
     }
 
     return releases;
+}
+
+/* Fork releases are the installable OTA source. */
+static cJSON *fetch_releases_page(int page, bool *overflow_out, bool *rate_limited_out) {
+    return fetch_releases_page_url(GITHUB_API_URL, page, overflow_out,
+                                   rate_limited_out);
 }
 
 /* ── Check GitHub for updates ─────────────────────────────────────── */
@@ -633,9 +648,14 @@ ota_check_result_t ota_github_check(int channel, const char *current_version, gi
      * we skip the version check and offer the first (latest) matching release. */
     const char *cv = current_version;
     if (cv[0] == 'v' || cv[0] == 'V') cv++;
-    bool current_is_prerelease = (strchr(cv, '-') != NULL);
-    bool channel_switch = (current_is_prerelease && !include_prereleases) ||
-                          (!current_is_prerelease && include_prereleases);
+    /* Fork builds carry a "-fork.N" build suffix but use the stable release
+     * channel. Do not treat them as upstream pre-releases: that would trip the
+     * channel-switch path and offer the current fork release again forever. */
+    bool current_is_fork = (strstr(cv, "-fork.") != NULL);
+    bool current_is_prerelease = (strchr(cv, '-') != NULL) && !current_is_fork;
+    bool channel_switch = !current_is_fork &&
+                          ((current_is_prerelease && !include_prereleases) ||
+                           (!current_is_prerelease && include_prereleases));
     if (channel_switch) {
         ESP_LOGI(TAG, "Channel switch detected (%s → %s), will install latest from target channel",
                  current_is_prerelease ? "pre-release" : "stable",
@@ -923,6 +943,98 @@ static void resolve_ota_download_url(github_release_info_t *out) {
     }
 
     free(resolved_url);
+}
+
+/* ── Upstream release notification (never installable) ────────────── */
+
+/**
+ * The upstream release this fork is based on. Used only to tell the user that
+ * the original project published something newer so they can merge it; the OTA
+ * target always comes from FORK_REPO.
+ */
+const char *ota_github_get_upstream_base_version(void) {
+    static char base[64];
+    const char *src = BUILD_UPSTREAM_BASE_TAG;
+    if (!version_is_comparable(src)) {
+        src = BUILD_VERSION;
+    }
+    strncpy(base, src, sizeof(base) - 1);
+    base[sizeof(base) - 1] = '\0';
+    return base;
+}
+
+/**
+ * Look for a newer stable release in the ORIGINAL repository. This result is
+ * informational: it carries no OTA asset URL and the UI must never offer an
+ * install action for it.
+ */
+ota_check_result_t ota_github_check_upstream(const char *base_version,
+                                             github_release_info_t *out) {
+    if (!base_version || !out) return OTA_CHECK_ERROR;
+    out->tag[0] = '\0';
+    out->summary[0] = '\0';
+    out->ota_url[0] = '\0';
+    out->is_prerelease = false;
+    out->requires_full_erase = false;
+    out->full_erase_tag[0] = '\0';
+
+    ESP_LOGI(TAG, "Checking upstream repository for a newer release (base: %s)",
+             base_version);
+    bool rate_limited = false;
+    bool fetch_error = false;
+
+    for (int page = 1; page <= MAX_RELEASE_PAGES; page++) {
+        bool overflow = false;
+        cJSON *releases = fetch_releases_page_url(UPSTREAM_API_URL, page,
+                                                  &overflow, &rate_limited);
+        if (!releases) {
+            ESP_LOGW(TAG, "Upstream release fetch %s on page %d",
+                     overflow ? "overflowed" : "failed", page);
+            fetch_error = true;
+            break;
+        }
+
+        int count = cJSON_GetArraySize(releases);
+        if (count == 0) {
+            cJSON_Delete(releases);
+            break;
+        }
+        for (int i = 0; i < count; i++) {
+            cJSON *release = cJSON_GetArrayItem(releases, i);
+            if (!release) continue;
+            cJSON *draft = cJSON_GetObjectItem(release, "draft");
+            if (cJSON_IsTrue(draft)) continue;
+            cJSON *prerelease = cJSON_GetObjectItem(release, "prerelease");
+            if (cJSON_IsTrue(prerelease)) continue;
+
+            cJSON *tag = cJSON_GetObjectItem(release, "tag_name");
+            if (!cJSON_IsString(tag) || !tag->valuestring) continue;
+            if (!version_is_comparable(tag->valuestring)) continue;
+            if (strcmp(tag->valuestring, SND_ALPHA_TAG) == 0) continue;
+
+            if (compare_versions(tag->valuestring, base_version) <= 0) {
+                /* Newest-first: the first stable at/below our base proves no
+                 * newer upstream stable release exists. */
+                cJSON_Delete(releases);
+                ESP_LOGI(TAG, "Upstream is not newer than %s", base_version);
+                return OTA_CHECK_UP_TO_DATE;
+            }
+
+            cJSON *body = cJSON_GetObjectItem(release, "body");
+            const char *body_str = cJSON_IsString(body) ? body->valuestring : "";
+            strncpy(out->tag, tag->valuestring, sizeof(out->tag) - 1);
+            out->tag[sizeof(out->tag) - 1] = '\0';
+            extract_summary(body_str, out->summary, sizeof(out->summary));
+            out->is_prerelease = false;
+            cJSON_Delete(releases);
+            ESP_LOGI(TAG, "Upstream newer release: %s", out->tag);
+            return OTA_CHECK_UPDATE_AVAILABLE;
+        }
+        cJSON_Delete(releases);
+    }
+
+    if (rate_limited) return OTA_CHECK_RATE_LIMITED;
+    return fetch_error ? OTA_CHECK_ERROR : OTA_CHECK_UP_TO_DATE;
 }
 
 /* ── Download and flash OTA binary ────────────────────────────────── */

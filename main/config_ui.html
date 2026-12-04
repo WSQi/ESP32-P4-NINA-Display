@@ -1080,7 +1080,7 @@
             <span class="qc-vol-val" id="volVal">--</span>
           </span>
         </span>
-        <a class="github-link" href="https://github.com/chvvkumar/ESP32-P4-NINA-Display" target="_blank" rel="noopener">
+        <a class="github-link" href="https://github.com/WSQi/ESP32-P4-NINA-Display" target="_blank" rel="noopener">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
           GitHub
         </a>
@@ -3497,6 +3497,7 @@
          the grid is populated whenever this tab's fragment becomes present,
          regardless of which happened first. */
       if(typeof loadVersion==='function') loadVersion();
+      if(typeof checkUpdateBadge==='function') checkUpdateBadge(0);
       $('hostname').value=data.hostname||'';
       if(data.wifi_networks && data.wifi_networks.length) {
         for(var i=0;i<3;i++) {
@@ -3898,15 +3899,16 @@
         if($('fw_date')) $('fw_date').textContent=(data.date||'--')+' '+(data.time||'');
         if($('fw_idf')) $('fw_idf').textContent=data.idf||'--';
         if($('fw_partition')) $('fw_partition').textContent=data.partition||'--';
+        if($('fw_upstream_base')) $('fw_upstream_base').textContent=data.upstream_base||'--';
 
-        var ghBase='https://github.com/chvvkumar/ESP32-P4-NINA-Display/';
+        var ghBase='https://github.com/WSQi/ESP32-P4-NINA-Display/';
         var tagEl=$('fw_git_tag');
         if(tagEl){
           tagEl.textContent='';
-          var releaseTag=data.version?'v'+data.version:data.git_tag;
+          var releaseTag=(data.git_tag&&data.git_tag!=='unknown')?data.git_tag:(data.version?'v'+data.version:'unknown');
           if(releaseTag&&releaseTag!=='unknown'){
             var a=document.createElement('a');
-            a.href=ghBase+'releases/tag/'+encodeURIComponent(releaseTag);
+            a.href=ghBase+'releases';
             a.target='_blank'; a.rel='noopener'; a.className='accent-link';
             a.textContent=releaseTag;
             tagEl.appendChild(a);
@@ -4265,7 +4267,7 @@
     function fullEraseCautionHtml(data){
       var tag=escHtml((data&&data.tag)||'');
       var eraseTag=escHtml((data&&data.full_erase_tag)||'');
-      var relUrl=(data&&(data.release_url||data.html_url))||'https://github.com/chvvkumar/ESP32-P4-NINA-Display/releases';
+      var relUrl=(data&&(data.release_url||data.html_url))||'https://github.com/WSQi/ESP32-P4-NINA-Display/releases';
       relUrl=escHtml(relUrl);
       // Name the intermediate release that forces the manual update when it differs
       // from the target. Empty eraseTag (history-incomplete fail-safe) or eraseTag
@@ -4294,7 +4296,24 @@
     /* The device runs the GitHub release check on a background task so the web
        server stays responsive, and answers {"status":"checking"} until that
        task finishes. Both callers below poll for the real answer. */
-    var UPDATE_POLL_MS=4000, UPDATE_POLL_MAX=5;
+    var UPDATE_POLL_MS=4000, UPDATE_POLL_MAX=8;
+
+    /* Upstream releases are notification-only. They are never installable from
+       this firmware; the OTA target is always this fork's release list. */
+    function showUpstreamNotice(data){
+      var el=$('upstreamNotice'); if(!el) return;
+      if(data && data.upstream_update_available && data.upstream_tag){
+        var msg='<strong>Upstream '+escHtml(data.upstream_tag)+' available.</strong> Merge it into this fork and publish a new fork build. Upstream firmware is never installed here.';
+        if(data.upstream_summary) msg+='<div style="margin-top:6px;color:var(--text-muted);max-height:80px;overflow-y:auto;white-space:pre-wrap">'+escHtml(data.upstream_summary)+'</div>';
+        el.innerHTML=msg;
+        el.style.display='block';
+      } else if(data && data.upstream_error){
+        el.textContent=data.upstream_error;
+        el.style.display='block';
+      } else {
+        el.style.display='none';
+      }
+    }
 
     function checkForUpdates(){
       var btn=$('checkUpdateBtn');
@@ -4306,6 +4325,7 @@
       result.style.display='none';
       installBtn.style.display='none';
       summary.style.display='none';
+      if($('upstreamNotice')) $('upstreamNotice').style.display='none';
       var attempt=0;
       /* Only the first request carries ?refresh=1. The device drops its stored
          answer when it honours a forced check, so the plain retries below read
@@ -4323,6 +4343,7 @@
         }
         btn.disabled=false; btn.textContent='Check for Updates';
         result.style.display='block';
+        showUpstreamNotice(data);
         if(data.error){ resultText.innerHTML='⚠️ '+escHtml(data.error); summary.style.display='none'; installBtn.style.display='none'; return; }
         if(data.update_available){
           if(data.requires_full_erase){
@@ -4453,6 +4474,7 @@
           if(attempt<UPDATE_POLL_MAX) setTimeout(function(){ checkUpdateBadge(attempt+1); }, UPDATE_POLL_MS);
           return;
         }
+        showUpstreamNotice(data);
         if(data&&data.error) return;
         if(data&&data.update_available){
           _updateInfo=data;
@@ -4513,7 +4535,7 @@
          any tab (see checkUpdateBadge()) -- so System may never have been
          opened this session. Fall back to the cached server config. */
       var channel=$('update_channel')?(parseInt($('update_channel').value)||0):(_cfgCache&&_cfgCache.update_channel!=null?_cfgCache.update_channel:0);
-      fetch('https://api.github.com/repos/chvvkumar/ESP32-P4-NINA-Display/releases?per_page=30')
+      fetch('https://api.github.com/repos/WSQi/ESP32-P4-NINA-Display/releases?per_page=30')
         .then(function(r){return r.json();})
         .then(function(releases){
           if(!Array.isArray(releases)) throw new Error('bad response');
@@ -4552,7 +4574,7 @@
         })
         .catch(function(){
           $('changelogBody').innerHTML='<div class="cl-notes">Could not load changelog. '+
-            '<a href="https://github.com/chvvkumar/ESP32-P4-NINA-Display/releases" target="_blank" rel="noopener" style="color:var(--accent)">View releases on GitHub</a></div>';
+            '<a href="https://github.com/WSQi/ESP32-P4-NINA-Display/releases" target="_blank" rel="noopener" style="color:var(--accent)">View releases on GitHub</a></div>';
         });
     }
 
