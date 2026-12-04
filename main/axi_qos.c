@@ -18,6 +18,15 @@ static const char *TAG = "axi_qos";
 #define AXI_QOS_PRIO_WRITE 0    /* keep writes low; the fix is read-side only */
 #define AXI_QOS_PRIO_DMA2D 4    /* PPA/DMA2D: above Cache/CPU(1), below DSI   */
 
+/* Token-bucket depth for the Cache/CPU masters, in AXI beats. Priority alone
+ * still lets a single master issue an arbitrarily long back-to-back burst
+ * (e.g. the full-frame framebuffer write-back, a JPEG/moon blit, or an HTTP
+ * memcpy) before the arbiter can switch to the DSI scanout. Capping the bucket
+ * bounds that worst-case burst to a few hundred bytes; the regulator refills
+ * continuously, so sustained throughput is unchanged. 32 is deliberately
+ * conservative: it only bites on bursts, not on ordinary streaming. */
+#define AXI_QOS_BURST      32
+
 void board_boost_dsi_axi_qos(void)
 {
     /* DW-GDMA has two master ports (0 -> gdma_mst1, 1 -> gdma_mst2); the DSI
@@ -40,11 +49,23 @@ void board_boost_dsi_axi_qos(void)
      * Signature: (write_prio, read_prio). */
     axi_icm_ll_set_dma2d_qos_arbiter_prio(AXI_QOS_PRIO_DMA2D, AXI_QOS_PRIO_DMA2D);
 
-    /* Follow-up lever if priority alone is insufficient: the burstiness and
-     * peak/transaction-rate regulators (axi_icm_ll_set_qos_burstiness,
-     * axi_icm_ll_set_qos_peak_transaction_rate) can throttle the Cache/CPU
-     * masters harder. Intentionally not touched here. */
+    /* Bound the Cache/CPU token buckets in both directions. Reads are what
+     * starve the DSI scanout directly; writes matter too because a dirty-line
+     * write-back holds the PSRAM write port while the panel is reading the
+     * other framebuffer. Both masters are capped, leaving the DSI's read
+     * priority plus a bounded wait at every arbiter slot. */
+    axi_icm_ll_set_qos_burstiness(AXI_ICM_MASTER_CACHE, AXI_QOS_BURST,
+                                  AXI_ICM_ACCESS_READ);
+    axi_icm_ll_set_qos_burstiness(AXI_ICM_MASTER_CACHE, AXI_QOS_BURST,
+                                  AXI_ICM_ACCESS_WRITE);
+    axi_icm_ll_set_qos_burstiness(AXI_ICM_MASTER_CPU, AXI_QOS_BURST,
+                                  AXI_ICM_ACCESS_READ);
+    axi_icm_ll_set_qos_burstiness(AXI_ICM_MASTER_CPU, AXI_QOS_BURST,
+                                  AXI_ICM_ACCESS_WRITE);
 
-    ESP_LOGI(TAG, "AXI ICM QoS boosted: DW-GDMA(DSI) read prio=%d, Cache/CPU read prio=%d, DMA2D(PPA) prio=%d (blue-flash/PSRAM-starvation fix)",
-             AXI_QOS_PRIO_MAX, AXI_QOS_PRIO_LOW, AXI_QOS_PRIO_DMA2D);
+    ESP_LOGI(TAG,
+             "AXI ICM QoS boosted: DW-GDMA(DSI) read prio=%d, Cache/CPU read prio=%d, "
+             "DMA2D(PPA) prio=%d, Cache/CPU burst=%d (flash/PSRAM-starvation fix)",
+             AXI_QOS_PRIO_MAX, AXI_QOS_PRIO_LOW, AXI_QOS_PRIO_DMA2D,
+             AXI_QOS_BURST);
 }

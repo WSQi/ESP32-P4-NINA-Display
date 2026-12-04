@@ -599,7 +599,7 @@ curl -H "X-Auth-Password: <password>" -o screenshot.jpg http://<device-ip>/api/s
 - Deep sleep (Device > System): long-press BOOT to power off, an optional wake timer, and auto power-off after an extended disconnection from all NINA instances.
 - Screen sleep (Device > Display): blank the backlight after an idle timeout while the firmware keeps running; touch wakes the screen.
 - Screen rotation in 90 degree steps and backlight level, applied live.
-- WiFi transmit power cap (Device > System). Lowering it can cure brief teal or green screen flashes on boards whose supply sags during WiFi bursts; too low a value can make the device unreachable, so confirm the page still responds before saving.
+- WiFi transmit power cap (Device > System). Lowering it can cure brief teal, green or white screen flashes on boards whose supply sags during WiFi bursts; too low a value can make the device unreachable, so confirm the page still responds before saving. This fork seeds fresh installs at 14 dBm; raise it to Maximum if you need more range.
 
 ## Diagnostics
 

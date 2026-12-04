@@ -15,8 +15,11 @@ extern "C" {
  *
  * This raises both DW-GDMA master ports to the maximum read priority on the AXI
  * ICM and lowers the Cache and CPU master read priorities so they yield to the
- * scanout. Write priorities are left low. Only register writes are performed;
- * the call is idempotent and lock-free.
+ * scanout. Write priorities are left low. Priority alone still allows one
+ * master to issue an arbitrarily long burst, so the Cache and CPU token-bucket
+ * depths are also capped: that bounds the worst-case wait before the arbiter
+ * can serve the DSI. Only register writes are performed; the call is
+ * idempotent and lock-free.
  *
  * Call once after the display/DPI panel is started (after
  * bsp_display_start_with_config), so the DPI panel and its DW-GDMA channel

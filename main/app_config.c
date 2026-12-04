@@ -1084,6 +1084,14 @@ static void clouds_set_defaults(app_config_t *cfg)
 static void set_defaults(app_config_t *cfg) {
     memset(cfg, 0, sizeof(app_config_t));
     settings_defaults_apply(cfg);   /* every "simple" field's default — see settings_table.h */
+    /* Fork default: cap the C6 transmit power. On this panel a full-power WiFi
+     * burst can sag the rail enough for the DSI link to glitch, which shows as
+     * a brief whole-screen flash. 14 dBm keeps normal range (the setting still
+     * goes up to 20 / "Maximum" in Device -> System) while removing the worst
+     * current spikes. The settings-table row keeps 0 as its RESET target so a
+     * garbage byte still fails toward connectivity; this only seeds a fresh
+     * install. Existing configs keep whatever the user saved. */
+    cfg->wifi_max_tx_dbm = 14;
     cfg->config_version = APP_CONFIG_VERSION;
     strcpy(cfg->api_url[0], "http://astromele1.lan:1888/v2/api/");
     strcpy(cfg->api_url[1], "http://astromele2.lan:1888/v2/api/");

@@ -167,11 +167,19 @@ static void rotated_flush_cb(lv_display_t *drv, const lv_area_t *area,
          * become the scanned-out fb, so the next PPA destination is the other
          * one.  This is what makes the first flush after a switch into a
          * rotated mode safe.  Left alone if color_map is neither (PPA init
-         * failed, so s_fb[] may be unset). */
-        if ((void *)color_map == s_fb[0]) {
-            s_rot_dst = 1;
-        } else if ((void *)color_map == s_fb[1]) {
-            s_rot_dst = 0;
+         * failed, so s_fb[] may be unset).
+         *
+         * Direct render mode flushes possibly several dirty areas for one
+         * frame with the same color_map and only swaps buf_act on the last
+         * one.  Update the PPA destination once per frame, not once per area,
+         * so a multi-area refresh cannot leave s_rot_dst pointing at the fb
+         * that is being scanned. */
+        if (lv_display_flush_is_last(drv)) {
+            if ((void *)color_map == s_fb[0]) {
+                s_rot_dst = 1;
+            } else if ((void *)color_map == s_fb[1]) {
+                s_rot_dst = 0;
+            }
         }
         orig_flush(drv, area, color_map);
         return;
@@ -239,11 +247,27 @@ void display_rotation_apply(int rot)
      * lv_display_set_buffers() resumes rendering into its buf_1 argument, so
      * the upright arm starts on s_fb[s_rot_dst] to avoid drawing over the fb
      * being scanned out.  fb0 and fb1 are otherwise interchangeable as LVGL's
-     * pair, so which one leads does not matter beyond that. */
+     * pair, so which one leads does not matter beyond that.
+     *
+     * Upright: LVGL direct mode.  Both DPI framebuffers are complete screens,
+     * LVGL renders only the dirty areas into the active one and keeps the
+     * other in sync (refr_sync_areas), and the last flush swaps the panel.
+     * That cuts the PSRAM write-back of a full-screen frame down to the area
+     * that actually changed — the clock's minute tick no longer rewrites all
+     * 720x720 — while the tear-free swap is unchanged.
+     *
+     * Rotated: keep full-refresh mode.  The PPA flush callback rotates a whole
+     * frame out of fb2, so it needs a complete frame per flush; direct mode's
+     * per-area flushes would also make s_rot_dst toggling ambiguous. */
     bool upright = (rot == LV_DISPLAY_ROTATION_0);
     lv_display_set_buffers(disp, upright ? s_fb[s_rot_dst] : s_fb[2],
                            upright ? s_fb[s_rot_dst ^ 1] : NULL,
-                           ROT_FB_BYTES, LV_DISPLAY_RENDER_MODE_FULL);
+                           ROT_FB_BYTES,
+                           upright ? LV_DISPLAY_RENDER_MODE_DIRECT
+                                   : LV_DISPLAY_RENDER_MODE_FULL);
+    ESP_LOGI(TAG, "Display rotation %d: LVGL %s mode", rot,
+             upright ? "direct (dual framebuffer)"
+                     : "full (PPA rotation)");
     lv_obj_invalidate(lv_screen_active());
 }
 
