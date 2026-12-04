@@ -67,10 +67,13 @@ extern "C" {
 #define ARP_IDX_RADAR      27   /* == PAGE_REF_RADAR (frozen registry id) */
 #define ARP_IDX_CLOUDS     28   /* == PAGE_REF_CLOUDS (frozen registry id) */
 #define ARP_IDX_ADSB       29   /* == PAGE_REF_ADSB (frozen registry id) */
+#define ARP_IDX_HA2        30   /* == PAGE_REF_HA2 (v85 appended registry id) */
+#define ARP_IDX_HA3        31   /* == PAGE_REF_HA3 (frozen registry id) */
 /* True if @p b names a valid slideshow stop. */
 #define ARP_STOP_IS_VALID(b) ((b) < ARP_IDX_MAX || (b) == ARP_IDX_JSON || (b) == ARP_IDX_HA || \
                               (b) == ARP_IDX_OCTOPRINT || (b) == ARP_IDX_RADAR || \
-                              (b) == ARP_IDX_CLOUDS || (b) == ARP_IDX_ADSB)
+                              (b) == ARP_IDX_CLOUDS || (b) == ARP_IDX_ADSB || \
+                              (b) == ARP_IDX_HA2 || (b) == ARP_IDX_HA3)
 #define ARP_ORDER_CAPACITY 24   /* size of the LIVE auto_rotate_order2[] (v63) */
 /* Size of the RETIRED auto_rotate_order2_retired[] that still sits mid-struct at
  * its original offset. Used ONLY by the v63 migration lift in app_config.c.

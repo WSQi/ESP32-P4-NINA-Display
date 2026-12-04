@@ -3,10 +3,12 @@
  * @brief Canonical page registry implementation — see page_registry.h.
  *
  * The static table below holds one entry per ASSIGNED page_ref id
- * (0..PAGE_REF_ID_MAX-1 minus the retired id 12), in id order. page_idx in the
- * table is the static mapping; the runtime-correct value is produced by
- * page_ref_resolve(), which folds in availability (and is the only path
- * callers should use to obtain a nav target).
+ * (0..PAGE_REF_ID_MAX-1 minus the retired id 12), in REGISTRY order. The ids
+ * are frozen but not necessarily contiguous: HA2/HA3 (30/31) intentionally sit
+ * next to HA1 (25) so the Behavior page lists the three HA pages together.
+ * page_idx in the table is the static mapping; the runtime-correct value is
+ * produced by page_ref_resolve(), which folds in availability (and is the only
+ * path callers should use to obtain a nav target).
  *
  * Availability replicates slideshow_build_candidates() in nina_nav_arbiter.c
  * exactly so the slideshow and the registry never disagree about which stops
@@ -29,6 +31,7 @@
 #include "nina_dashboard.h"
 #include "nina_dashboard_internal.h"
 #include "nina_nav_arbiter.h"
+#include "nina_ha.h"
 
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
@@ -64,6 +67,8 @@ static const page_ref_entry_t s_pages[] = {
     /* id 23 */ { PAGE_REF_OVL_EVENTLOG,     "overlay.eventlog",       "Event Log",        PAGE_REF_KIND_OVERLAY,      PAGE_REF_SUMMARY,      false, "System",  -1                                     },
     /* id 24 */ { PAGE_REF_JSON,             "json",                   "JSON Display",     PAGE_REF_KIND_PAGE,         PAGE_REF_JSON,         true,  "Dashboards", PAGE_IDX_JSON                          },
     /* id 25 */ { PAGE_REF_HA,               "ha",                     "Home Assistant",   PAGE_REF_KIND_PAGE,         PAGE_REF_HA,           true,  "Dashboards", PAGE_IDX_HA                            },
+    /* id 30 */ { PAGE_REF_HA2,              "ha.2",                   "Home Assistant 2", PAGE_REF_KIND_PAGE,         PAGE_REF_HA2,          true,  "Dashboards", PAGE_IDX_HA2                           },
+    /* id 31 */ { PAGE_REF_HA3,              "ha.3",                   "Home Assistant 3", PAGE_REF_KIND_PAGE,         PAGE_REF_HA3,          true,  "Dashboards", PAGE_IDX_HA3                           },
     /* id 26 */ { PAGE_REF_OCTOPRINT,        "octoprint",              "OctoPrint",        PAGE_REF_KIND_PAGE,         PAGE_REF_OCTOPRINT,    true,  "Dashboards", PAGE_IDX_OCTOPRINT                     },
     /* id 27 */ { PAGE_REF_RADAR,     "image.radar",  "Weather Radar",  PAGE_REF_KIND_IMAGE_SOURCE, PAGE_REF_RADAR,      true, "Image", PAGE_IDX_IMG_RADAR  },
     /* id 28 */ { PAGE_REF_CLOUDS,    "image.clouds", "Cloud Cover",       PAGE_REF_KIND_IMAGE_SOURCE, PAGE_REF_CLOUDS,     true, "Image", PAGE_IDX_IMG_CLOUDS },
@@ -125,6 +130,8 @@ bool page_ref_is_available(page_ref_t id)
         case PAGE_REF_SPOTIFY: avail = c->spotify_enabled; break;
         case PAGE_REF_JSON: avail = c->json_enabled; break;
         case PAGE_REF_HA: avail = c->ha_enabled; break;
+        case PAGE_REF_HA2: avail = c->ha_enabled && ha_page_get_count() >= 2; break;
+        case PAGE_REF_HA3: avail = c->ha_enabled && ha_page_get_count() >= 3; break;
         case PAGE_REF_OCTOPRINT: avail = (c->octoprint_enabled != 0); break;
         case PAGE_REF_IMG_GOES:   avail = c->goes_enabled;  break;
         case PAGE_REF_IMG_MOON:   avail = c->moon_enabled;  break;

@@ -1269,24 +1269,36 @@
        values are page-registry numeric ids. */
     var _pageRegistry=[];
     var _pageRegistryPromise=null;
+    var _pageRegistryGen=0;
     function fetchPageRegistry(){
       /* Promise-cached so it can be kicked off at init (in parallel with
          /api/config) and re-awaited by populateConfig without a second fetch. */
       if(_pageRegistryPromise) return _pageRegistryPromise;
+      var gen=_pageRegistryGen;
       _pageRegistryPromise=fetch('/api/pages').then(function(r){
         return r.ok?r.json():Promise.reject(new Error('HTTP '+r.status));
       }).then(function(j){
+        if(gen!==_pageRegistryGen) return;   /* superseded by invalidate */
         _pageRegistry=Array.isArray(j)?j:[];
         /* A freshly booted device can answer before the registry is
            serviceable -- treat empty as transient so the next call refetches
            instead of caching an empty list for the page's lifetime. */
         if(!_pageRegistry.length) _pageRegistryPromise=null;
       }).catch(function(){
+        if(gen!==_pageRegistryGen) return;
         _pageRegistry=[];
         _pageRegistryPromise=null;
       });
       return _pageRegistryPromise;
     }
+    /* A config change can add/remove pages or flip their availability (HA
+     * sub-page count, AllSky, Spotify, ...). Drop the cached registry so the
+     * next Behavior populate re-reads it instead of showing stale chips. */
+    function invalidatePageRegistry(){
+      _pageRegistryGen++;
+      _pageRegistryPromise=null;
+    }
+    window.invalidatePageRegistry = invalidatePageRegistry;
     /* Fresh-boot race: /api/pages can fail or come back empty while the
        device is still starting. Retry a few times in the background and
        rebuild the registry-driven controls (with their saved values) once
@@ -2286,61 +2298,6 @@
       if(cat) cat.textContent=p.cat;
     }
 
-    /* ── Home Assistant default sub-page (Behavior tab) ────────────────
-     * The HA pager count/default live in the ha_tiles blob, so this uses the
-     * small /api/ha-pages endpoint rather than the main config form. Changes
-     * apply immediately (same as the Spotify account/device pills). */
-    function fetchHaPages(){
-      return fetch('/api/ha-pages').then(function(r){
-        return r.ok?r.json():null;
-      }).then(function(d){
-        if(!d) return;
-        var host=$('ha_default_page_pills'); if(!host) return;
-        host.innerHTML='';
-        var count=Math.max(1, d.count|0);
-        for(var p=0;p<count;p++){
-          var b=document.createElement('button');
-          b.type='button';
-          b.className='pg-row'+(p===d.default?' pg-on':'');
-          b.setAttribute('role','radio');
-          b.setAttribute('aria-checked',p===d.default?'true':'false');
-          b.style.cssText='display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 10px;margin-bottom:6px;border-radius:8px;';
-          var dot=document.createElement('span');
-          dot.style.cssText='width:8px;height:8px;border-radius:50%;flex-shrink:0;background:'+(p===d.default?'#22c55e':'#64748b');
-          var nm=document.createElement('span');
-          nm.textContent='Page '+(p+1);
-          b.appendChild(dot); b.appendChild(nm);
-          b.onclick=(function(pp){ return function(){ haSetDefaultPage(pp); }; })(p);
-          host.appendChild(b);
-        }
-        var hint=$('ha_pages_hint');
-        if(hint){
-          var enabled=(d.enabled===undefined)?true:!!d.enabled;
-          if(!enabled){
-            hint.textContent='Enable Home Assistant under Pages > Home Assistant.';
-          } else if(count<=1){
-            hint.textContent='Add pages under Pages > Home Assistant to choose a different default.';
-          } else {
-            hint.textContent='Applies immediately; no Save needed.';
-          }
-        }
-      }).catch(function(){});
-    }
-
-    function haSetDefaultPage(p){
-      fetch('/api/ha-pages',{
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({default:p})
-      }).then(function(r){
-        if(!r.ok) throw new Error('HTTP '+r.status);
-        return fetchHaPages();
-      }).then(function(){
-        showToast('Home Assistant default page set','success');
-      }).catch(function(e){
-        showToast('Could not set Home Assistant page: '+e.message,'error');
-      });
-    }
 
     function onStartPageChange(){
       var v=getStartPageValue();
@@ -3462,7 +3419,6 @@
       buildArpPills();
       await fetchPageRegistry();
       populatePageControls();
-      fetchHaPages();
       $('toast_duration').value=data.toast_duration_s||8;
       $('alert_flash_enabled').checked=data.alert_flash_enabled!==false;
       $('alert_voice_enabled').checked=!!data.alert_voice_enabled;

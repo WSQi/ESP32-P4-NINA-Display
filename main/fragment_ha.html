@@ -343,7 +343,6 @@
   /* ── state ─────────────────────────────────────────────────────────── */
   let haTiles = [];
   let haPageCount = 1;
-  let haDefaultPage = 0;
   let haActivePage = 0;
   let haSelectedId = null;
   let haDragId = null;
@@ -539,15 +538,9 @@
       b.className = "ha-pgbtn" + (p === haActivePage ? " on" : "");
       b.setAttribute("role", "tab");
       b.setAttribute("aria-selected", p === haActivePage ? "true" : "false");
-      b.title = "Page " + (p + 1) + (p === haDefaultPage ? " (default)" : "");
+      b.title = "Page " + (p + 1);
       b.setAttribute("aria-label", b.title);
       b.textContent = String(p + 1);
-      if (p === haDefaultPage) {
-        const s = document.createElement("span");
-        s.className = "star";
-        s.textContent = "\u2605";
-        b.appendChild(s);
-      }
       b.onclick = () => {
         if (p === haActivePage) return;
         haActivePage = p;
@@ -586,7 +579,6 @@
     haTiles = haTiles.filter(t => (t.page || 0) !== last);
     haPageCount--;
     if (haActivePage >= haPageCount) haActivePage = haPageCount - 1;
-    if (haDefaultPage >= haPageCount) haDefaultPage = 0;
     haSelectedId = null;
     haMarkDirty();
     haRenderGrid();
@@ -856,7 +848,7 @@
   function haSerializeTiles(){
     return JSON.stringify({
       version: 3, cols: HA_COLS, rows: HA_ROWS,
-      pages: haPageCount, default_page: haDefaultPage,
+      pages: haPageCount,
       tiles: haTiles.map(t => {
         const o = { id: t.id, entity_id: t.entity_id || "", label: t.label || "",
                     page: t.page || 0,
@@ -874,7 +866,6 @@
   function haParseTiles(str){
     haTiles = [];
     haPageCount = 1;
-    haDefaultPage = 0;
     haActivePage = 0;
     let cfg = null;
     try { cfg = JSON.parse(str || "{}"); } catch(e) { cfg = null; }
@@ -882,8 +873,6 @@
     if (cfg && Array.isArray(cfg.tiles)) {
       /* v3 carries a page per tile; v2 and older are a single page. */
       haPageCount = clampInt(cfg.pages != null ? cfg.pages : 1, 1, HA_MAX_PAGES);
-      haDefaultPage = clampInt(cfg.default_page != null ? cfg.default_page : 0,
-                               0, haPageCount - 1);
       cfg.tiles.forEach((raw, i) => {
         if (!raw || typeof raw !== "object") return;
         let w = clampInt(raw.w, 1, 2), h = clampInt(raw.h, 1, 2);
@@ -946,8 +935,8 @@
       seen.add(t.id);
     });
     haSelectedId = haTiles.length ? haTiles[0].id : null;
-    /* Start the editor on the page the device will show by default. */
-    haActivePage = haDefaultPage;
+    /* Keep the editor on a valid page after a config reload. */
+    if (haActivePage >= haPageCount) haActivePage = 0;
     const first = pageTiles(haActivePage)[0];
     haSelectedId = first ? first.id : null;
   }
@@ -996,7 +985,7 @@
     clearTimeout(haPrevTimer); haPrevTimer = null;
     return postJson("/api/ha-config", haPayload(true))
       .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
-      .then(() => { haPreviewSent = true; if (okMsg) showToast(okMsg, "success"); })
+      .then(() => { haPreviewSent = true; if (window.invalidatePageRegistry) window.invalidatePageRegistry(); if (okMsg) showToast(okMsg, "success"); })
       .catch(e => { showToast("Preview failed: " + e.message, "error"); });
   }
 
@@ -1048,6 +1037,7 @@
     return postJson("/api/ha-config", body).then(r => {
       if (!r.ok) throw new Error("Home Assistant: HTTP " + r.status);
       haStored = json; haPreviewSent = false;
+      if (window.invalidatePageRegistry) window.invalidatePageRegistry();
     });
   }
 

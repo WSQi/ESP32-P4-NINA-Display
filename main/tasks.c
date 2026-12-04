@@ -415,6 +415,8 @@ void input_task(void *arg) {
                     && !app_config_get()->json_enabled) continue;
                 if (candidate == PAGE_IDX_HA && !nina_dashboard_is_ha_page()
                     && !app_config_get()->ha_enabled) continue;
+                if ((candidate == PAGE_IDX_HA2 || candidate == PAGE_IDX_HA3) &&
+                    !nina_dashboard_page_is_available(candidate)) continue;
                 if (candidate == PAGE_IDX_OCTOPRINT && !nina_dashboard_is_octoprint_page()
                     && !app_config_get()->octoprint_enabled) continue;
                 if (candidate == PAGE_IDX_ADSB && !nina_dashboard_is_adsb_page()
@@ -807,9 +809,12 @@ static bool ha_poll_once(void *arg) {
          * page is visible -- a snapshot has no consumer otherwise, and the
          * JPEG is the largest allocation in this loop. */
         if (ha_page_active) {
-            ha_client_poll_cameras(cfg->ha_base_url, cfg->ha_token, &ha_data,
-                                   ha_page_get_active(),
-                                   ha_page_camera_offer, NULL);
+            int ha_sub = ha_page_abs_to_subpage(nina_dashboard_get_active_page());
+            if (ha_sub >= 0) {
+                ha_client_poll_cameras(cfg->ha_base_url, cfg->ha_token, &ha_data,
+                                       ha_sub,
+                                       ha_page_camera_offer, NULL);
+            }
         }
     }
     return true; /* no failure signal — retry at interval, matches json */

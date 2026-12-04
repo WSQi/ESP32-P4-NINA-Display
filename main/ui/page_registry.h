@@ -85,9 +85,13 @@ typedef uint8_t page_ref_t;
 #define PAGE_REF_RADAR              ((page_ref_t)27)
 #define PAGE_REF_CLOUDS             ((page_ref_t)28)
 #define PAGE_REF_ADSB               ((page_ref_t)29)
+/* v85: Home Assistant sub-pages promoted to real device pages. HA1 keeps the
+ * legacy PAGE_REF_HA id so existing pins stay valid; HA2/HA3 are appended. */
+#define PAGE_REF_HA2                ((page_ref_t)30)
+#define PAGE_REF_HA3                ((page_ref_t)31)
 
 /** Exclusive upper bound on assigned ids. */
-#define PAGE_REF_ID_MAX ((page_ref_t)30)
+#define PAGE_REF_ID_MAX ((page_ref_t)32)
 
 /** What kind of UI surface a page_ref names. */
 typedef enum {

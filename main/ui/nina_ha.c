@@ -34,6 +34,7 @@
 #include "display_defs.h"
 #include "jpeg_utils.h"
 #include "nina_dashboard_internal.h"  /* current_theme, OUTER_PADDING, screen_size() */
+#include "page_registry.h"        /* PAGE_REF_HA/HA2/HA3 for legacy pin migration */
 #include "nina_empty_state.h"
 #include "page_conn.h"
 #include "tasks.h"                     /* ha_kick_poll */
@@ -199,21 +200,16 @@ typedef struct {
     int      w, h;
 } ha_tile_w_t;
 
-static lv_obj_t *s_root = NULL;
-/* One absolutely-positioned container per dashboard sub-page. Only the active
- * page is visible; hidden pages keep their rendered/cached widgets so a swipe
- * is instant. s_grids[0] is always created (single-page configs never allocate
- * more). */
+static lv_obj_t *s_parent = NULL;
+/* One independent top-level page root per HA sub-page. The page registry
+ * registers HA1/HA2/HA3 as real device pages, so the global nav owns which one
+ * is visible; there is no internal pager any more. Each root keeps its grid,
+ * empty-state overlay and stale label across config rebuilds. */
+static lv_obj_t *s_roots[HA_DASH_MAX_PAGES];
 static lv_obj_t *s_grids[HA_DASH_MAX_PAGES];
-static lv_obj_t *s_page_dots[HA_DASH_MAX_PAGES];
-static lv_obj_t *s_page_dots_cont = NULL;
+static lv_obj_t *s_overlays[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_stale_lbls[HA_DASH_MAX_PAGES];
 static int       s_page_count = 1;
-static int       s_active_page = 0;
-static int       s_default_page = 0;
-static bool      s_page_anim = false;
-static int       s_page_anim_from = -1;
-static lv_obj_t *s_overlay = NULL;
-static lv_obj_t *s_stale_lbl = NULL;
 static bool      s_stale = false;
 
 static ha_dashboard_t s_layout;
@@ -1074,39 +1070,71 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
 
 /* ── Overlay / stale ──────────────────────────────────────────────────── */
 
-static void overlay_show(const char *title) {
-    if (!s_overlay) return;
-    nina_empty_state_set_title(s_overlay, title);
-    nina_empty_state_show(s_overlay);
+static void overlay_show(int page, const char *title) {
+    if (page < 0 || page >= HA_DASH_MAX_PAGES || !s_overlays[page]) return;
+    nina_empty_state_set_title(s_overlays[page], title);
+    nina_empty_state_show(s_overlays[page]);
+    lv_obj_move_foreground(s_overlays[page]);
 }
-static void overlay_hide(void) {
-    if (s_overlay) nina_empty_state_hide(s_overlay);
+static void overlay_hide(int page) {
+    if (page >= 0 && page < HA_DASH_MAX_PAGES && s_overlays[page]) {
+        nina_empty_state_hide(s_overlays[page]);
+    }
 }
-static void overlay_busy(bool busy) {
-    if (s_overlay) nina_empty_state_set_busy(s_overlay, busy);
+static void overlay_busy(int page, bool busy) {
+    if (page >= 0 && page < HA_DASH_MAX_PAGES && s_overlays[page]) {
+        nina_empty_state_set_busy(s_overlays[page], busy);
+    }
+}
+
+static lv_obj_t *stale_label_create(lv_obj_t *parent) {
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text(l, "Reconnecting...");
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+    lv_obj_add_flag(l, LV_OBJ_FLAG_FLOATING);
+    lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+    if (current_theme) {
+        int gb = app_config_get()->color_brightness;
+        lv_obj_set_style_text_color(l, lv_color_hex(theme_label(gb)), 0);
+    }
+    return l;
 }
 
 static void set_stale(bool stale) {
     if (s_stale == stale) return;
     s_stale = stale;
-    if (s_page_count > 0 && s_active_page < s_page_count && s_grids[s_active_page]) {
-        lv_obj_set_style_opa(s_grids[s_active_page], stale ? LV_OPA_60 : LV_OPA_COVER, 0);
-    }
-    if (stale && !s_stale_lbl && s_root) {
-        s_stale_lbl = lv_label_create(s_root);
-        lv_label_set_text(s_stale_lbl, "Reconnecting...");
-        lv_obj_set_style_text_font(s_stale_lbl, &lv_font_montserrat_16, 0);
-        lv_obj_add_flag(s_stale_lbl, LV_OBJ_FLAG_FLOATING);
-        lv_obj_align(s_stale_lbl, LV_ALIGN_BOTTOM_MID, 0, 0);
-        if (current_theme) {
-            int gb = app_config_get()->color_brightness;
-            lv_obj_set_style_text_color(s_stale_lbl, lv_color_hex(theme_label(gb)), 0);
+    int gb = app_config_get()->color_brightness;
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        if (s_grids[p]) {
+            lv_obj_set_style_opa(s_grids[p], stale ? LV_OPA_60 : LV_OPA_COVER, 0);
         }
-        if (s_overlay) lv_obj_move_foreground(s_overlay);
+        if (s_stale_lbls[p]) {
+            if (stale) {
+                lv_obj_remove_flag(s_stale_lbls[p], LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_foreground(s_stale_lbls[p]);
+                if (current_theme) {
+                    lv_obj_set_style_text_color(s_stale_lbls[p],
+                        lv_color_hex(theme_label(gb)), 0);
+                }
+            } else {
+                lv_obj_add_flag(s_stale_lbls[p], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
     }
-    if (s_stale_lbl) {
-        if (stale) lv_obj_remove_flag(s_stale_lbl, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(s_stale_lbl, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void status_all(const char *title, bool busy) {
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        if (p < s_page_count) overlay_show(p, title);
+        else                overlay_hide(p);
+        overlay_busy(p, busy);
+    }
+}
+static void status_hide_all(void) {
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        overlay_hide(p);
+        overlay_busy(p, false);
     }
 }
 
@@ -1122,170 +1150,27 @@ static void clear_tiles(void) {
     }
     for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
         if (s_grids[p]) {
-            /* A sub-page cross-fade may still be running; cancel it before the
-             * object is freed so no animation callback touches a dangling
-             * widget. */
             lv_anim_delete(s_grids[p], NULL);
             lv_obj_delete(s_grids[p]);
             s_grids[p] = NULL;
         }
-        s_page_dots[p] = NULL;
-    }
-    if (s_page_dots_cont) {
-        lv_obj_delete(s_page_dots_cont);
-        s_page_dots_cont = NULL;
     }
     memset(s_tiles, 0, sizeof(s_tiles));
     s_tile_count = 0;
     s_page_count = 1;
-    s_active_page = 0;
-    s_default_page = 0;
-    s_page_anim = false;
-    s_page_anim_from = -1;
 }
 
-/* ── Sub-page pager ──────────────────────────────────────────────────── */
-
-static void page_dots_update(void) {
-    if (!s_page_dots_cont) return;
-    int gb = app_config_get()->color_brightness;
-    bool red = theme_is_red_night(current_theme);
-    for (int p = 0; p < s_page_count; p++) {
-        if (!s_page_dots[p]) continue;
-        uint32_t c;
-        if (p == s_active_page) {
-            c = red ? current_theme->text_color
-                    : (current_theme ? current_theme->progress_color : 0x3b82f6);
-        } else {
-            c = red ? current_theme->bento_border
-                    : 0x4b5563;
-        }
-        lv_obj_set_style_bg_color(s_page_dots[p],
-            lv_color_hex(app_config_apply_brightness(c, gb)), 0);
-    }
-}
-
-static void render_active_page(void) {
+static void render_all_pages(void) {
     int gb = app_config_get()->color_brightness;
     for (int i = 0; i < s_tile_count; i++) {
         ha_tile_w_t *tw = &s_tiles[i];
-        if (tw->cfg.page != s_active_page) continue;
         ha_entity_view_t v = tw->view;
         bool valid = tw->view_valid;
         render_tile(tw, valid ? &v : NULL, valid, gb);
     }
 }
 
-static void page_fade_cb(void *var, int32_t v) {
-    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
-}
-
-static void page_fade_in_done_cb(lv_anim_t *a) {
-    (void)a;
-    s_page_anim = false;
-    s_page_anim_from = -1;
-    if (s_active_page >= 0 && s_active_page < s_page_count && s_grids[s_active_page]) {
-        lv_obj_set_style_opa(s_grids[s_active_page],
-                             s_stale ? LV_OPA_60 : LV_OPA_COVER, 0);
-    }
-    /* Camera/image tiles on the newly-visible page were skipped while hidden;
-     * fetch them now instead of waiting a full poll interval. */
-    ha_kick_poll();
-}
-
-static void page_fade_old_done_cb(lv_anim_t *a) {
-    (void)a;
-    int old = s_page_anim_from;
-    s_page_anim_from = -1;
-    if (old < 0 || old >= s_page_count || old == s_active_page || !s_grids[old]) {
-        return;
-    }
-    /* The incoming page is now fully opaque and on top; detach the outgoing
-     * one. Reset its opacity so it is ready for the next cross-fade. */
-    lv_obj_set_style_opa(s_grids[old], LV_OPA_COVER, 0);
-    lv_obj_add_flag(s_grids[old], LV_OBJ_FLAG_HIDDEN);
-}
-
-static void ha_switch_page(int target) {
-    if (!s_root || s_page_count <= 1) return;
-    if (s_page_anim) return;
-    if (target < 0 || target >= s_page_count || target == s_active_page) return;
-    if (!s_grids[target] || !s_grids[s_active_page]) return;
-
-    s_page_anim = true;
-    s_page_anim_from = s_active_page;
-    int from = s_active_page;
-
-    /* Cross-fade instead of sequential fade-out then fade-in: the new page is
-     * shown transparent on top and both fade together. This halves the time to
-     * first paint (180 ms total instead of 400 ms) and, because the old page is
-     * still drawn throughout, the panel never flashes blank/white. */
-    s_active_page = target;
-    render_active_page();
-    lv_obj_set_style_opa(s_grids[target], LV_OPA_TRANSP, 0);
-    lv_obj_remove_flag(s_grids[target], LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(s_grids[target]);
-
-    lv_anim_t out;
-    lv_anim_init(&out);
-    lv_anim_set_var(&out, s_grids[from]);
-    lv_anim_set_exec_cb(&out, page_fade_cb);
-    lv_anim_set_values(&out, LV_OPA_COVER, LV_OPA_TRANSP);
-    lv_anim_set_duration(&out, 180);
-    lv_anim_set_ready_cb(&out, page_fade_old_done_cb);
-    lv_anim_start(&out);
-
-    lv_anim_t in;
-    lv_anim_init(&in);
-    lv_anim_set_var(&in, s_grids[target]);
-    lv_anim_set_exec_cb(&in, page_fade_cb);
-    lv_anim_set_values(&in, LV_OPA_TRANSP, s_stale ? LV_OPA_60 : LV_OPA_COVER);
-    lv_anim_set_duration(&in, 180);
-    lv_anim_set_ready_cb(&in, page_fade_in_done_cb);
-    lv_anim_start(&in);
-
-    page_dots_update();
-}
-
-static void ha_gesture_cb(lv_event_t *e) {
-    if (s_page_anim || s_page_count <= 1) return;
-    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
-    int target = s_active_page;
-    if (dir == LV_DIR_LEFT)       target = s_active_page + 1;
-    else if (dir == LV_DIR_RIGHT) target = s_active_page - 1;
-    else return;
-    if (target < 0 || target >= s_page_count) return;
-    /* Consume the gesture so the top-level page swipe does not also fire. */
-    lv_event_stop_bubbling(e);
-    ha_switch_page(target);
-}
-
-static void build_page_dots(void) {
-    if (s_page_count <= 1 || !s_root) return;
-
-    s_page_dots_cont = lv_obj_create(s_root);
-    lv_obj_remove_style_all(s_page_dots_cont);
-    lv_obj_set_size(s_page_dots_cont, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_align(s_page_dots_cont, LV_ALIGN_BOTTOM_MID, 0,
-                 -(10 + screen_safe_inset() / 2));
-    lv_obj_set_flex_flow(s_page_dots_cont, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_page_dots_cont, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_page_dots_cont, 8, 0);
-    lv_obj_remove_flag(s_page_dots_cont, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(s_page_dots_cont, LV_OBJ_FLAG_CLICKABLE);
-
-    for (int p = 0; p < s_page_count; p++) {
-        s_page_dots[p] = lv_obj_create(s_page_dots_cont);
-        lv_obj_remove_style_all(s_page_dots[p]);
-        lv_obj_set_size(s_page_dots[p], 8, 8);
-        lv_obj_set_style_radius(s_page_dots[p], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(s_page_dots[p], LV_OPA_COVER, 0);
-    }
-    page_dots_update();
-}
-
-static void build_all(const ha_dashboard_t *layout, bool reset_page) {
+static void build_all(const ha_dashboard_t *layout) {
     s_layout = *layout;
     s_tile_count = layout->count;
     if (s_tile_count > HA_DASH_MAX_TILES) s_tile_count = HA_DASH_MAX_TILES;
@@ -1293,49 +1178,110 @@ static void build_all(const ha_dashboard_t *layout, bool reset_page) {
     s_page_count = layout->page_count;
     if (s_page_count < 1) s_page_count = 1;
     if (s_page_count > HA_DASH_MAX_PAGES) s_page_count = HA_DASH_MAX_PAGES;
-    s_default_page = layout->default_page;
-    if (s_default_page >= s_page_count) s_default_page = 0;
-    if (reset_page) s_active_page = s_default_page;
-    if (s_active_page >= s_page_count) s_active_page = s_default_page;
 
     for (int p = 0; p < s_page_count; p++) {
-        s_grids[p] = lv_obj_create(s_root);
+        s_grids[p] = lv_obj_create(s_roots[p]);
         lv_obj_remove_style_all(s_grids[p]);
         lv_obj_clear_flag(s_grids[p], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_size(s_grids[p], LV_PCT(100), LV_PCT(100));
         lv_obj_set_pos(s_grids[p], 0, 0);
-        if (p != s_active_page) lv_obj_add_flag(s_grids[p], LV_OBJ_FLAG_HIDDEN);
+        if (s_overlays[p]) lv_obj_move_foreground(s_overlays[p]);
+        if (s_stale_lbls[p]) lv_obj_move_foreground(s_stale_lbls[p]);
     }
 
     for (int i = 0; i < s_tile_count; i++) {
         build_tile(&s_tiles[i], &layout->tiles[i], i);
     }
 
-    build_page_dots();
-    render_active_page();
+    render_all_pages();
 
-    if (s_stale && s_grids[s_active_page]) {
-        lv_obj_set_style_opa(s_grids[s_active_page], LV_OPA_60, 0);
+    if (s_stale) {
+        for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+            if (s_grids[p]) lv_obj_set_style_opa(s_grids[p], LV_OPA_60, 0);
+            if (s_stale_lbls[p]) lv_obj_remove_flag(s_stale_lbls[p], LV_OBJ_FLAG_HIDDEN);
+        }
     }
-    if (s_stale_lbl) lv_obj_move_foreground(s_stale_lbl);
-    if (s_page_dots_cont) lv_obj_move_foreground(s_page_dots_cont);
-    if (s_overlay) lv_obj_move_foreground(s_overlay);
 }
 
-/* ── Public API ───────────────────────────────────────────────────────── */
+/* ── Legacy default-page migration ───────────────────────────────────── */
 
-lv_obj_t *ha_page_create(lv_obj_t *parent) {
-    if (!parent) return NULL;
+void ha_page_migrate_legacy_default(void) {
+    ha_dashboard_t d;
+    char err[96];
+    if (ha_dashboard_parse(app_config_get_ha_tiles(), &d, err, sizeof(err)) != 0) return;
+    if (d.default_page == 0 || d.page_count <= 1) return;
 
-    s_root = lv_obj_create(parent);
-    lv_obj_remove_style_all(s_root);
-    lv_obj_set_size(s_root, ui_page_root_size(), ui_page_root_size());
-    lv_obj_center(s_root);
-    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
+    int sub = d.default_page;
+    if (sub > 2) sub = 2;
+    if (sub >= d.page_count) return;
+    page_ref_t new_id = (sub == 1) ? PAGE_REF_HA2 : PAGE_REF_HA3;
 
-    /* Internal sub-page swipe: consumed here so the top-level pager does not
-     * also flip pages. */
-    lv_obj_add_event_cb(s_root, ha_gesture_cb, LV_EVENT_GESTURE, NULL);
+    app_config_t *snap = heap_caps_malloc(sizeof(app_config_t), MALLOC_CAP_SPIRAM);
+    if (snap) {
+        memcpy(snap, app_config_get(), sizeof(app_config_t));
+        bool changed = false;
+        if (snap->active_page_override == PAGE_REF_HA) {
+            snap->active_page_override = (int8_t)new_id; changed = true;
+        }
+        if (snap->idle_page_override_target == PAGE_REF_HA) {
+            snap->idle_page_override_target = (int8_t)new_id; changed = true;
+        }
+        if (snap->default_tap_target_page == PAGE_REF_HA) {
+            snap->default_tap_target_page = (uint8_t)new_id; changed = true;
+        }
+        for (int i = 0; i < ARP_ORDER_CAPACITY; i++) {
+            if (snap->auto_rotate_order2[i] == PAGE_REF_HA) {
+                snap->auto_rotate_order2[i] = (uint8_t)new_id;
+                changed = true;
+            }
+        }
+        if (changed) app_config_save(snap);
+        heap_caps_free(snap);
+    }
+
+    /* Clear the obsolete field so this migration runs once. */
+    d.default_page = 0;
+    char *buf = heap_caps_malloc(HA_TILES_CONFIG_MAX, MALLOC_CAP_SPIRAM);
+    if (buf && ha_dashboard_serialize(&d, buf, HA_TILES_CONFIG_MAX)) {
+        app_config_set_ha_tiles(buf);
+    }
+    if (buf) heap_caps_free(buf);
+    ESP_LOGI(TAG, "Migrated HA default page %d → device page id %d",
+             sub, (int)new_id);
+}
+
+/* ── Tree creation / public API ──────────────────────────────────────── */
+
+static void ha_ensure_tree(lv_obj_t *parent) {
+    if (s_parent) return;
+    s_parent = parent;
+
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        s_roots[p] = lv_obj_create(parent);
+        lv_obj_remove_style_all(s_roots[p]);
+        lv_obj_set_size(s_roots[p], ui_page_root_size(), ui_page_root_size());
+        lv_obj_center(s_roots[p]);
+        lv_obj_clear_flag(s_roots[p], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(s_roots[p], LV_OBJ_FLAG_HIDDEN);
+    }
+
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        s_overlays[p] = nina_empty_state_create(s_roots[p], ICON_CLOUD_OFF,
+                                                "Not Connected",
+                                                "Enter your Home Assistant address and token.",
+                                                0);
+        if (s_overlays[p]) {
+            lv_obj_move_foreground(s_overlays[p]);
+            lv_obj_add_flag(s_overlays[p], LV_OBJ_FLAG_FLOATING);
+            lv_obj_set_size(s_overlays[p], LV_PCT(100), LV_PCT(100));
+            lv_obj_set_pos(s_overlays[p], 0, 0);
+            lv_obj_set_style_bg_color(s_overlays[p], lv_color_hex(0x000000), 0);
+            lv_obj_set_style_bg_opa(s_overlays[p], LV_OPA_COVER, 0);
+            nina_empty_state_hide(s_overlays[p]);
+        }
+        s_stale_lbls[p] = stale_label_create(s_roots[p]);
+        if (s_stale_lbls[p]) lv_obj_move_foreground(s_stale_lbls[p]);
+    }
 
     ha_dashboard_t layout;
     char err[96];
@@ -1346,38 +1292,44 @@ lv_obj_t *ha_page_create(lv_obj_t *parent) {
         layout.cols = HA_DASH_GRID_COLS;
         layout.rows = HA_DASH_GRID_ROWS;
     }
-    build_all(&layout, true);
+    build_all(&layout);
+}
 
-    s_overlay = nina_empty_state_create(s_root, ICON_CLOUD_OFF,
-                                        "Not Connected",
-                                        "Enter your Home Assistant address and token.",
-                                        0);
-    if (s_overlay) {
-        lv_obj_move_foreground(s_overlay);
-        lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_FLOATING);
-        lv_obj_set_size(s_overlay, LV_PCT(100), LV_PCT(100));
-        lv_obj_set_pos(s_overlay, 0, 0);
-        lv_obj_set_style_bg_color(s_overlay, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_bg_opa(s_overlay, LV_OPA_COVER, 0);
+void ha_page_reset_tree(void) {
+    for (int i = 0; i < s_tile_count; i++) {
+        if (s_tiles[i].pixels) {
+            heap_caps_free(s_tiles[i].pixels);
+            s_tiles[i].pixels = NULL;
+        }
+        s_tiles[i].has_pixels = false;
     }
+    memset(s_tiles, 0, sizeof(s_tiles));
+    memset(s_roots, 0, sizeof(s_roots));
+    memset(s_grids, 0, sizeof(s_grids));
+    memset(s_overlays, 0, sizeof(s_overlays));
+    memset(s_stale_lbls, 0, sizeof(s_stale_lbls));
+    s_parent = NULL;
+    s_tile_count = 0;
+    s_page_count = 1;
+    s_stale = false;
+    s_refresh_applied = false;
+}
 
-    return s_root;
+lv_obj_t *ha_page_create(lv_obj_t *parent, int page) {    if (!parent || page < 0 || page >= HA_DASH_MAX_PAGES) return NULL;
+    ha_ensure_tree(parent);
+    return s_roots[page];
+}
+
+lv_obj_t *ha_page_get_root(int page) {
+    if (page < 0 || page >= HA_DASH_MAX_PAGES) return NULL;
+    return s_roots[page];
 }
 
 void ha_page_update(const ha_data_t *data) {
-    if (!s_root || !data) return;
+    if (!s_parent || !data) return;
 
     const app_config_t *cfg = app_config_get();
 
-    /* Safety net: the poller may see a layout the page has not rebuilt (e.g. a
-     * config POST that could not take the display lock, or a preview applied
-     * while the page was hidden). Compare the whole layout, not just the tile
-     * count: a move or resize keeps the count but changes x/y/w/h.
-     *
-     * A generation change means this snapshot came from a fresh poll. When the
-     * page already rebuilt from the same config (s_refresh_applied), a snapshot
-     * that has not bumped layout_gen is the old layout and must be ignored --
-     * otherwise it would undo the preview until the next successful poll. */
     bool gen_changed = (data->layout_gen != s_seen_gen);
     if (gen_changed) {
         s_seen_gen = data->layout_gen;
@@ -1388,13 +1340,12 @@ void ha_page_update(const ha_data_t *data) {
                            memcmp(&data->layout, &s_layout, sizeof(s_layout)) != 0);
     if (layout_changed && (gen_changed || !s_refresh_applied)) {
         clear_tiles();
-        build_all(&data->layout, false);
+        build_all(&data->layout);
     }
 
     if (cfg->ha_base_url[0] == '\0') {
-        overlay_busy(false);
         set_stale(false);
-        overlay_show("Not Connected");
+        status_all("Not Connected", false);
         return;
     }
 
@@ -1402,25 +1353,23 @@ void ha_page_update(const ha_data_t *data) {
                                     (int)data->fail_count);
     if (st == PAGE_CONN_CONNECTING) {
         set_stale(false);
-        overlay_show(nina_empty_state_wait_title("Connecting to Home Assistant..."));
-        overlay_busy(true);
+        status_all(nina_empty_state_wait_title("Connecting to Home Assistant..."), true);
         return;
     }
-    overlay_busy(false);
 
     if (st == PAGE_CONN_DOWN) {
         set_stale(false);
-        overlay_show("Cannot Reach Home Assistant");
+        status_all("Cannot Reach Home Assistant", false);
         return;
     }
 
     set_stale(st == PAGE_CONN_STALE);
 
     if (data->tile_count == 0) {
-        overlay_show("No Tiles Configured");
+        status_all("No Tiles Configured", false);
         return;
     }
-    overlay_hide();
+    status_hide_all();
 
     int gb = cfg->color_brightness;
     int64_t now_ms = esp_timer_get_time() / 1000;
@@ -1431,29 +1380,8 @@ void ha_page_update(const ha_data_t *data) {
         bool valid = data->view_valid[i];
         const ha_entity_view_t *nv = valid ? &data->views[i] : NULL;
 
-        /* Hidden sub-pages only cache the latest view: rendering them costs CPU
-         * and row updates for pixels nobody sees, so paint happens when the page
-         * is swiped in (render_active_page). */
-        if (tw->cfg.page != s_active_page) {
-            if (nv) {
-                tw->view = *nv;
-                tw->view_valid = true;
-            } else {
-                memset(&tw->view, 0, sizeof(tw->view));
-                tw->view_valid = false;
-            }
-            tw->has_rendered = false;
-            continue;
-        }
-
-        /* Don't repaint over a live drag; the filling bar is being driven by
-         * the press handlers and the poll must not fight it. */
         if (tw->dragging) continue;
 
-        /* A control was just sent: keep the optimistic value until the poll
-         * reflects a change from the pre-action snapshot. A stale poll (still
-         * carrying the pre-action value) must not flash the old state back.
-         * Give up after 15 s in case the entity never changes. */
         if (tw->pending) {
             bool confirmed = ha_action_confirmed(nv, &tw->pre_view);
             if (!confirmed && (now_ms - tw->action_ms) < 15000) continue;
@@ -1477,7 +1405,7 @@ void ha_page_update(const ha_data_t *data) {
 }
 
 void ha_page_apply_theme(void) {
-    if (!s_root) return;
+    if (!s_parent) return;
     int gb = app_config_get()->color_brightness;
 
     for (int i = 0; i < s_tile_count; i++) {
@@ -1490,21 +1418,20 @@ void ha_page_apply_theme(void) {
             lv_obj_set_style_text_color(tw->value, lv_color_hex(theme_text(gb)), 0);
             tw->cached_value_color = UINT32_MAX;
         }
-        tw->cached_accent = UINT32_MAX;   /* force chip recolour on next render */
+        tw->cached_accent = UINT32_MAX;
     }
 
-    if (s_overlay) {
-        nina_empty_state_apply_theme(s_overlay, current_theme, gb);
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        if (s_overlays[p]) nina_empty_state_apply_theme(s_overlays[p], current_theme, gb);
+        if (s_stale_lbls[p]) {
+            lv_obj_set_style_text_color(s_stale_lbls[p], lv_color_hex(theme_label(gb)), 0);
+        }
+        if (s_roots[p]) lv_obj_invalidate(s_roots[p]);
     }
-    if (s_stale_lbl) {
-        lv_obj_set_style_text_color(s_stale_lbl, lv_color_hex(theme_label(gb)), 0);
-    }
-    page_dots_update();
-    lv_obj_invalidate(s_root);
 }
 
 void ha_page_refresh_config(void) {
-    if (!s_root) return;
+    if (!s_parent) return;
 
     ha_dashboard_t layout;
     char err[96];
@@ -1517,13 +1444,9 @@ void ha_page_refresh_config(void) {
     }
 
     clear_tiles();
-    build_all(&layout, true);
-    overlay_hide();
+    build_all(&layout);
+    status_hide_all();
 
-    /* The published snapshot still belongs to the layout we just replaced.
-     * Don't let the periodic update compare against it (see s_seen_gen), and
-     * blank the fresh tiles so they cannot show values from the old entities
-     * for the moment before the next poll lands. */
     s_refresh_applied = true;
     int gb = app_config_get()->color_brightness;
     for (int i = 0; i < s_tile_count; i++) {
@@ -1585,33 +1508,13 @@ void ha_page_camera_offer(const char *entity_id, const uint8_t *jpg, size_t len,
     bsp_display_unlock();
 }
 
-/* ── Sub-page hooks for the nav dispatcher / web ─────────────────────── */
-
-void ha_page_on_show(void) {
-    if (!s_root) return;
-    int target = s_default_page;
-    if (target < 0 || target >= s_page_count) target = 0;
-    if (target == s_active_page || !s_grids[target]) return;
-    if (s_grids[s_active_page]) {
-        lv_obj_add_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_opa(s_grids[s_active_page], LV_OPA_COVER, 0);
-    }
-    s_active_page = target;
-    render_active_page();
-    lv_obj_remove_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_opa(s_grids[s_active_page],
-                         s_stale ? LV_OPA_60 : LV_OPA_COVER, 0);
-    page_dots_update();
+int ha_page_abs_to_subpage(int abs_page_idx) {
+    if (abs_page_idx == PAGE_IDX_HA)  return 0;
+    if (abs_page_idx == PAGE_IDX_HA2) return 1;
+    if (abs_page_idx == PAGE_IDX_HA3) return 2;
+    return -1;
 }
 
 int ha_page_get_count(void) {
     return s_page_count > 0 ? s_page_count : 1;
-}
-
-int ha_page_get_default(void) {
-    return s_default_page;
-}
-
-int ha_page_get_active(void) {
-    return s_active_page;
 }

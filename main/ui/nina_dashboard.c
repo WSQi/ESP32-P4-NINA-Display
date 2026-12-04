@@ -95,21 +95,35 @@ static const page_ops_t s_json_page_ops = {
     .is_available = NULL,
 };
 
-/* Home Assistant page — always at PAGE_IDX_HA (5), excluded from indicators.
- * ha_obj is NULL when disabled (same NULL-when-disabled pattern as JSON). */
-static lv_obj_t *ha_obj = NULL;
-static lv_obj_t *ha_page_created = NULL;  /* NULL until the feature is first enabled */
+/* Home Assistant pages — PAGE_IDX_HA (10), PAGE_IDX_HA2 (19), PAGE_IDX_HA3
+ * (20). They are real device pages so the Behavior lists can pin each one.
+ * Each root is NULL when disabled (same NULL-when-disabled pattern as JSON). */
+static lv_obj_t *ha_obj[HA_DASH_MAX_PAGES] = { NULL, NULL, NULL };
+static lv_obj_t *ha_page_created[HA_DASH_MAX_PAGES] = { NULL, NULL, NULL };
+static const int ha_page_idx[HA_DASH_MAX_PAGES] = {
+    PAGE_IDX_HA, PAGE_IDX_HA2, PAGE_IDX_HA3
+};
 
-static lv_obj_t *ha_ops_get_obj(void) { return ha_obj; }
+static lv_obj_t *ha_ops_get_obj0(void) { return ha_obj[0]; }
+static lv_obj_t *ha_ops_get_obj1(void) { return ha_obj[1]; }
+static lv_obj_t *ha_ops_get_obj2(void) { return ha_obj[2]; }
+static lv_obj_t *ha_create0(lv_obj_t *parent) { return ha_page_create(parent, 0); }
+static lv_obj_t *ha_create1(lv_obj_t *parent) { return ha_page_create(parent, 1); }
+static lv_obj_t *ha_create2(lv_obj_t *parent) { return ha_page_create(parent, 2); }
+static bool ha_avail0(void) { return app_config_get()->ha_enabled && ha_obj[0] != NULL; }
+static bool ha_avail1(void) { return app_config_get()->ha_enabled && ha_page_get_count() >= 2 && ha_obj[1] != NULL; }
+static bool ha_avail2(void) { return app_config_get()->ha_enabled && ha_page_get_count() >= 3 && ha_obj[2] != NULL; }
 
-static const page_ops_t s_ha_page_ops = {
-    .create       = ha_page_create,
-    .destroy      = NULL,
-    .get_obj      = ha_ops_get_obj,
-    .show         = ha_page_on_show,
-    .hide         = NULL,
-    .apply_theme  = ha_page_apply_theme,
-    .is_available = NULL,
+static const page_ops_t s_ha_page_ops[HA_DASH_MAX_PAGES] = {
+    { .create = ha_create0, .destroy = NULL, .get_obj = ha_ops_get_obj0,
+      .show = NULL, .hide = NULL, .apply_theme = ha_page_apply_theme,
+      .is_available = ha_avail0 },
+    { .create = ha_create1, .destroy = NULL, .get_obj = ha_ops_get_obj1,
+      .show = NULL, .hide = NULL, .apply_theme = ha_page_apply_theme,
+      .is_available = ha_avail1 },
+    { .create = ha_create2, .destroy = NULL, .get_obj = ha_ops_get_obj2,
+      .show = NULL, .hide = NULL, .apply_theme = ha_page_apply_theme,
+      .is_available = ha_avail2 },
 };
 
 /* OctoPrint 3D Printer page — always at PAGE_IDX_OCTOPRINT (6), excluded from
@@ -355,13 +369,15 @@ lv_obj_t *create_value_label(lv_obj_t *parent) {
  *   PAGE_IDX_IMG_RADAR     (7)                  = Image page: Weather Radar
  *   PAGE_IDX_IMG_CLOUDS    (8)                  = Image page: Clouds (GOES GeoColor)
  *   PAGE_IDX_JSON          (9)                  = JSON Display page
- *   PAGE_IDX_HA            (10)                 = Home Assistant page
+ *   PAGE_IDX_HA            (10)                 = Home Assistant page 1
  *   PAGE_IDX_OCTOPRINT     (11)                 = OctoPrint 3D Printer page
  *   PAGE_IDX_ADSB          (12)                 = ADS-B aircraft page
  *   PAGE_IDX_SUMMARY       (13)                 = summary page
  *   NINA_PAGE_OFFSET .. NINA_PAGE_OFFSET+pc-1   = NINA instance pages  (pages[idx - NINA_PAGE_OFFSET])
  *   SETTINGS_PAGE_IDX(pc)                       = settings page
  *   SYSINFO_PAGE_IDX(pc)                        = sysinfo page
+ *   PAGE_IDX_HA2           (19)                 = Home Assistant page 2
+ *   PAGE_IDX_HA3           (20)                 = Home Assistant page 3
  *   total_page_count                            = page_count + EXTRA_PAGES
  */
 
@@ -384,11 +400,20 @@ static page_ref_t page_idx_to_ref_id(int idx) {
     if (idx == PAGE_IDX_SPOTIFY) return PAGE_REF_SPOTIFY;
     if (idx == PAGE_IDX_JSON) return PAGE_REF_JSON;
     if (idx == PAGE_IDX_HA) return PAGE_REF_HA;
+    if (idx == PAGE_IDX_HA2) return PAGE_REF_HA2;
+    if (idx == PAGE_IDX_HA3) return PAGE_REF_HA3;
     if (idx == PAGE_IDX_OCTOPRINT) return PAGE_REF_OCTOPRINT;
     if (idx == PAGE_IDX_ADSB) return PAGE_REF_ADSB;
     if (PAGE_IDX_IS_IMAGE(idx)) return s_img_ref[PAGE_IDX_TO_IMG_SRC(idx)];
     if (idx == SYSINFO_PAGE_IDX(page_count)) return PAGE_REF_SYSINFO;
     return PAGE_REF_ID_MAX;
+}
+
+/* Registry id for HA sub-page p (0..2). HA1 keeps the legacy id. */
+static page_ref_t page_ref_ha_for_subpage(int p) {
+    if (p == 1) return PAGE_REF_HA2;
+    if (p == 2) return PAGE_REF_HA3;
+    return PAGE_REF_HA;
 }
 
 /* Ops-driven variants of the get_obj/hide/show dispatchers. Returns true if
@@ -533,13 +558,18 @@ static bool page_is_navigable(int idx) {
     if (idx == SETTINGS_PAGE_IDX(page_count)) return true;
     /* Summary is only reachable while at least one NINA rig is usable. */
     if (idx == PAGE_IDX_SUMMARY && nina_available_count == 0) return false;
+    if (idx == PAGE_IDX_HA2 && ha_page_get_count() < 2) return false;
+    if (idx == PAGE_IDX_HA3 && ha_page_get_count() < 3) return false;
     return get_page_obj(idx) != NULL;
 }
 
 bool nina_dashboard_page_is_available(int page_idx) {
     /* A page is available iff its backing object exists. Optional pages
      * (AllSky/Spotify/image pages) have NULL objects when disabled, and NINA
-     * indices beyond page_count resolve to NULL as well. */
+     * indices beyond page_count resolve to NULL as well. HA2/HA3 additionally
+     * need the configured HA sub-page count. */
+    if (page_idx == PAGE_IDX_HA2 && ha_page_get_count() < 2) return false;
+    if (page_idx == PAGE_IDX_HA3 && ha_page_get_count() < 3) return false;
     return get_page_obj(page_idx) != NULL;
 }
 
@@ -678,6 +708,8 @@ void nina_dashboard_apply_theme(int theme_index) {
     ops_apply_theme(PAGE_IDX_ALLSKY);
     ops_apply_theme(PAGE_IDX_JSON);
     ops_apply_theme(PAGE_IDX_HA);
+    ops_apply_theme(PAGE_IDX_HA2);
+    ops_apply_theme(PAGE_IDX_HA3);
     ops_apply_theme(PAGE_IDX_OCTOPRINT);
     ops_apply_theme(PAGE_IDX_ADSB);
     ops_apply_theme(PAGE_IDX_SPOTIFY);
@@ -1735,6 +1767,9 @@ static void optional_page_set_enabled(const page_ops_t *ops, lv_obj_t **created,
 /* Set up the dashboard with one page per NINA instance */
 void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
     app_config_t *cfg = app_config_get();
+    /* v85: one-time move of the old global HA default sub-page to the new
+     * HA2/HA3 device-page pins. Idempotent (clears the obsolete field). */
+    ha_page_migrate_legacy_default();
     current_theme = themes_get(cfg->theme_index);
     update_styles();
 
@@ -1752,8 +1787,7 @@ void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
     allsky_obj = NULL;
     json_page_created = NULL;
     json_obj = NULL;
-    ha_page_created = NULL;
-    ha_obj = NULL;
+    ha_page_reset_tree();
     octoprint_page_created = NULL;
     octoprint_obj = NULL;
     adsb_page_created = NULL;
@@ -1810,10 +1844,12 @@ void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
     optional_page_set_enabled(&s_json_page_ops, &json_page_created,
                               &json_obj, PAGE_IDX_JSON, cfg->json_enabled);
 
-    /* Home Assistant page — PAGE_IDX_HA */
-    page_registry_set_ops(PAGE_REF_HA, &s_ha_page_ops);
-    optional_page_set_enabled(&s_ha_page_ops, &ha_page_created,
-                              &ha_obj, PAGE_IDX_HA, cfg->ha_enabled);
+    /* Home Assistant pages — PAGE_IDX_HA, PAGE_IDX_HA2, PAGE_IDX_HA3. */
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        page_registry_set_ops(page_ref_ha_for_subpage(p), &s_ha_page_ops[p]);
+        optional_page_set_enabled(&s_ha_page_ops[p], &ha_page_created[p],
+                                  &ha_obj[p], ha_page_idx[p], cfg->ha_enabled);
+    }
 
     /* OctoPrint 3D Printer page — PAGE_IDX_OCTOPRINT */
     page_registry_set_ops(PAGE_REF_OCTOPRINT, &s_octoprint_page_ops);
@@ -2087,12 +2123,25 @@ void nina_dashboard_set_json_enabled(bool enabled) {
 }
 
 bool nina_dashboard_is_ha_page(void) {
-    return ha_obj != NULL && active_page == PAGE_IDX_HA;
+    return (ha_obj[0] != NULL && active_page == PAGE_IDX_HA) ||
+           (ha_obj[1] != NULL && active_page == PAGE_IDX_HA2) ||
+           (ha_obj[2] != NULL && active_page == PAGE_IDX_HA3);
 }
 
 void nina_dashboard_set_ha_enabled(bool enabled) {
-    optional_page_set_enabled(&s_ha_page_ops, &ha_page_created,
-                              &ha_obj, PAGE_IDX_HA, enabled);
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        optional_page_set_enabled(&s_ha_page_ops[p], &ha_page_created[p],
+                                  &ha_obj[p], ha_page_idx[p], enabled);
+    }
+    /* If the config shrank below the page currently on screen, leave it. */
+    if ((active_page == PAGE_IDX_HA2 && ha_page_get_count() < 2) ||
+        (active_page == PAGE_IDX_HA3 && ha_page_get_count() < 3)) {
+        if (nina_dashboard_page_is_available(PAGE_IDX_HA)) {
+            nina_dashboard_show_page(PAGE_IDX_HA, total_page_count);
+        } else {
+            nina_dashboard_show_page(PAGE_IDX_SUMMARY, total_page_count);
+        }
+    }
 }
 
 bool nina_dashboard_is_octoprint_page(void) {

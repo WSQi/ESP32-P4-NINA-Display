@@ -232,8 +232,6 @@ esp_err_t spotify_devices_get_handler(httpd_req_t *req);
 esp_err_t spotify_device_post_handler(httpd_req_t *req);
 esp_err_t spotify_accounts_get_handler(httpd_req_t *req);
 esp_err_t spotify_account_post_handler(httpd_req_t *req);
-esp_err_t ha_pages_get_handler(httpd_req_t *req);
-esp_err_t ha_pages_post_handler(httpd_req_t *req);
 esp_err_t image_display_config_get_handler(httpd_req_t *req);
 esp_err_t image_display_config_post_handler(httpd_req_t *req);
 esp_err_t image_display_refresh_post_handler(httpd_req_t *req);
