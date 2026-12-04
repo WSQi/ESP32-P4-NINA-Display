@@ -299,7 +299,7 @@ Setup: Pages > Moon. The location comes from Device > System > Location.
 
 ### Spotify
 
-A full-screen Now Playing page with album art, track title and album, progress bar, and playback controls that appear on tap. When the overlay times out, normal mode keeps the title and album on a lightly dimmed cover while the artist and controls disappear; Minimal Mode returns to album art only. Data comes from the Spotify Web API through your own Spotify developer app.
+A full-screen Now Playing page with album art, track title and album, progress bar, and playback controls that appear on tap. When the overlay times out, normal mode keeps the title and artist on a lightly dimmed cover while the album, subtitle and controls disappear; Minimal Mode returns to album art only. Data comes from the Spotify Web API through your own Spotify developer app.
 
 Setup: Pages > Spotify. You need a free app at [developer.spotify.com](https://developer.spotify.com) with the redirect URI `http://127.0.0.1:8000/callback`; the tab walks you through the login.
 

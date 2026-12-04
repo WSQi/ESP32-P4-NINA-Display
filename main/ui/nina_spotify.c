@@ -10,9 +10,9 @@
  *   5. lv_obj:   Button row (prev/play-pause/next — bottom, no card)
  *
  * Idle timer hides the overlay after 5s of inactivity; tap anywhere to show.
- * Normal mode keeps the track title and album readable on a lightly dimmed
- * album art with the artist/transport controls hidden; minimal mode returns
- * to album art only.
+ * Normal mode keeps the track title and artist readable on a lightly dimmed
+ * album art with the album/subtitle/transport controls hidden; minimal mode
+ * returns to album art only.
  * Playback controls send actions via xQueueSend to spotify_action_queue.
  * LVGL refresh rate is throttled to 5000ms when idle, 33ms when active.
  */
@@ -1189,14 +1189,17 @@ static void set_idle_state(bool idle)
             /* Minimal idle: album art only. */
             lv_obj_add_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
         } else {
-            /* Normal idle: keep the title and album, drop the artist/subtitle
+            /* Normal idle: keep the title and artist, drop the album/subtitle
              * and the whole control stack. */
             lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
             if (lbl_track_subtitle) {
                 lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
             }
+            if (lbl_album_name) {
+                lv_obj_add_flag(lbl_album_name, LV_OBJ_FLAG_HIDDEN);
+            }
             if (lbl_artist_name) {
-                lv_obj_add_flag(lbl_artist_name, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_remove_flag(lbl_artist_name, LV_OBJ_FLAG_HIDDEN);
             }
         }
 
@@ -1226,6 +1229,9 @@ static void set_idle_state(bool idle)
         lv_obj_remove_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
         if (lbl_artist_name) {
             lv_obj_remove_flag(lbl_artist_name, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (lbl_album_name) {
+            lv_obj_remove_flag(lbl_album_name, LV_OBJ_FLAG_HIDDEN);
         }
         if (lbl_track_subtitle &&
             lv_label_get_text(lbl_track_subtitle)[0] != '\0') {
