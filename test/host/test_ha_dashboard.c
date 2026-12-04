@@ -417,6 +417,31 @@ static void test_pages(void)
     CHECK(strstr(out, "\"pages\":2") != NULL);
     CHECK(strstr(out, "\"default_page\":1") != NULL);
     CHECK(strstr(out, "\"page\":1") != NULL);
+
+    /* Out-of-range page/default are clamped, not rejected. */
+    const char *clamp =
+        "{\"pages\":2,\"default_page\":5,\"tiles\":["
+        "{\"entity_id\":\"light.a\",\"x\":0,\"y\":0,\"w\":1,\"h\":1,\"page\":7}"
+        "]}";
+    CHECK(ha_dashboard_parse(clamp, &d, err, sizeof(err)) == 0);
+    CHECK(d.default_page == 1);   /* clamped to the last page */
+    CHECK(d.tiles[0].page == 1);
+
+    /* Placement is page-local: a tile on page 0 does not block page 1. */
+    ha_dashboard_t d3;
+    memset(&d3, 0, sizeof(d3));
+    d3.version = HA_DASH_SCHEMA_VERSION;
+    d3.page_count = 2;
+    d3.count = 1;
+    strcpy(d3.tiles[0].entity_id, "light.a");
+    d3.tiles[0].x = 0; d3.tiles[0].y = 0; d3.tiles[0].w = 1; d3.tiles[0].h = 1;
+    int fx = -1, fy = -1;
+    CHECK(ha_dashboard_find_free(&d3, 0, -1, 1, 1, &fx, &fy));
+    CHECK(fx == 1 && fy == 0);
+    CHECK(ha_dashboard_find_free(&d3, 1, -1, 1, 1, &fx, &fy));
+    CHECK(fx == 0 && fy == 0);
+    CHECK(ha_dashboard_can_place(&d3, 1, -1, 0, 0, 1, 1));
+    CHECK(!ha_dashboard_can_place(&d3, 0, -1, 0, 0, 1, 1));
 }
 
 int main(void)

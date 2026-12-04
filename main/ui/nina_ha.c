@@ -211,7 +211,7 @@ static int       s_page_count = 1;
 static int       s_active_page = 0;
 static int       s_default_page = 0;
 static bool      s_page_anim = false;
-static int       s_page_anim_target = -1;
+static int       s_page_anim_from = -1;
 static lv_obj_t *s_overlay = NULL;
 static lv_obj_t *s_stale_lbl = NULL;
 static bool      s_stale = false;
@@ -1122,6 +1122,10 @@ static void clear_tiles(void) {
     }
     for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
         if (s_grids[p]) {
+            /* A sub-page cross-fade may still be running; cancel it before the
+             * object is freed so no animation callback touches a dangling
+             * widget. */
+            lv_anim_delete(s_grids[p], NULL);
             lv_obj_delete(s_grids[p]);
             s_grids[p] = NULL;
         }
@@ -1137,7 +1141,7 @@ static void clear_tiles(void) {
     s_active_page = 0;
     s_default_page = 0;
     s_page_anim = false;
-    s_page_anim_target = -1;
+    s_page_anim_from = -1;
 }
 
 /* ── Sub-page pager ──────────────────────────────────────────────────── */
@@ -1179,6 +1183,7 @@ static void page_fade_cb(void *var, int32_t v) {
 static void page_fade_in_done_cb(lv_anim_t *a) {
     (void)a;
     s_page_anim = false;
+    s_page_anim_from = -1;
     if (s_active_page >= 0 && s_active_page < s_page_count && s_grids[s_active_page]) {
         lv_obj_set_style_opa(s_grids[s_active_page],
                              s_stale ? LV_OPA_60 : LV_OPA_COVER, 0);
@@ -1188,58 +1193,58 @@ static void page_fade_in_done_cb(lv_anim_t *a) {
     ha_kick_poll();
 }
 
-static void page_fade_out_done_cb(lv_anim_t *a) {
+static void page_fade_old_done_cb(lv_anim_t *a) {
     (void)a;
-    int target = s_page_anim_target;
-    s_page_anim_target = -1;
-    if (target < 0 || target >= s_page_count || target == s_active_page ||
-        !s_grids[target]) {
-        /* Target vanished (page removed) or a duplicate callback landed: put the
-         * current page back at full opacity instead of leaving it faded out. */
-        s_page_anim = false;
-        if (s_grids[s_active_page]) {
-            lv_obj_remove_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_style_opa(s_grids[s_active_page],
-                                 s_stale ? LV_OPA_60 : LV_OPA_COVER, 0);
-        }
+    int old = s_page_anim_from;
+    s_page_anim_from = -1;
+    if (old < 0 || old >= s_page_count || old == s_active_page || !s_grids[old]) {
         return;
     }
-    /* Detach the outgoing page, attach + paint the incoming one from cache,
-     * then fade it in. */
-    lv_obj_add_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_opa(s_grids[s_active_page], LV_OPA_COVER, 0);
-    s_active_page = target;
-    render_active_page();
-    lv_obj_set_style_opa(s_grids[s_active_page], LV_OPA_TRANSP, 0);
-    lv_obj_remove_flag(s_grids[s_active_page], LV_OBJ_FLAG_HIDDEN);
-
-    lv_anim_t in;
-    lv_anim_init(&in);
-    lv_anim_set_var(&in, s_grids[s_active_page]);
-    lv_anim_set_exec_cb(&in, page_fade_cb);
-    lv_anim_set_values(&in, LV_OPA_TRANSP, s_stale ? LV_OPA_60 : LV_OPA_COVER);
-    lv_anim_set_duration(&in, 200);
-    lv_anim_set_ready_cb(&in, page_fade_in_done_cb);
-    lv_anim_start(&in);
-
-    page_dots_update();
+    /* The incoming page is now fully opaque and on top; detach the outgoing
+     * one. Reset its opacity so it is ready for the next cross-fade. */
+    lv_obj_set_style_opa(s_grids[old], LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_grids[old], LV_OBJ_FLAG_HIDDEN);
 }
 
 static void ha_switch_page(int target) {
     if (!s_root || s_page_count <= 1) return;
     if (s_page_anim) return;
     if (target < 0 || target >= s_page_count || target == s_active_page) return;
+    if (!s_grids[target] || !s_grids[s_active_page]) return;
+
     s_page_anim = true;
-    s_page_anim_target = target;
+    s_page_anim_from = s_active_page;
+    int from = s_active_page;
+
+    /* Cross-fade instead of sequential fade-out then fade-in: the new page is
+     * shown transparent on top and both fade together. This halves the time to
+     * first paint (180 ms total instead of 400 ms) and, because the old page is
+     * still drawn throughout, the panel never flashes blank/white. */
+    s_active_page = target;
+    render_active_page();
+    lv_obj_set_style_opa(s_grids[target], LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(s_grids[target], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_grids[target]);
 
     lv_anim_t out;
     lv_anim_init(&out);
-    lv_anim_set_var(&out, s_grids[s_active_page]);
+    lv_anim_set_var(&out, s_grids[from]);
     lv_anim_set_exec_cb(&out, page_fade_cb);
     lv_anim_set_values(&out, LV_OPA_COVER, LV_OPA_TRANSP);
-    lv_anim_set_duration(&out, 200);
-    lv_anim_set_ready_cb(&out, page_fade_out_done_cb);
+    lv_anim_set_duration(&out, 180);
+    lv_anim_set_ready_cb(&out, page_fade_old_done_cb);
     lv_anim_start(&out);
+
+    lv_anim_t in;
+    lv_anim_init(&in);
+    lv_anim_set_var(&in, s_grids[target]);
+    lv_anim_set_exec_cb(&in, page_fade_cb);
+    lv_anim_set_values(&in, LV_OPA_TRANSP, s_stale ? LV_OPA_60 : LV_OPA_COVER);
+    lv_anim_set_duration(&in, 180);
+    lv_anim_set_ready_cb(&in, page_fade_in_done_cb);
+    lv_anim_start(&in);
+
+    page_dots_update();
 }
 
 static void ha_gesture_cb(lv_event_t *e) {

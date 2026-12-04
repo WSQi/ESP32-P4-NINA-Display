@@ -2172,7 +2172,6 @@ int nina_dashboard_instance_to_page(int instance_idx) {
     return NINA_PAGE_OFFSET + instance_idx;
 }
 
-static int next_page_index = -1;
 static int slide_old_page_idx = -1;
 
 static void fade_anim_cb(void *obj, int32_t v)
@@ -2196,7 +2195,7 @@ static void layout_cycle_tick_cb(lv_timer_t *t) {
     int inst = abs_page_to_instance(active_page);
     if (inst < 0 || !nina_slot_available[inst] || !pages[inst].page) return;
     /* Never rebuild a page an in-flight transition is still animating. */
-    if (next_page_index >= 0 || slide_old_page_idx >= 0) return;
+    if (slide_old_page_idx >= 0) return;
     if (nina_wait_overlay_visible()) return;
     if (thumbnail_overlay && !lv_obj_has_flag(thumbnail_overlay, LV_OBJ_FLAG_HIDDEN)) return;
     if (nina_graph_visible()) return;
@@ -2264,42 +2263,6 @@ static void update_indicators(void)
     else      lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void fade_out_ready_cb(lv_anim_t * a)
-{
-    /* Hide the old page (which just finished fading out) */
-    hide_page_at(active_page);
-
-    /* Ensure opacity is reset for the old page so it's ready for next time */
-    lv_obj_t *old_obj = get_page_obj(active_page);
-    if (old_obj) lv_obj_set_style_opa(old_obj, LV_OPA_COVER, 0);
-
-    /* Switch to the new page */
-    if (next_page_index >= 0) {
-        active_page = next_page_index;
-        next_page_index = -1;
-    }
-
-    /* Update indicators for the new page */
-    update_indicators();
-
-    if (page_change_cb) page_change_cb(active_page);
-
-    /* Fade-in the new page */
-    lv_obj_t *new_obj = get_page_obj(active_page);
-    if (new_obj) {
-        lv_obj_set_style_opa(new_obj, LV_OPA_TRANSP, 0);
-        show_page_at(active_page);
-
-        lv_anim_t a_in;
-        lv_anim_init(&a_in);
-        lv_anim_set_exec_cb(&a_in, fade_anim_cb);
-        lv_anim_set_var(&a_in, new_obj);
-        lv_anim_set_values(&a_in, LV_OPA_TRANSP, LV_OPA_COVER);
-        lv_anim_set_duration(&a_in, 500); /* 500ms fade in */
-        lv_anim_start(&a_in);
-    }
-}
-
 static void slide_new_ready_cb(lv_anim_t *a)
 {
     /* New page has arrived at x=0 — clean up the old page.
@@ -2315,15 +2278,17 @@ static void slide_new_ready_cb(lv_anim_t *a)
         lv_obj_t *old_obj = get_page_obj(slide_old_page_idx);
         if (old_obj) {
             lv_obj_set_style_translate_x(old_obj, 0, 0);
+            lv_obj_set_style_opa(old_obj, LV_OPA_COVER, 0);
         }
         hide_page_at(slide_old_page_idx);
         slide_old_page_idx = -1;
     }
 
-    /* Ensure new page transform is fully reset */
+    /* Ensure new page transform/opacity is fully reset */
     lv_obj_t *new_obj = (lv_obj_t *)a->var;
     if (new_obj) {
         lv_obj_set_style_translate_x(new_obj, 0, 0);
+        lv_obj_set_style_opa(new_obj, LV_OPA_COVER, 0);
     }
 
     update_indicators();
@@ -2371,20 +2336,38 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
     }
 
     if (effect == 1 && old_obj) {
-        /* Fade-out: start opaque, animate to transparent */
-        next_page_index = page_index;
+        lv_obj_t *new_obj = get_page_obj(page_index);
+        if (!new_obj) {
+            /* Fallback to instant if the page doesn't exist */
+            goto instant;
+        }
+        /* Cross-fade: show the new page transparent UNDER the old one and fade
+         * both together over 300 ms. The old sequential fade-out-then-in took
+         * up to 1 s, delayed first paint and left a blank frame between the two;
+         * this finishes in one duration and never blanks the screen. */
+        slide_old_page_idx = active_page;
+        active_page = page_index;
 
-        /* Ensure opacity is correct before starting */
-        lv_obj_set_style_opa(old_obj, LV_OPA_COVER, 0);
+        lv_obj_set_style_opa(new_obj, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_translate_x(new_obj, 0, 0);
+        show_page_at(page_index);
 
-        lv_anim_t a;
-        lv_anim_init(&a);
-        lv_anim_set_exec_cb(&a, fade_anim_cb);
-        lv_anim_set_var(&a, old_obj);
-        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
-        lv_anim_set_duration(&a, 500); /* 500ms fade out */
-        lv_anim_set_ready_cb(&a, fade_out_ready_cb);
-        lv_anim_start(&a);
+        lv_anim_t a_old;
+        lv_anim_init(&a_old);
+        lv_anim_set_exec_cb(&a_old, fade_anim_cb);
+        lv_anim_set_var(&a_old, old_obj);
+        lv_anim_set_values(&a_old, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_duration(&a_old, 300);
+        lv_anim_start(&a_old);
+
+        lv_anim_t a_in;
+        lv_anim_init(&a_in);
+        lv_anim_set_exec_cb(&a_in, fade_anim_cb);
+        lv_anim_set_var(&a_in, new_obj);
+        lv_anim_set_values(&a_in, LV_OPA_TRANSP, LV_OPA_COVER);
+        lv_anim_set_duration(&a_in, 300);
+        lv_anim_set_ready_cb(&a_in, slide_new_ready_cb);
+        lv_anim_start(&a_in);
     } else if ((effect == 2 || effect == 3) && old_obj) {
         /* Slide left (2) or slide right (3) */
         int slide_dist = screen_size();
