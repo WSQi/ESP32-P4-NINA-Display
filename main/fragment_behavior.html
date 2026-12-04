@@ -30,6 +30,15 @@
         </div>
 
         <div class="subsection">
+        <div class="subsection-title pg-title"><span>Page Order</span><span class="pg-title-sum" id="page_order_summary"></span></div>
+        <div class="pg-list" id="page-order-list" style="grid-template-columns:1fr" role="list" aria-label="Page order"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <button type="button" class="btn btn-outline sm" id="pageOrderSaveBtn" onclick="savePageOrder()">Save page order</button>
+        </div>
+        <div class="field-hint" style="margin-top:6px">Drag a page up or down to set the swipe order. Disabled pages stay in the list and are skipped while unavailable. Save applies the order immediately.</div>
+        </div>
+
+        <div class="subsection">
         <div class="subsection-title">Default Screen Shortcut</div>
         <div class="toggle-row">
           <div>

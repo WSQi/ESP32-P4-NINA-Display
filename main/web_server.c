@@ -351,7 +351,7 @@ void start_web_server(void)
      * The proper long-term fix is to offload these outbound fetches off the
      * httpd worker onto a dedicated task; until then this stack must stay large. */
     config.stack_size = 40960;
-    config.max_uri_handlers = 100;
+    config.max_uri_handlers = 104;
     config.max_open_sockets = 16;
     config.lru_purge_enable = true;
     config.keep_alive_enable = true;
@@ -453,6 +453,8 @@ void start_web_server(void)
         { { "/api/coredump/info",      HTTP_GET,  coredump_info_get_handler,   NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/coredump/clear",     HTTP_POST, coredump_clear_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/pages",              HTTP_GET,  pages_get_handler,     NULL }, ROUTE_AUTH_REQUIRED },
+        { { "/api/page-order",         HTTP_GET,  page_order_get_handler, NULL }, ROUTE_AUTH_REQUIRED },
+        { { "/api/page-order",         HTTP_POST, page_order_post_handler,NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/navigate",           HTTP_GET,  navigate_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/navigate",           HTTP_POST, navigate_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/nav/pin",            HTTP_POST, nav_pin_post_handler,  NULL }, ROUTE_AUTH_REQUIRED },
@@ -469,12 +471,12 @@ void start_web_server(void)
         { { "/api/voice-clip/reset",   HTTP_POST, voice_clip_reset_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
     };
 
-    /* Keep config.max_uri_handlers (set to 100 above) in sync with the route
+    /* Keep config.max_uri_handlers (set to 104 above) in sync with the route
      * table; a route that overflows it would be silently dropped at
      * registration. Bump both together when adding routes. Raised 84 -> 96 when
      * the voice clip endpoints landed (81 routes); the extra headroom is a few
      * pointers per slot in the httpd handler array. */
-    _Static_assert(sizeof(routes) / sizeof(routes[0]) <= 100,
+    _Static_assert(sizeof(routes) / sizeof(routes[0]) <= 104,
                    "max_uri_handlers too small for route table");
 
     for (int i = 0; i < (int)(sizeof(routes)/sizeof(routes[0])); i++) {

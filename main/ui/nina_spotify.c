@@ -44,10 +44,11 @@ static const char *TAG = "spotify_ui";
  * The three C font files are generated from Noto Sans CJK SC (SIL OFL) with
  * lv_font_conv: 40 px top-1100, 22 px top-2000, 16 px next-1500, 2/2/1 bpp. */
 LV_FONT_DECLARE(lv_font_cjk_40);
+LV_FONT_DECLARE(lv_font_cjk_supp_40);
 LV_FONT_DECLARE(lv_font_cjk_22);
 LV_FONT_DECLARE(lv_font_cjk_rest_16);
 
-static lv_font_t s_cjk_40, s_cjk_22;
+static lv_font_t s_cjk_40, s_cjk_supp_40, s_cjk_22;
 static lv_font_t s_font_48, s_font_36, s_font_28, s_font_26;
 static lv_font_t s_font_24, s_font_22, s_font_20, s_font_18;
 
@@ -61,7 +62,9 @@ static void spotify_fonts_init(void)
      * title text uses the 40 px face so Chinese titles keep their visual weight
      * next to 48/36 px Montserrat. */
     s_cjk_40 = lv_font_cjk_40;
-    s_cjk_40.fallback = &s_cjk_22;
+    s_cjk_40.fallback = &s_cjk_supp_40;
+    s_cjk_supp_40 = lv_font_cjk_supp_40;
+    s_cjk_supp_40.fallback = &s_cjk_22;
     s_cjk_22 = lv_font_cjk_22;
     s_cjk_22.fallback = &lv_font_cjk_rest_16;
     s_font_48 = lv_font_montserrat_48;
@@ -748,6 +751,7 @@ static void device_picker_rebuild(void)
     /* Row 0: follow the active device. */
     bool active_selected = (target[0] == '\0');
     lv_obj_remove_flag(device_row[0], LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(device_row_name[0], "Active device");
     lv_obj_set_style_text_color(device_row_name[0],
         device_row_text_color(active_selected), 0);
     if (active_selected) lv_obj_remove_flag(device_row_check[0], LV_OBJ_FLAG_HIDDEN);
@@ -902,6 +906,7 @@ static void create_device_selector(void)
     lv_label_set_text(lbl_device_pill, "Active device");
     lv_obj_set_style_text_font(lbl_device_pill, &s_font_18, 0);
     lv_obj_set_style_text_color(lbl_device_pill, text_c, 0);
+    lv_obj_set_style_text_align(lbl_device_pill, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(lbl_device_pill, LV_LABEL_LONG_DOT);
     lv_obj_set_width(lbl_device_pill, 190);
     lv_obj_add_event_cb(device_pill, device_pill_click_cb, LV_EVENT_CLICKED, NULL);

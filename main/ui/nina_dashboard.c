@@ -27,6 +27,7 @@
 #include "nina_spotify.h"
 #include "nina_clock.h"
 #include "page_registry.h"
+#include "page_order.h"
 #include "nina_image_page.h"
 #include "moon_interaction.h"
 #include "settings_hub.h"
@@ -1370,6 +1371,29 @@ static void screen_press_cb(lv_event_t *e) {
     screen_touch_wake = true;
 }
 
+/* Walk the user-defined page order. Returns the next navigable absolute page
+ * index in @p dir (+1 forward, -1 backward), or -1 when the current page is not
+ * in the order / no other page is available. */
+static int page_order_step(int current_page_idx, int dir) {
+    int n = page_order_count();
+    if (n <= 0) return -1;
+    page_ref_t cur_id = page_idx_to_ref_id(current_page_idx);
+    int cur = -1;
+    for (int i = 0; i < n; i++) {
+        if (page_order_get(i) == cur_id) { cur = i; break; }
+    }
+    if (cur < 0) return -1;
+    for (int step = 1; step < n; step++) {
+        int pos = (cur + dir * step + n) % n;
+        int idx = -1;
+        if (!page_ref_resolve(page_order_get(pos), &idx)) continue;
+        if (idx == SETTINGS_PAGE_IDX(page_count)) continue;
+        if (!page_is_navigable(idx)) continue;
+        return idx;
+    }
+    return -1;
+}
+
 /* Swipe left/right to change pages (cycles through NINA + sysinfo) */
 static void gesture_event_cb(lv_event_t *e) {
     if (total_page_count <= 1) return;
@@ -1400,26 +1424,32 @@ static void gesture_event_cb(lv_event_t *e) {
     int new_page = active_page;
 
     if (dir == LV_DIR_LEFT) {
-        for (int step = 1; step < total_page_count; step++) {
-            int candidate = (active_page + step) % total_page_count;
-            if (candidate == SETTINGS_PAGE_IDX(page_count)) continue;
-            /* Skip any page with no backing object: a disabled optional feature
-             * page (AllSky/Spotify/image pages/JSON/HA/OctoPrint) or an unavailable
-             * NINA slot. Index positions stay reserved either way. */
-            if (!page_is_navigable(candidate)) continue;
-            new_page = candidate;
-            break;
-        }
+        new_page = page_order_step(active_page, 1);
     } else if (dir == LV_DIR_RIGHT) {
-        for (int step = 1; step < total_page_count; step++) {
-            int candidate = (active_page - step + total_page_count) % total_page_count;
-            if (candidate == SETTINGS_PAGE_IDX(page_count)) continue;
-            if (!page_is_navigable(candidate)) continue;
-            new_page = candidate;
-            break;
-        }
+        new_page = page_order_step(active_page, -1);
     } else {
         return;
+    }
+    if (new_page < 0) {
+        /* Fallback for an unmapped page (e.g. a legacy path): retain the old
+         * fixed-index walk so navigation can never go dead. */
+        if (dir == LV_DIR_LEFT) {
+            for (int step = 1; step < total_page_count; step++) {
+                int candidate = (active_page + step) % total_page_count;
+                if (candidate == SETTINGS_PAGE_IDX(page_count)) continue;
+                if (!page_is_navigable(candidate)) continue;
+                new_page = candidate;
+                break;
+            }
+        } else {
+            for (int step = 1; step < total_page_count; step++) {
+                int candidate = (active_page - step + total_page_count) % total_page_count;
+                if (candidate == SETTINGS_PAGE_IDX(page_count)) continue;
+                if (!page_is_navigable(candidate)) continue;
+                new_page = candidate;
+                break;
+            }
+        }
     }
 
     /* Task 4.1: route USER nav through the arbiter. Commit immediately for

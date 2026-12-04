@@ -774,7 +774,9 @@
     .pg-row {
       display: flex; align-items: center; gap: 8px; height: 31px; padding: 0 6px;
       cursor: pointer; font-size: 0.82rem; color: var(--text-muted); border-radius: 6px;
-      border-top: 2px solid transparent; transition: background 0.15s, opacity 0.15s; user-select: none;
+      border: 0; border-top: 2px solid transparent; background: transparent; font: inherit;
+      -webkit-appearance: none; appearance: none;
+      box-shadow: none; transition: background 0.15s, opacity 0.15s; user-select: none;
     }
     .pg-row:hover { background: rgba(255,255,255,0.05); }
     .pg-row:has(input:focus-visible) { outline: 2px solid rgba(var(--accent-rgb), 0.7); outline-offset: -2px; }
@@ -1475,6 +1477,8 @@
       {id:7, label:'Clock',          category:'Dashboards', slug:'clock',        arp:'arp_clock'},
       {id:24,label:'JSON Display',   category:'Dashboards', slug:'json',         arp:'arp_json'},
       {id:25,label:'Home Assistant', category:'Dashboards', slug:'ha',           arp:'arp_ha'},
+      {id:30,label:'Home Assistant 2', category:'Dashboards', slug:'ha.2',       arp:'arp_ha2'},
+      {id:31,label:'Home Assistant 3', category:'Dashboards', slug:'ha.3',       arp:'arp_ha3'},
       {id:26,label:'OctoPrint',      category:'Dashboards', slug:'octoprint',    arp:'arp_octoprint'},
       {id:8, label:'GOES Satellite', category:'Image',   slug:'image.goes',   arp:'arp_img_goes'},
       {id:9, label:'Moon',           category:'Image',   slug:'image.moon',   arp:'arp_img_moon'},
@@ -1573,6 +1577,91 @@
         });
         c.dataset.wired='1';
       }
+    }
+
+    /* === Page Order (swipe navigation) === */
+    var _pageOrder=[];
+    var _pageOrderDirty=false;
+    function pageOrderMeta(id){
+      for(var i=0;i<ROTATION_PAGES.length;i++) if(ROTATION_PAGES[i].id===id) return ROTATION_PAGES[i];
+      return {id:id,label:'Page '+id,category:''};
+    }
+    function pageOrderAvail(id){
+      if(!_pageRegistry||!_pageRegistry.length) return true;
+      for(var i=0;i<_pageRegistry.length;i++) if(_pageRegistry[i].id===id) return _pageRegistry[i].available!==false;
+      return true;
+    }
+    function pageOrderSummary(){
+      var el=$('page_order_summary'); if(el) el.textContent=_pageOrder.length+' pages';
+    }
+    function pageOrderRender(){
+      var host=$('page-order-list'); if(!host) return;
+      host.innerHTML='';
+      _pageOrder.forEach(function(id,i){
+        var p=pageOrderMeta(id), ok=pageOrderAvail(id);
+        var row=document.createElement('div');
+        row.className='pg-row pg-on page-order-row'+(ok?'':' pg-off');
+        row.draggable=true; row.dataset.orderId=String(id);
+        var grip=document.createElement('span'); grip.className='pg-grip'; grip.textContent='\u22ee\u22ee';
+        var name=document.createElement('span'); name.className='pg-label'; name.textContent=p.label;
+        var chip=document.createElement('span'); chip.className='pg-chip'; chip.textContent=ok?'enabled':'disabled';
+        var num=document.createElement('span'); num.className='pg-num'; num.textContent=String(i+1);
+        row.appendChild(grip); row.appendChild(name); row.appendChild(chip); row.appendChild(num);
+        host.appendChild(row);
+      });
+      pageOrderSummary();
+    }
+    function buildPageOrderList(){
+      var host=$('page-order-list'); if(!host) return;
+      fetch('/api/page-order').then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
+        .then(function(d){
+          var o=(d&&d.order)||[];
+          _pageOrder=o.filter(function(id){return pageOrderMeta(id)!==null;});
+        }).catch(function(){
+          _pageOrder=ROTATION_PAGES.map(function(p){return p.id;});
+        }).then(function(){
+          if(_pageOrder.length===0) _pageOrder=ROTATION_PAGES.map(function(p){return p.id;});
+          pageOrderRender();
+          if(host.dataset.wired!=='1'){
+            var dragId=null;
+            host.addEventListener('dragstart',function(e){
+              var row=e.target.closest&&e.target.closest('.page-order-row'); if(!row) return;
+              dragId=parseInt(row.dataset.orderId); row.classList.add('dragging');
+              e.dataTransfer.effectAllowed='move'; e.dataTransfer.setData('text/plain','');
+            });
+            host.addEventListener('dragover',function(e){
+              if(dragId===null) return; e.preventDefault(); e.dataTransfer.dropEffect='move';
+              var row=e.target.closest&&e.target.closest('.page-order-row');
+              host.querySelectorAll('.page-order-row.drag-over').forEach(function(r){r.classList.remove('drag-over');});
+              if(row&&parseInt(row.dataset.orderId)!==dragId) row.classList.add('drag-over');
+            });
+            host.addEventListener('drop',function(e){
+              if(dragId===null) return; e.preventDefault();
+              var row=e.target.closest&&e.target.closest('.page-order-row');
+              if(!row){dragId=null; pageOrderRender(); return;}
+              var targetId=parseInt(row.dataset.orderId);
+              var from=_pageOrder.indexOf(dragId); if(from<0){dragId=null;return;}
+              _pageOrder.splice(from,1);
+              var to=_pageOrder.indexOf(targetId);
+              var rect=row.getBoundingClientRect();
+              if(e.clientY>=rect.top+rect.height/2) to++;
+              _pageOrder.splice(to,0,dragId);
+              dragId=null; _pageOrderDirty=true;
+              var btn=$('pageOrderSaveBtn'); if(btn) btn.classList.add('btn-primary');
+              pageOrderRender();
+            });
+            host.addEventListener('dragend',function(){ dragId=null; pageOrderRender(); });
+            host.dataset.wired='1';
+          }
+        });
+    }
+    function savePageOrder(){
+      spotifyApi('/api/page-order',{order:_pageOrder}).then(function(){
+        _pageOrderDirty=false;
+        var btn=$('pageOrderSaveBtn'); if(btn) btn.classList.remove('btn-primary');
+        showToast('Page order saved','success');
+        pageOrderRender();
+      }).catch(function(e){showToast('Page order failed: '+e.message,'error');});
     }
 
     /* Refresh .pg-on / .pg-num / draggable on the rotation rows from
@@ -3419,6 +3508,7 @@
       buildArpPills();
       await fetchPageRegistry();
       populatePageControls();
+      buildPageOrderList();
       $('toast_duration').value=data.toast_duration_s||8;
       $('alert_flash_enabled').checked=data.alert_flash_enabled!==false;
       $('alert_voice_enabled').checked=!!data.alert_voice_enabled;
@@ -5072,16 +5162,18 @@
         host.innerHTML='';
         (d.accounts||[]).forEach(function(a){
           var b=document.createElement('button'); b.type='button';
-          b.className='pg-row'+(a.slot===d.active?' on':'')+(a.authorized?'':' pg-off');
-          b.style.cssText='display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 10px;margin-bottom:6px;border-radius:8px;';
+          var selected=(a.slot===d.active);
+          b.className='pg-row'+(selected?' pg-on':'')+(a.authorized?'':' pg-off');
+          b.style.cssText='width:100%;text-align:left;';
           var dot=document.createElement('span');
           dot.style.cssText='width:8px;height:8px;border-radius:50%;flex-shrink:0;background:'+(a.authorized?'#22c55e':'#64748b');
-          var nm=document.createElement('span'); nm.textContent=a.label+(a.authorized?'':' (not linked)');
+          var nm=document.createElement('span'); nm.className='pg-label'; nm.textContent=a.label+(a.authorized?'':' (not linked)');
           var badge=spotifyPresenceBadge(a);
           var tag=document.createElement('span');
           tag.style.cssText='margin-left:auto;font-size:0.72rem;padding:2px 7px;border-radius:999px;border:1px solid '+badge.color+'55;color:'+badge.color;
           tag.textContent=badge.text;
-          b.appendChild(dot); b.appendChild(nm); b.appendChild(tag);
+          var check=document.createElement('span'); check.className='pg-star'; check.textContent='\u2713';
+          b.appendChild(dot); b.appendChild(nm); b.appendChild(tag); b.appendChild(check);
           b.onclick=function(){ spotifySwitchAccount(a.slot); };
           host.appendChild(b);
         });

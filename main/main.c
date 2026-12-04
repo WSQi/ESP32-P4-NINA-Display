@@ -15,6 +15,7 @@
 #include "bsp/display.h"
 #include "lvgl.h"
 #include "ui/nina_dashboard.h"
+#include "ui/page_order.h"
 #include "ui/nina_toast.h"
 #include "ui/nina_event_log.h"
 #include "ui/nina_alerts.h"
@@ -1030,6 +1031,9 @@ void app_main(void)
     if (!setup_mode) {
         spotify_presence_init();
     }
+    /* Presentation order for page swipes. Defaults to the current page-index
+     * order with HA2/HA3 next to HA1, then persists user drag/drop changes. */
+    page_order_init();
 
     /* ── Build UI: dashboard behind splash, everything starts immediately ── */
     if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {

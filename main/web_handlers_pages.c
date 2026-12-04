@@ -1,5 +1,6 @@
 #include "web_server_internal.h"
 #include "ui/page_registry.h"
+#include "ui/page_order.h"
 #include "ui/nina_nav_arbiter.h"
 #include "cJSON.h"
 #include "esp_http_server.h"
@@ -55,6 +56,61 @@ esp_err_t pages_get_handler(httpd_req_t *req)
     }
 
     return send_json_response(req, arr);
+}
+
+/* GET /api/page-order — presentation order for swipe navigation. */
+esp_err_t page_order_get_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *root = cJSON_CreateObject();
+    if (!root) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    cJSON *arr = cJSON_AddArrayToObject(root, "order");
+    int n = page_order_count();
+    for (int i = 0; arr && i < n; i++) {
+        cJSON_AddItemToArray(arr, cJSON_CreateNumber((double)page_order_get(i)));
+    }
+    return send_json_response(req, root);
+}
+
+/* POST /api/page-order — {order:[page_ref ids]} saves swipe order. */
+esp_err_t page_order_post_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *root = receive_json_body(req, CONFIG_MAX_PAYLOAD);
+    if (root == NULL) return ESP_OK;
+
+    cJSON *arr = cJSON_GetObjectItem(root, "order");
+    if (!cJSON_IsArray(arr)) {
+        cJSON_Delete(root);
+        return send_400(req, "Missing required field: order");
+    }
+
+    page_ref_t ids[PAGE_REF_ID_MAX];
+    int n = 0;
+    int total = cJSON_GetArraySize(arr);
+    for (int i = 0; i < total && n < PAGE_REF_ID_MAX; i++) {
+        cJSON *it = cJSON_GetArrayItem(arr, i);
+        if (!cJSON_IsNumber(it)) continue;
+        int id = it->valueint;
+        if (id < 0 || id >= (int)PAGE_REF_ID_MAX) continue;
+        ids[n++] = (page_ref_t)id;
+    }
+    cJSON_Delete(root);
+
+    if (n == 0) {
+        return send_400(req, "Empty page order");
+    }
+    esp_err_t err = page_order_set(ids, n);
+    if (err != ESP_OK) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
 }
 
 /* GET|POST /api/navigate?ref=<slug>  or  ?id=<page_ref id>
