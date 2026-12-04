@@ -81,6 +81,13 @@ void nina_spotify_free_art(void);
  */
 void nina_spotify_refresh_status(void);
 
+/**
+ * Notify the on-device Connect picker that the cached device list changed.
+ * Rebuilds the open picker's rows and the small device pill. Must be called
+ * under LVGL display lock (the poll task does this after a refresh).
+ */
+void nina_spotify_devices_updated(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -303,7 +303,7 @@ A full-screen Now Playing page with album art, track and artist, progress bar, a
 
 Setup: Pages > Spotify. You need a free app at [developer.spotify.com](https://developer.spotify.com) with the redirect URI `http://127.0.0.1:8000/callback`; the tab walks you through the login.
 
-Up to three Spotify accounts can be linked. Slots keep their own login and only the active slot is polled, so switching accounts costs no extra network or memory. Use **Playback device** to pin controls to a specific Spotify Connect speaker; selecting a device transfers playback to it immediately. Leave it on *Active device* to follow whichever speaker or phone is currently playing. With several P4 panels on one account, each panel can target the same or a different Connect device.
+Up to three Spotify accounts can be linked. Slots keep their own login and only the active slot is polled, so switching accounts costs no extra network or memory. Use **Playback device** to pin controls to a specific Spotify Connect speaker; selecting a device transfers playback to it immediately. Leave it on *Active device* to follow whichever speaker or phone is currently playing. With several P4 panels on one account, each panel can target the same or a different Connect device. On the player page itself, tap the small speaker pill at the top to open the same device picker and switch the active speaker without leaving the display.
 
 <table align="center">
   <tr>

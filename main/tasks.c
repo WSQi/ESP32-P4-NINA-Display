@@ -1009,11 +1009,27 @@ void spotify_poll_task(void *arg)
                     case SPOTIFY_ACTION_NEXT:  spotify_client_next();     break;
                     case SPOTIFY_ACTION_PREV:  spotify_client_previous(); break;
                     case SPOTIFY_ACTION_TRANSFER: {
-                        char dev[64];
-                        spotify_client_get_target_device(dev, sizeof(dev));
-                        if (dev[0]) spotify_client_transfer(dev);
+                        /* Prefer a staged target from the on-device picker: an
+                         * empty staged string means "follow the active device"
+                         * (clear target, no network transfer). Otherwise fall
+                         * back to the persisted target used by the web UI. */
+                        char dev[SPOTIFY_MAX_DEVICE_ID_LEN];
+                        if (spotify_client_take_staged_transfer(dev, sizeof(dev))) {
+                            if (dev[0]) spotify_client_transfer(dev);
+                            else        spotify_client_set_target_device("");
+                        } else {
+                            spotify_client_get_target_device(dev, sizeof(dev));
+                            if (dev[0]) spotify_client_transfer(dev);
+                        }
                         break;
                     }
+                    case SPOTIFY_ACTION_REFRESH_DEVICES:
+                        spotify_client_refresh_devices();
+                        if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
+                            nina_spotify_devices_updated();
+                            bsp_display_unlock();
+                        }
+                        break;
                 }
             }
         }

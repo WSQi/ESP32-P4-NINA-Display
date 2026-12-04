@@ -24,6 +24,9 @@ extern "C" {
 #define SPOTIFY_MAX_ALBUM_LEN    128
 #define SPOTIFY_MAX_ART_URL_LEN  256
 #define SPOTIFY_MAX_TRACK_ID_LEN 64
+#define SPOTIFY_MAX_DEVICE_ID_LEN 64
+#define SPOTIFY_MAX_DEVICE_NAME_LEN 48
+#define SPOTIFY_MAX_DEVICES       6
 
 typedef struct {
     bool is_playing;
@@ -33,10 +36,19 @@ typedef struct {
     char album_name[SPOTIFY_MAX_ALBUM_LEN];
     char album_art_url[SPOTIFY_MAX_ART_URL_LEN]; // 640x640 image URL
     char track_id[SPOTIFY_MAX_TRACK_ID_LEN];     // For change detection
+    char device_id[SPOTIFY_MAX_DEVICE_ID_LEN];   // Currently active Connect device
+    char device_name[SPOTIFY_MAX_DEVICE_NAME_LEN];
     int progress_ms;                             // Current playback position
     int duration_ms;                             // Track duration
     int64_t fetched_at_ms;                       // esp_timer_get_time()/1000 when fetched
 } spotify_playback_t;
+
+/** One Spotify Connect device from GET /me/player/devices. */
+typedef struct {
+    char id[SPOTIFY_MAX_DEVICE_ID_LEN];
+    char name[SPOTIFY_MAX_DEVICE_NAME_LEN];
+    bool is_active;
+} spotify_device_info_t;
 
 typedef enum {
     SPOTIFY_ACTION_PLAY,
@@ -47,6 +59,9 @@ typedef enum {
      * itself lives in spotify_client (set by the web handler before enqueue),
      * so the queue element stays a bare enum. */
     SPOTIFY_ACTION_TRANSFER,
+    /* Fetch the Connect-device list and update the cache; the poll task also
+     * refreshes the on-device picker when the fetch completes. */
+    SPOTIFY_ACTION_REFRESH_DEVICES,
 } spotify_action_t;
 
 /** Action queue — poll task or web handler can enqueue, poll task dequeues */
@@ -94,6 +109,25 @@ void spotify_client_get_target_device(char *buf, size_t buf_size);
 
 /** Transfer playback to @p device_id (PUT /me/player) and make it the target. */
 esp_err_t spotify_client_transfer(const char *device_id);
+
+/** Stage a target for the next SPOTIFY_ACTION_TRANSFER. An empty string clears
+ *  the target without a network transfer. Lets the LVGL task hand off work
+ *  without touching NVS or the shared TLS session itself. */
+void spotify_client_stage_transfer(const char *device_id);
+
+/** Take (and clear) the staged transfer target, if one was staged.
+ *  @return true if a staged target was consumed (may be an empty string). */
+bool spotify_client_take_staged_transfer(char *buf, size_t buf_size);
+
+/** Fetch GET /me/player/devices on the poll task and update the cached list.
+ *  Bumps the revision counter on every successful refresh. */
+esp_err_t spotify_client_refresh_devices(void);
+
+/** Copy the cached Connect-device list. @return number copied (<= max_count). */
+int spotify_client_get_devices(spotify_device_info_t *out, int max_count);
+
+/** Monotonic cache revision; compare to detect a completed refresh. */
+uint32_t spotify_client_devices_revision(void);
 
 /**
  * Fetch album art JPEG from the given URL.

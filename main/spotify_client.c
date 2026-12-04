@@ -73,6 +73,17 @@ static void player_conn_destroy(void);
 static char s_target_device[64];
 static portMUX_TYPE s_target_mux = portMUX_INITIALIZER_UNLOCKED;
 
+/* Staged transfer target for SPOTIFY_ACTION_TRANSFER (see header). A valid
+ * staged entry may be an empty string: clear the target without a transfer. */
+static char s_staged_device[SPOTIFY_MAX_DEVICE_ID_LEN];
+static bool s_staged_valid;
+static portMUX_TYPE s_staged_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* Cached Connect-device list + revision, guarded by s_mutex. */
+static spotify_device_info_t s_devices[SPOTIFY_MAX_DEVICES];
+static int s_device_count;
+static uint32_t s_devices_revision;
+
 static void load_target_device(void)
 {
     char tmp[sizeof(s_target_device)];
@@ -114,6 +125,57 @@ void spotify_client_get_target_device(char *buf, size_t buf_size)
     portENTER_CRITICAL(&s_target_mux);
     snprintf(buf, buf_size, "%s", s_target_device);
     portEXIT_CRITICAL(&s_target_mux);
+}
+
+void spotify_client_stage_transfer(const char *device_id)
+{
+    /* Reflect the choice immediately in RAM so the UI pill does not flip back
+     * to the old device on the next poll tick; the poll task persists it after
+     * the transfer succeeds. */
+    portENTER_CRITICAL(&s_target_mux);
+    snprintf(s_target_device, sizeof(s_target_device), "%s", device_id ? device_id : "");
+    portEXIT_CRITICAL(&s_target_mux);
+
+    portENTER_CRITICAL(&s_staged_mux);
+    snprintf(s_staged_device, sizeof(s_staged_device), "%s", device_id ? device_id : "");
+    s_staged_valid = true;
+    portEXIT_CRITICAL(&s_staged_mux);
+}
+
+bool spotify_client_take_staged_transfer(char *buf, size_t buf_size)
+{
+    if (!buf || buf_size == 0) return false;
+    bool valid = false;
+    portENTER_CRITICAL(&s_staged_mux);
+    if (s_staged_valid) {
+        snprintf(buf, buf_size, "%s", s_staged_device);
+        s_staged_valid = false;
+        valid = true;
+    }
+    portEXIT_CRITICAL(&s_staged_mux);
+    return valid;
+}
+
+int spotify_client_get_devices(spotify_device_info_t *out, int max_count)
+{
+    if (!out || max_count <= 0) return 0;
+    int n = 0;
+    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        n = s_device_count < max_count ? s_device_count : max_count;
+        memcpy(out, s_devices, sizeof(*out) * (size_t)n);
+        xSemaphoreGive(s_mutex);
+    }
+    return n;
+}
+
+uint32_t spotify_client_devices_revision(void)
+{
+    uint32_t rev = 0;
+    if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+        rev = s_devices_revision;
+        xSemaphoreGive(s_mutex);
+    }
+    return rev;
 }
 
 /**
@@ -430,6 +492,19 @@ esp_err_t spotify_client_get_currently_playing(spotify_playback_t *out)
         }
     }
 
+    /* Active Connect device — shown in the on-device device selector. */
+    cJSON *device = cJSON_GetObjectItem(json, "device");
+    if (device && cJSON_IsObject(device)) {
+        cJSON *did = cJSON_GetObjectItem(device, "id");
+        if (cJSON_IsString(did) && did->valuestring) {
+            snprintf(pb.device_id, sizeof(pb.device_id), "%s", did->valuestring);
+        }
+        cJSON *dname = cJSON_GetObjectItem(device, "name");
+        if (cJSON_IsString(dname) && dname->valuestring) {
+            snprintf(pb.device_name, sizeof(pb.device_name), "%s", dname->valuestring);
+        }
+    }
+
     cJSON_Delete(json);
 
     pb.fetched_at_ms = esp_timer_get_time() / 1000;
@@ -565,6 +640,59 @@ esp_err_t spotify_client_get_devices_json(char **out_json, size_t *out_len)
 unlock:
     xSemaphoreGive(s_player_mutex);
     return ret;
+}
+
+esp_err_t spotify_client_refresh_devices(void)
+{
+    char *json = NULL;
+    size_t len = 0;
+    esp_err_t err = spotify_client_get_devices_json(&json, &len);
+    if (err != ESP_OK || !json) return ESP_FAIL;
+
+    cJSON *root = cJSON_Parse(json);
+    heap_caps_free(json);
+    if (!root) {
+        ESP_LOGW(TAG, "Failed to parse devices JSON");
+        return ESP_FAIL;
+    }
+
+    spotify_device_info_t tmp[SPOTIFY_MAX_DEVICES];
+    memset(tmp, 0, sizeof(tmp));
+    int n = 0;
+
+    cJSON *arr = cJSON_GetObjectItem(root, "devices");
+    if (cJSON_IsArray(arr)) {
+        int total = cJSON_GetArraySize(arr);
+        for (int i = 0; i < total && n < SPOTIFY_MAX_DEVICES; i++) {
+            cJSON *d = cJSON_GetArrayItem(arr, i);
+            if (!d || !cJSON_IsObject(d)) continue;
+            cJSON *id = cJSON_GetObjectItem(d, "id");
+            if (!cJSON_IsString(id) || !id->valuestring || !id->valuestring[0]) continue;
+            cJSON *name = cJSON_GetObjectItem(d, "name");
+            cJSON *active = cJSON_GetObjectItem(d, "is_active");
+            snprintf(tmp[n].id, sizeof(tmp[n].id), "%s", id->valuestring);
+            if (cJSON_IsString(name) && name->valuestring && name->valuestring[0]) {
+                snprintf(tmp[n].name, sizeof(tmp[n].name), "%s", name->valuestring);
+            } else {
+                snprintf(tmp[n].name, sizeof(tmp[n].name), "%s", id->valuestring);
+            }
+            tmp[n].is_active = cJSON_IsTrue(active);
+            n++;
+        }
+    }
+    cJSON_Delete(root);
+
+    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+        memcpy(s_devices, tmp, sizeof(tmp));
+        s_device_count = n;
+        s_devices_revision++;
+        xSemaphoreGive(s_mutex);
+    } else {
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "Spotify devices refreshed: %d", n);
+    return ESP_OK;
 }
 
 // =============================================================================

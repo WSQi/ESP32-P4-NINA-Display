@@ -288,14 +288,14 @@ esp_err_t spotify_device_post_handler(httpd_req_t *req)
 
     cJSON *id_item = cJSON_GetObjectItem(root, "device_id");
     const char *id = (cJSON_IsString(id_item) && id_item->valuestring) ? id_item->valuestring : "";
-    /* Record the target, then ask the poll task to perform the transfer over
-     * its shared keep-alive connection. Never call Spotify from this httpd
-     * task: the single TLS slot is owned by the poll task and racing it would
-     * force a second handshake (and can exhaust internal DMA). */
-    spotify_client_set_target_device(id);
+    /* Stage the target and let the poll task apply it over its shared keep-alive
+     * connection. Staging updates the in-RAM target immediately (so the API's
+     * next GET is consistent) and is consumed by exactly one TRANSFER action,
+     * which prevents a stale staged pick from racing a later web selection. */
+    spotify_client_stage_transfer(id);
     cJSON_Delete(root);
 
-    if (id[0] != '\0' && spotify_action_queue) {
+    if (spotify_action_queue) {
         spotify_action_t action = SPOTIFY_ACTION_TRANSFER;
         if (xQueueSend(spotify_action_queue, &action, 0) == pdTRUE) {
             spotify_kick_poll();

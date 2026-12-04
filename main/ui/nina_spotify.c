@@ -92,6 +92,23 @@ static lv_obj_t *status_subtitle = NULL;
 /* Shared empty-state overlay for the nothing-playing idle state (IDLE-03, Plan 01). */
 static lv_obj_t *idle_empty_state = NULL;
 
+/* ── Connect device selector (on-device picker) ──────────────────────── */
+#define DEVICE_ROWS (SPOTIFY_MAX_DEVICES + 1)   /* +1 = "Active device" row */
+static lv_obj_t *device_pill = NULL;            /* Small icon + name button */
+static lv_obj_t *device_pill_icon = NULL;
+static lv_obj_t *lbl_device_pill = NULL;
+static lv_obj_t *device_picker = NULL;          /* Full-screen backdrop */
+static lv_obj_t *device_picker_panel = NULL;
+static lv_obj_t *device_picker_title = NULL;
+static lv_obj_t *device_picker_hint = NULL;
+static lv_obj_t *device_picker_rows = NULL;
+static lv_obj_t *device_row[DEVICE_ROWS];
+static lv_obj_t *device_row_icon[DEVICE_ROWS];
+static lv_obj_t *device_row_name[DEVICE_ROWS];
+static lv_obj_t *device_row_check[DEVICE_ROWS];
+static bool device_picker_open = false;
+static bool device_fetch_pending = false;
+
 static lv_timer_t *idle_timer = NULL;
 static bool is_idle = true;
 static bool is_playing = false;
@@ -106,6 +123,7 @@ static void create_track_info_container(void);
 static void create_controls(void);
 static void create_minimal_widgets(void);
 static void create_status_panel(void);
+static void create_device_selector(void);
 static void spotify_status_set(const char *title, const char *subtitle);
 static void spotify_status_hide(void);
 static void spotify_status_refresh(void);
@@ -116,6 +134,10 @@ static void page_touch_cb(lv_event_t *e);
 static void play_pause_click_cb(lv_event_t *e);
 static void prev_click_cb(lv_event_t *e);
 static void next_click_cb(lv_event_t *e);
+static void device_pill_click_cb(lv_event_t *e);
+static void device_picker_close(void);
+static void device_picker_rebuild(void);
+static void device_pill_update(void);
 static void set_refr_period(uint32_t period_ms);
 
 /* ── Helpers ─────────────────────────────────────────────────────────── */
@@ -440,6 +462,9 @@ lv_obj_t *spotify_page_create(lv_obj_t *parent)
         lv_obj_set_style_bg_opa(idle_empty_state, LV_OPA_COVER, 0);
     }
 
+    /* 8. Connect device selector — small pill + picker, above everything. */
+    create_device_selector();
+
     /* Touch handler on entire page */
     lv_obj_add_event_cb(spotify_page, page_touch_cb, LV_EVENT_CLICKED, NULL);
 
@@ -604,6 +629,321 @@ static void create_controls(void)
     lv_obj_set_style_text_color(lbl_nxt, lv_color_white(), 0);
     lv_obj_center(lbl_nxt);
     lv_obj_add_event_cb(btn_next, next_click_cb, LV_EVENT_CLICKED, NULL);
+}
+
+/* ── Connect device selector (small pill + compact picker) ───────────── */
+
+static lv_color_t device_accent_color(void)
+{
+    return lv_color_hex(current_theme ? current_theme->progress_color : 0x1DB954);
+}
+
+static lv_color_t device_row_text_color(bool selected)
+{
+    if (selected) return device_accent_color();
+    if (theme_is_red_night(current_theme)) {
+        return lv_color_hex(current_theme->label_color);
+    }
+    return lv_color_hex(0xE5E7EB);
+}
+
+static void device_pill_update(void)
+{
+    if (!lbl_device_pill) return;
+
+    char name[SPOTIFY_MAX_DEVICE_NAME_LEN];
+    char target[SPOTIFY_MAX_DEVICE_ID_LEN];
+    spotify_client_get_target_device(target, sizeof(target));
+
+    if (target[0] == '\0') {
+        spotify_playback_t pb;
+        spotify_client_get_cached_playback(&pb);
+        snprintf(name, sizeof(name), "%s",
+                 pb.device_name[0] ? pb.device_name : "Active device");
+    } else {
+        spotify_device_info_t devs[SPOTIFY_MAX_DEVICES];
+        int n = spotify_client_get_devices(devs, SPOTIFY_MAX_DEVICES);
+        name[0] = '\0';
+        for (int i = 0; i < n; i++) {
+            if (strcmp(devs[i].id, target) == 0) {
+                snprintf(name, sizeof(name), "%s", devs[i].name);
+                break;
+            }
+        }
+        if (name[0] == '\0') snprintf(name, sizeof(name), "Spotify device");
+    }
+
+    label_set_text_if_changed(lbl_device_pill, name);
+}
+
+static void device_picker_rebuild(void)
+{
+    if (!device_picker_rows) return;
+
+    char target[SPOTIFY_MAX_DEVICE_ID_LEN];
+    spotify_client_get_target_device(target, sizeof(target));
+    spotify_device_info_t devs[SPOTIFY_MAX_DEVICES];
+    int n = spotify_client_get_devices(devs, SPOTIFY_MAX_DEVICES);
+
+    /* Row 0: follow the active device. */
+    bool active_selected = (target[0] == '\0');
+    lv_obj_remove_flag(device_row[0], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_text_color(device_row_name[0],
+        device_row_text_color(active_selected), 0);
+    if (active_selected) lv_obj_remove_flag(device_row_check[0], LV_OBJ_FLAG_HIDDEN);
+    else                 lv_obj_add_flag(device_row_check[0], LV_OBJ_FLAG_HIDDEN);
+
+    for (int i = 0; i < SPOTIFY_MAX_DEVICES; i++) {
+        lv_obj_t *row = device_row[i + 1];
+        if (i < n) {
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+            char nm[SPOTIFY_MAX_DEVICE_NAME_LEN + 12];
+            snprintf(nm, sizeof(nm), "%s%s", devs[i].name,
+                     devs[i].is_active ? "  (active)" : "");
+            lv_label_set_text(device_row_name[i + 1], nm);
+            bool sel = (strcmp(devs[i].id, target) == 0);
+            lv_obj_set_style_text_color(device_row_name[i + 1],
+                device_row_text_color(sel), 0);
+            if (sel) lv_obj_remove_flag(device_row_check[i + 1], LV_OBJ_FLAG_HIDDEN);
+            else     lv_obj_add_flag(device_row_check[i + 1], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    if (device_picker_hint) {
+        if (n == 0) {
+            const char *hint;
+            if (spotify_auth_get_state() != SPOTIFY_AUTH_AUTHORIZED) {
+                hint = "Link Spotify in the web settings";
+            } else {
+                hint = device_fetch_pending ? "Searching for devices..." : "No devices found";
+            }
+            lv_label_set_text(device_picker_hint, hint);
+            lv_obj_remove_flag(device_picker_hint, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(device_picker_hint, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    device_pill_update();
+}
+
+static void device_picker_close(void)
+{
+    if (!device_picker_open) return;
+    device_picker_open = false;
+    device_fetch_pending = false;
+    if (device_picker) lv_obj_add_flag(device_picker, LV_OBJ_FLAG_HIDDEN);
+
+    /* Resume the idle timer only if the overlay itself is still showing. */
+    if (!is_idle) {
+        uint8_t timeout_s = app_config_get()->spotify_overlay_timeout_s;
+        if (timeout_s > 0 && idle_timer) {
+            lv_timer_set_period(idle_timer, (uint32_t)timeout_s * 1000);
+            lv_timer_reset(idle_timer);
+            lv_timer_resume(idle_timer);
+        }
+    }
+}
+
+static void device_picker_backdrop_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    device_picker_close();
+}
+
+static void device_picker_panel_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+}
+
+static void device_row_click_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+
+    char id[SPOTIFY_MAX_DEVICE_ID_LEN] = "";
+    char name[SPOTIFY_MAX_DEVICE_NAME_LEN] = "Active device";
+    if (idx >= 0) {
+        spotify_device_info_t devs[SPOTIFY_MAX_DEVICES];
+        int n = spotify_client_get_devices(devs, SPOTIFY_MAX_DEVICES);
+        if (idx >= n) return;
+        snprintf(id, sizeof(id), "%s", devs[idx].id);
+        snprintf(name, sizeof(name), "%s", devs[idx].name);
+    }
+
+    /* Stage on the LVGL thread (no NVS/TLS here); the poll task performs the
+     * transfer over its shared keep-alive connection. */
+    spotify_client_stage_transfer(id);
+    if (spotify_action_queue) {
+        spotify_action_t action = SPOTIFY_ACTION_TRANSFER;
+        xQueueSend(spotify_action_queue, &action, 0);
+    }
+    spotify_kick_poll();
+
+    if (lbl_device_pill) label_set_text_if_changed(lbl_device_pill, name);
+    device_picker_close();
+}
+
+static void device_pill_click_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    if (device_picker_open) return;
+
+    device_picker_open = true;
+    device_fetch_pending = (spotify_auth_get_state() == SPOTIFY_AUTH_AUTHORIZED);
+    device_picker_rebuild();
+    if (device_picker) {
+        lv_obj_remove_flag(device_picker, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(device_picker);
+    }
+    /* Don't let the overlay auto-hide while the picker is open. */
+    if (idle_timer) lv_timer_pause(idle_timer);
+
+    if (device_fetch_pending && spotify_action_queue) {
+        spotify_action_t action = SPOTIFY_ACTION_REFRESH_DEVICES;
+        xQueueSend(spotify_action_queue, &action, 0);
+        spotify_kick_poll();
+    }
+}
+
+static void create_device_selector(void)
+{
+    lv_color_t text_c = lv_color_hex(0xE5E7EB);
+    lv_color_t dim_c  = lv_color_hex(0x9CA3AF);
+
+    /* Small pill: speaker icon + current device name. Blends with the
+     * translucent control chrome; hidden with the overlay when idle. */
+    device_pill = lv_button_create(spotify_page);
+    lv_obj_set_height(device_pill, 40);
+    lv_obj_set_width(device_pill, LV_SIZE_CONTENT);
+    lv_obj_align(device_pill, LV_ALIGN_TOP_MID, 0, 24 + screen_safe_inset() / 2);
+    lv_obj_set_style_radius(device_pill, 20, 0);
+    lv_obj_set_style_bg_color(device_pill, lv_color_hex(0x1A1A1A), 0);
+    lv_obj_set_style_bg_opa(device_pill, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(device_pill, 0, 0);
+    lv_obj_set_style_pad_hor(device_pill, 14, 0);
+    lv_obj_set_style_pad_ver(device_pill, 0, 0);
+    lv_obj_set_flex_flow(device_pill, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(device_pill, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(device_pill, 8, 0);
+    lv_obj_remove_flag(device_pill, LV_OBJ_FLAG_SCROLLABLE);
+
+    device_pill_icon = lv_label_create(device_pill);
+    lv_label_set_text(device_pill_icon, LV_SYMBOL_AUDIO);
+    lv_obj_set_style_text_font(device_pill_icon, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(device_pill_icon, text_c, 0);
+
+    lbl_device_pill = lv_label_create(device_pill);
+    lv_label_set_text(lbl_device_pill, "Active device");
+    lv_obj_set_style_text_font(lbl_device_pill, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(lbl_device_pill, text_c, 0);
+    lv_label_set_long_mode(lbl_device_pill, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(lbl_device_pill, 190);
+    lv_obj_add_event_cb(device_pill, device_pill_click_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(device_pill, LV_OBJ_FLAG_HIDDEN);
+
+    /* Full-screen backdrop; taps outside the panel dismiss the picker. */
+    device_picker = lv_obj_create(spotify_page);
+    lv_obj_remove_style_all(device_picker);
+    lv_obj_set_size(device_picker, screen_size(), screen_size());
+    lv_obj_set_pos(device_picker, 0, 0);
+    lv_obj_set_style_bg_color(device_picker, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(device_picker, LV_OPA_60, 0);
+    lv_obj_remove_flag(device_picker, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(device_picker, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(device_picker, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(device_picker, device_picker_backdrop_cb, LV_EVENT_CLICKED, NULL);
+
+    /* Compact centered panel. */
+    device_picker_panel = lv_obj_create(device_picker);
+    lv_obj_remove_style_all(device_picker_panel);
+    int pw = screen_size() - 2 * (60 + screen_safe_inset());
+    if (pw > 480) pw = 480;
+    if (pw < 280) pw = 280;
+    lv_obj_set_width(device_picker_panel, pw);
+    lv_obj_set_height(device_picker_panel, LV_SIZE_CONTENT);
+    lv_obj_align(device_picker_panel, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_style_radius(device_picker_panel, 18, 0);
+    lv_obj_set_style_bg_color(device_picker_panel, lv_color_hex(0x1A1A1A), 0);
+    lv_obj_set_style_bg_opa(device_picker_panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(device_picker_panel, 1, 0);
+    lv_obj_set_style_border_color(device_picker_panel, lv_color_hex(0x2F3542), 0);
+    lv_obj_set_style_pad_all(device_picker_panel, 18, 0);
+    lv_obj_set_style_pad_row(device_picker_panel, 8, 0);
+    lv_obj_set_flex_flow(device_picker_panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(device_picker_panel, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(device_picker_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(device_picker_panel, device_picker_panel_cb, LV_EVENT_CLICKED, NULL);
+
+    device_picker_title = lv_label_create(device_picker_panel);
+    lv_label_set_text(device_picker_title, "Connect");
+    lv_obj_set_style_text_font(device_picker_title, &lv_font_montserrat_26, 0);
+    lv_obj_set_style_text_color(device_picker_title, lv_color_white(), 0);
+    lv_obj_set_width(device_picker_title, LV_PCT(100));
+
+    device_picker_hint = lv_label_create(device_picker_panel);
+    lv_label_set_text(device_picker_hint, "");
+    lv_obj_set_style_text_font(device_picker_hint, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(device_picker_hint, dim_c, 0);
+    lv_obj_set_width(device_picker_hint, LV_PCT(100));
+    lv_label_set_long_mode(device_picker_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_add_flag(device_picker_hint, LV_OBJ_FLAG_HIDDEN);
+
+    device_picker_rows = lv_obj_create(device_picker_panel);
+    lv_obj_remove_style_all(device_picker_rows);
+    lv_obj_set_width(device_picker_rows, LV_PCT(100));
+    lv_obj_set_height(device_picker_rows, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(device_picker_rows, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(device_picker_rows, 6, 0);
+    lv_obj_remove_flag(device_picker_rows, LV_OBJ_FLAG_SCROLLABLE);
+
+    for (int i = 0; i < DEVICE_ROWS; i++) {
+        lv_obj_t *row = lv_button_create(device_picker_rows);
+        lv_obj_set_width(row, LV_PCT(100));
+        lv_obj_set_height(row, 52);
+        lv_obj_set_style_radius(row, 10, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x2A2A2A), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_pad_hor(row, 14, 0);
+        lv_obj_set_style_pad_ver(row, 0, 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, 10, 0);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+        device_row_icon[i] = lv_label_create(row);
+        lv_label_set_text(device_row_icon[i], LV_SYMBOL_AUDIO);
+        lv_obj_set_style_text_font(device_row_icon[i], &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_color(device_row_icon[i], dim_c, 0);
+
+        device_row_name[i] = lv_label_create(row);
+        lv_label_set_text(device_row_name[i], "");
+        lv_obj_set_style_text_font(device_row_name[i], &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_color(device_row_name[i], text_c, 0);
+        lv_obj_set_flex_grow(device_row_name[i], 1);
+        lv_label_set_long_mode(device_row_name[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_width(device_row_name[i], 10);  /* flex-grow fills the row */
+
+        device_row_check[i] = lv_label_create(row);
+        lv_label_set_text(device_row_check[i], LV_SYMBOL_OK);
+        lv_obj_set_style_text_font(device_row_check[i], &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_color(device_row_check[i], device_accent_color(), 0);
+        lv_obj_add_flag(device_row_check[i], LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_add_event_cb(row, device_row_click_cb, LV_EVENT_CLICKED,
+                            (void *)(intptr_t)(i - 1));
+        device_row[i] = row;
+        if (i > 0) lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    device_picker_rebuild();
+    device_pill_update();
 }
 
 /* ── Minimal mode widgets ────────────────────────────────────────────── */
@@ -792,6 +1132,18 @@ static void set_idle_state(bool idle)
         lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
         set_refr_period(REFR_PERIOD_ACTIVE_MS);
+    }
+
+    /* Device pill follows the overlay; the picker must not stay open once the
+     * overlay auto-hides. */
+    if (device_pill) {
+        if (idle) {
+            lv_obj_add_flag(device_pill, LV_OBJ_FLAG_HIDDEN);
+            device_picker_close();
+        } else {
+            lv_obj_remove_flag(device_pill, LV_OBJ_FLAG_HIDDEN);
+            device_pill_update();
+        }
     }
 }
 
@@ -984,6 +1336,9 @@ void nina_spotify_update(const spotify_playback_t *data)
             lv_label_set_text(lbl_time_total, buf);
         }
     }
+
+    /* Keep the Connect pill in sync with the active/target device. */
+    device_pill_update();
 }
 
 /* ── Public API: album art ───────────────────────────────────────────── */
@@ -1307,6 +1662,46 @@ void spotify_page_apply_theme(void)
                                      app_config_get()->color_brightness);
     }
 
+    /* Connect pill + picker chrome. Rebuild rows too so the selected-row
+     * text colour follows the theme. */
+    if (device_pill) {
+        bool red = theme_is_red_night(current_theme);
+        lv_color_t pill_bg  = red ? lv_color_hex(current_theme->bento_bg)
+                                  : lv_color_hex(0x1A1A1A);
+        lv_color_t row_bg   = red ? lv_color_hex(current_theme->bento_bg)
+                                  : lv_color_hex(0x2A2A2A);
+        lv_color_t border   = red ? lv_color_hex(current_theme->bento_border)
+                                  : lv_color_hex(0x2F3542);
+        lv_color_t txt      = red ? lv_color_hex(current_theme->text_color)
+                                  : lv_color_hex(0xE5E7EB);
+        lv_color_t dim      = red ? lv_color_hex(current_theme->label_color)
+                                  : lv_color_hex(0x9CA3AF);
+
+        lv_obj_set_style_bg_color(device_pill, pill_bg, 0);
+        if (device_pill_icon) lv_obj_set_style_text_color(device_pill_icon, txt, 0);
+        if (lbl_device_pill)  lv_obj_set_style_text_color(lbl_device_pill, txt, 0);
+
+        if (device_picker_panel) {
+            lv_obj_set_style_bg_color(device_picker_panel, pill_bg, 0);
+            lv_obj_set_style_border_color(device_picker_panel, border, 0);
+        }
+        if (device_picker_title) {
+            lv_obj_set_style_text_color(device_picker_title,
+                red ? lv_color_hex(current_theme->text_color) : lv_color_white(), 0);
+        }
+        if (device_picker_hint) {
+            lv_obj_set_style_text_color(device_picker_hint, dim, 0);
+        }
+        for (int i = 0; i < DEVICE_ROWS; i++) {
+            if (device_row[i])      lv_obj_set_style_bg_color(device_row[i], row_bg, 0);
+            if (device_row_icon[i]) lv_obj_set_style_text_color(device_row_icon[i], dim, 0);
+            if (device_row_check[i]) {
+                lv_obj_set_style_text_color(device_row_check[i], device_accent_color(), 0);
+            }
+        }
+        device_picker_rebuild();
+    }
+
     lv_obj_invalidate(spotify_page);
 }
 
@@ -1333,6 +1728,17 @@ void nina_spotify_on_show(void)
     /* Show the correct setup/connecting status (or hide it if art/data present)
      * so the right state appears immediately when landing on the page. */
     spotify_status_refresh();
+
+    /* If a target device is pinned but we haven't resolved its friendly name
+     * yet (fresh boot), fetch the device list once so the pill reads right. */
+    char target[SPOTIFY_MAX_DEVICE_ID_LEN];
+    spotify_client_get_target_device(target, sizeof(target));
+    if (target[0] && spotify_client_devices_revision() == 0 &&
+        spotify_auth_get_state() == SPOTIFY_AUTH_AUTHORIZED && spotify_action_queue) {
+        spotify_action_t action = SPOTIFY_ACTION_REFRESH_DEVICES;
+        xQueueSend(spotify_action_queue, &action, 0);
+        spotify_kick_poll();
+    }
 }
 
 void nina_spotify_on_hide(void)
@@ -1345,6 +1751,9 @@ void nina_spotify_on_hide(void)
     if (idle_timer) {
         lv_timer_pause(idle_timer);
     }
+
+    /* Dismiss the Connect picker if it was open. */
+    device_picker_close();
 
     /* Restore normal refresh rate when leaving Spotify page */
     set_refr_period(REFR_PERIOD_ACTIVE_MS);
@@ -1394,4 +1803,16 @@ void nina_spotify_refresh_status(void)
 {
     if (!spotify_page) return;
     spotify_status_refresh();
+}
+
+/* ── Public API: device list refreshed ───────────────────────────────── */
+
+void nina_spotify_devices_updated(void)
+{
+    if (!spotify_page) return;
+    device_fetch_pending = false;
+    device_pill_update();
+    if (device_picker_open) {
+        device_picker_rebuild();
+    }
 }
