@@ -55,6 +55,7 @@ static bool s_any_bound;
 static bool s_suspended;
 static bool s_force_poll;
 static int64_t s_last_poll_ms;
+static uint32_t s_config_gen;
 
 static int64_t now_ms(void) {
     return esp_timer_get_time() / 1000;
@@ -81,17 +82,32 @@ static void load_slot_locked(int slot) {
     bool authorized = spotify_auth_slot_authorized(slot);
     bool got = spotify_auth_get_slot_presence(slot, entity, sizeof(entity),
                                               expected, sizeof(expected));
+    bool auth_changed = authorized != s->authorized;
+    s->authorized = authorized;
 
-    bool changed_binding = !got ||
+    if (!got) {
+        /* NVS read failure: retain the last known binding rather than
+         * treating the slot as unbound. Reset the cached state if the
+         * authorization itself changed. */
+        if (auth_changed) {
+            s->state = s->bound ? SPOTIFY_PRESENCE_UNKNOWN
+                                : SPOTIFY_PRESENCE_UNBOUND;
+            s->first_try_ms = 0;
+            s->last_ok_ms = 0;
+            s->unknown_since_ms = 0;
+        }
+        return;
+    }
+
+    bool changed = auth_changed ||
         strcmp(entity, s->entity) != 0 ||
         strcmp(expected, s->expected) != 0;
 
-    s->authorized = authorized;
-    copy_str(s->entity, sizeof(s->entity), got ? entity : "");
-    copy_str(s->expected, sizeof(s->expected), got ? expected : "");
+    copy_str(s->entity, sizeof(s->entity), entity);
+    copy_str(s->expected, sizeof(s->expected), expected);
     s->bound = s->entity[0] != '\0';
 
-    if (changed_binding) {
+    if (changed) {
         s->state = s->bound ? SPOTIFY_PRESENCE_UNKNOWN : SPOTIFY_PRESENCE_UNBOUND;
         s->first_try_ms = 0;
         s->last_ok_ms = 0;
@@ -172,6 +188,7 @@ void spotify_presence_reset(void) {
     if (!s_mutex) return;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     load_all_locked();
+    s_config_gen++;
     s_force_poll = true;
     if (!s_any_bound) {
         /* No gated accounts: return to the original always-active behavior. */
@@ -190,6 +207,7 @@ void spotify_presence_reset_slot(int slot) {
             if (s_slots[i].authorized && s_slots[i].bound) s_any_bound = true;
         }
     }
+    s_config_gen++;
     s_force_poll = true;
     if (!s_any_bound) {
         s_suspended = false;
@@ -276,10 +294,12 @@ void spotify_presence_poll(void) {
     char entities[3][SPOTIFY_PRESENCE_ENTITY_MAX];
     int poll_slots[3];
     int poll_count = 0;
+    uint32_t poll_gen;
     memset(entities, 0, sizeof(entities));
     memset(poll_slots, 0, sizeof(poll_slots));
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
+    poll_gen = s_config_gen;
     for (int i = 0; i < s_slot_count && poll_count < 3; i++) {
         if (s_slots[i].authorized && s_slots[i].bound) {
             copy_str(entities[poll_count], sizeof(entities[poll_count]),
@@ -308,11 +328,30 @@ void spotify_presence_poll(void) {
     }
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    s_last_poll_ms = now;
-    s_force_poll = false;
-    for (int i = 0; i < poll_count; i++) {
-        update_slot_sample_locked(poll_slots[i], &samples[i], now);
+    if (poll_gen != s_config_gen) {
+        /* A binding/account changed while the fetch was in flight. Do not
+         * apply samples from the previous configuration; the kick that
+         * accompanied the change wakes the task for an immediate re-poll. */
+        s_last_poll_ms = now;
+        s_force_poll = true;
+        xSemaphoreGive(s_mutex);
+        return;
     }
+    s_last_poll_ms = now;
+    bool stale_sample = false;
+    for (int i = 0; i < poll_count; i++) {
+        int slot = poll_slots[i];
+        if (slot < 0 || slot >= s_slot_count ||
+            strcmp(entities[i], s_slots[slot].entity) != 0) {
+            /* The web handler changed this binding while the HA fetch was in
+             * flight. Drop the sample for the old entity and force a re-poll;
+             * reset_slot() already marked the new binding unknown. */
+            stale_sample = true;
+            continue;
+        }
+        update_slot_sample_locked(slot, &samples[i], now);
+    }
+    s_force_poll = stale_sample;
 
     int active = spotify_auth_get_active_slot();
     if (active < 0 || active >= s_slot_count) active = 0;
@@ -431,15 +470,18 @@ void spotify_presence_get_pause_message(char *title, size_t title_len,
 
     int active = spotify_auth_get_active_slot();
     int64_t now = now_ms();
+    bool waiting = false;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (active >= 0 && active < s_slot_count) {
         presence_slot_t *s = &s_slots[active];
-        if (s->bound && (s->state == SPOTIFY_PRESENCE_UNKNOWN ||
-                         slot_is_stale_locked(s, now))) {
-            char label[32];
-            spotify_auth_get_slot_label(active, label, sizeof(label));
-            snprintf(sub, sub_len, "Waiting for %s at home", label);
-        }
+        waiting = s->bound && (s->state == SPOTIFY_PRESENCE_UNKNOWN ||
+                               slot_is_stale_locked(s, now));
     }
     xSemaphoreGive(s_mutex);
+
+    if (waiting) {
+        char label[32];
+        spotify_auth_get_slot_label(active, label, sizeof(label));
+        snprintf(sub, sub_len, "Waiting for %s at home", label);
+    }
 }

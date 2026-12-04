@@ -3189,7 +3189,6 @@
       if($('spotifyOverlayTimeout')) $('spotifyOverlayTimeout').value=data.spotify_overlay_timeout_s!=null?data.spotify_overlay_timeout_s:5;
       updateSpotifyEnabledUI();
       if(data.spotify_enabled){
-        spotifyRefreshAccounts();
         spotifyRefreshDevices();
       }
     }
@@ -5185,7 +5184,7 @@
       if($('spotifyPresenceCard')) $('spotifyPresenceCard').style.display=on?'block':'none';
       if($('spotifyPlayerCard')) $('spotifyPlayerCard').style.display=on?'block':'none';
       pgSetRowsAvail(6,on); /* Spotify page rows in all three lists */
-      if(on) updateSpotifyStatus();
+      if(on){ updateSpotifyStatus(); spotifyRefreshAccounts(); }
     }
 
     /* Spotify OAuth callback is now handled via popup polling in spotifyLogin() —

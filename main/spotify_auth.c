@@ -703,13 +703,16 @@ bool spotify_auth_get_slot_presence(int slot,
     slot_key(ks, sizeof(ks), "pres_st", slot);
 
     nvs_handle_t h;
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        size_t len = entity_len;
-        if (nvs_get_str(h, ke, entity, &len) != ESP_OK) entity[0] = '\0';
-        len = state_len;
-        if (nvs_get_str(h, ks, state, &len) != ESP_OK) state[0] = '\0';
-        nvs_close(h);
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        /* A read failure is not the same as "no binding": the caller keeps
+         * its last known binding instead of failing open. */
+        return false;
     }
+    size_t len = entity_len;
+    if (nvs_get_str(h, ke, entity, &len) != ESP_OK) entity[0] = '\0';
+    len = state_len;
+    if (nvs_get_str(h, ks, state, &len) != ESP_OK) state[0] = '\0';
+    nvs_close(h);
     entity[entity_len - 1] = '\0';
     state[state_len - 1] = '\0';
     return true;
