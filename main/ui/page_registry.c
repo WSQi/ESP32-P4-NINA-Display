@@ -46,13 +46,17 @@ static const page_ref_entry_t s_pages[] = {
     /* id 2  */ { PAGE_REF_NINA2,            "nina.2",                 "NINA 2",           PAGE_REF_KIND_PAGE,         PAGE_REF_NINA2,        true,  "NINA",    NINA_PAGE_OFFSET + 1                   },
     /* id 3  */ { PAGE_REF_NINA3,            "nina.3",                 "NINA 3",           PAGE_REF_KIND_PAGE,         PAGE_REF_NINA3,        true,  "NINA",    NINA_PAGE_OFFSET + 2                   },
     /* id 4  */ { PAGE_REF_SYSINFO,          "sysinfo",                "System Info",      PAGE_REF_KIND_PAGE,         PAGE_REF_SYSINFO,      true,  "System",  SYSINFO_PAGE_IDX(MAX_NINA_INSTANCES)   },
+#if !NINA_LEAN_EXTERNAL
     /* id 5  */ { PAGE_REF_ALLSKY,           "allsky",                 "AllSky",           PAGE_REF_KIND_PAGE,         PAGE_REF_ALLSKY,       true,  "Dashboards", PAGE_IDX_ALLSKY                        },
+#endif
     /* id 6  */ { PAGE_REF_SPOTIFY,          "spotify",                "Spotify",          PAGE_REF_KIND_PAGE,         PAGE_REF_SPOTIFY,      true,  "Dashboards", PAGE_IDX_SPOTIFY                       },
     /* id 7  */ { PAGE_REF_CLOCK,            "clock",                  "Clock",            PAGE_REF_KIND_PAGE,         PAGE_REF_CLOCK,        true,  "Dashboards", PAGE_IDX_CLOCK                         },
+#if !NINA_LEAN_EXTERNAL
     /* id 8  */ { PAGE_REF_IMG_GOES,   "image.goes",   "GOES Satellite", PAGE_REF_KIND_IMAGE_SOURCE, PAGE_REF_IMG_GOES,   true, "Image", PAGE_IDX_IMG_GOES   },
     /* id 9  */ { PAGE_REF_IMG_MOON,   "image.moon",   "Moon",           PAGE_REF_KIND_IMAGE_SOURCE, PAGE_REF_IMG_MOON,   true, "Image", PAGE_IDX_IMG_MOON   },
     /* id 10 */ { PAGE_REF_IMG_SOLAR,  "image.solar",  "Solar",          PAGE_REF_KIND_IMAGE_SOURCE, PAGE_REF_IMG_SOLAR,  true, "Image", PAGE_IDX_IMG_SOLAR  },
     /* id 11 */ { PAGE_REF_IMG_CUSTOM, "image.custom", "Custom Image",   PAGE_REF_KIND_IMAGE_SOURCE, PAGE_REF_IMG_CUSTOM, true, "Image", PAGE_IDX_IMG_CUSTOM },
+#endif
     /* id 12: RETIRED (image.default). Reserved, never reused; no table row. */
     /* id 13 */ { PAGE_REF_SETTINGS,         "settings",               "Settings",         PAGE_REF_KIND_PAGE,         PAGE_REF_SETTINGS,     false, "System",  SETTINGS_PAGE_IDX(MAX_NINA_INSTANCES)  },
     /* id 14 */ { PAGE_REF_OVL_GRAPH,        "overlay.graph",          "RMS/HFR Graph",    PAGE_REF_KIND_OVERLAY,      PAGE_REF_ID_NINA_ANY,  false, "NINA",    -1                                     },
@@ -70,9 +74,11 @@ static const page_ref_entry_t s_pages[] = {
     /* id 30 */ { PAGE_REF_HA2,              "ha.2",                   "Home Assistant 2", PAGE_REF_KIND_PAGE,         PAGE_REF_HA2,          true,  "Dashboards", PAGE_IDX_HA2                           },
     /* id 31 */ { PAGE_REF_HA3,              "ha.3",                   "Home Assistant 3", PAGE_REF_KIND_PAGE,         PAGE_REF_HA3,          true,  "Dashboards", PAGE_IDX_HA3                           },
     /* id 26 */ { PAGE_REF_OCTOPRINT,        "octoprint",              "OctoPrint",        PAGE_REF_KIND_PAGE,         PAGE_REF_OCTOPRINT,    true,  "Dashboards", PAGE_IDX_OCTOPRINT                     },
+#if !NINA_LEAN_EXTERNAL
     /* id 27 */ { PAGE_REF_RADAR,     "image.radar",  "Weather Radar",  PAGE_REF_KIND_IMAGE_SOURCE, PAGE_REF_RADAR,      true, "Image", PAGE_IDX_IMG_RADAR  },
     /* id 28 */ { PAGE_REF_CLOUDS,    "image.clouds", "Cloud Cover",       PAGE_REF_KIND_IMAGE_SOURCE, PAGE_REF_CLOUDS,     true, "Image", PAGE_IDX_IMG_CLOUDS },
     /* id 29 */ { PAGE_REF_ADSB,             "adsb",                   "ADS-B",            PAGE_REF_KIND_PAGE,         PAGE_REF_ADSB,         true,  "Dashboards", PAGE_IDX_ADSB                          },
+#endif
 };
 
 int page_ref_count(void)

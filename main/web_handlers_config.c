@@ -48,8 +48,6 @@ extern const uint8_t fragment_backup_html_gz_start[] asm("_binary_fragment_backu
 extern const uint8_t fragment_backup_html_gz_end[]   asm("_binary_fragment_backup_html_gz_end");
 extern const uint8_t fragment_api_html_gz_start[] asm("_binary_fragment_api_html_gz_start");
 extern const uint8_t fragment_api_html_gz_end[]   asm("_binary_fragment_api_html_gz_end");
-extern const uint8_t fragment_allsky_html_gz_start[] asm("_binary_fragment_allsky_html_gz_start");
-extern const uint8_t fragment_allsky_html_gz_end[]   asm("_binary_fragment_allsky_html_gz_end");
 extern const uint8_t fragment_json_html_gz_start[] asm("_binary_fragment_json_html_gz_start");
 extern const uint8_t fragment_json_html_gz_end[]   asm("_binary_fragment_json_html_gz_end");
 extern const uint8_t fragment_ha_html_gz_start[] asm("_binary_fragment_ha_html_gz_start");
@@ -58,22 +56,8 @@ extern const uint8_t fragment_clock_html_gz_start[] asm("_binary_fragment_clock_
 extern const uint8_t fragment_clock_html_gz_end[]   asm("_binary_fragment_clock_html_gz_end");
 extern const uint8_t fragment_spotify_html_gz_start[] asm("_binary_fragment_spotify_html_gz_start");
 extern const uint8_t fragment_spotify_html_gz_end[]   asm("_binary_fragment_spotify_html_gz_end");
-extern const uint8_t fragment_image_goes_html_gz_start[]   asm("_binary_fragment_image_goes_html_gz_start");
-extern const uint8_t fragment_image_goes_html_gz_end[]     asm("_binary_fragment_image_goes_html_gz_end");
-extern const uint8_t fragment_image_moon_html_gz_start[]   asm("_binary_fragment_image_moon_html_gz_start");
-extern const uint8_t fragment_image_moon_html_gz_end[]     asm("_binary_fragment_image_moon_html_gz_end");
-extern const uint8_t fragment_image_solar_html_gz_start[]  asm("_binary_fragment_image_solar_html_gz_start");
-extern const uint8_t fragment_image_solar_html_gz_end[]    asm("_binary_fragment_image_solar_html_gz_end");
-extern const uint8_t fragment_image_custom_html_gz_start[] asm("_binary_fragment_image_custom_html_gz_start");
-extern const uint8_t fragment_image_custom_html_gz_end[]   asm("_binary_fragment_image_custom_html_gz_end");
-extern const uint8_t fragment_image_radar_html_gz_start[]  asm("_binary_fragment_image_radar_html_gz_start");
-extern const uint8_t fragment_image_radar_html_gz_end[]    asm("_binary_fragment_image_radar_html_gz_end");
-extern const uint8_t fragment_image_clouds_html_gz_start[] asm("_binary_fragment_image_clouds_html_gz_start");
-extern const uint8_t fragment_image_clouds_html_gz_end[]   asm("_binary_fragment_image_clouds_html_gz_end");
 extern const uint8_t fragment_octoprint_html_gz_start[] asm("_binary_fragment_octoprint_html_gz_start");
 extern const uint8_t fragment_octoprint_html_gz_end[]   asm("_binary_fragment_octoprint_html_gz_end");
-extern const uint8_t fragment_adsb_html_gz_start[] asm("_binary_fragment_adsb_html_gz_start");
-extern const uint8_t fragment_adsb_html_gz_end[]   asm("_binary_fragment_adsb_html_gz_end");
 extern const uint8_t fragment_nodes_html_gz_start[] asm("_binary_fragment_nodes_html_gz_start");
 extern const uint8_t fragment_nodes_html_gz_end[]   asm("_binary_fragment_nodes_html_gz_end");
 extern const uint8_t fragment_display_html_gz_start[] asm("_binary_fragment_display_html_gz_start");
@@ -241,19 +225,11 @@ static const ui_fragment_entry_t s_ui_fragments[] = {
     { "logs",         fragment_logs_html_gz_start, fragment_logs_html_gz_end },
     { "backup",       fragment_backup_html_gz_start, fragment_backup_html_gz_end },
     { "api",          fragment_api_html_gz_start, fragment_api_html_gz_end },
-    { "allsky",       fragment_allsky_html_gz_start, fragment_allsky_html_gz_end },
     { "json",         fragment_json_html_gz_start, fragment_json_html_gz_end },
     { "ha",           fragment_ha_html_gz_start, fragment_ha_html_gz_end },
     { "clock",        fragment_clock_html_gz_start, fragment_clock_html_gz_end },
     { "spotify",      fragment_spotify_html_gz_start, fragment_spotify_html_gz_end },
-    { "image-goes",   fragment_image_goes_html_gz_start, fragment_image_goes_html_gz_end },
-    { "image-moon",   fragment_image_moon_html_gz_start, fragment_image_moon_html_gz_end },
-    { "image-solar",  fragment_image_solar_html_gz_start, fragment_image_solar_html_gz_end },
-    { "image-custom", fragment_image_custom_html_gz_start, fragment_image_custom_html_gz_end },
-    { "image-radar",  fragment_image_radar_html_gz_start, fragment_image_radar_html_gz_end },
-    { "image-clouds", fragment_image_clouds_html_gz_start, fragment_image_clouds_html_gz_end },
     { "octoprint",    fragment_octoprint_html_gz_start, fragment_octoprint_html_gz_end },
-    { "adsb",         fragment_adsb_html_gz_start, fragment_adsb_html_gz_end },
     { "nodes",        fragment_nodes_html_gz_start, fragment_nodes_html_gz_end },
     { "display",      fragment_display_html_gz_start, fragment_display_html_gz_end },
     { "behavior",     fragment_behavior_html_gz_start, fragment_behavior_html_gz_end },

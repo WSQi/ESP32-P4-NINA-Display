@@ -1067,19 +1067,11 @@
     <div class="nav-row2">
       <div class="tab-group" data-section="pages">
         <button class="tab-btn" data-tab="nodes">N.I.N.A.</button>
-        <button class="tab-btn" data-tab="allsky">AllSky</button>
         <button class="tab-btn" data-tab="json">JSON</button>
         <button class="tab-btn" data-tab="ha">Home Assistant</button>
         <button class="tab-btn" data-tab="clock">Clock</button>
         <button class="tab-btn" data-tab="spotify">Spotify</button>
-        <button class="tab-btn" data-tab="image-goes">GOES</button>
-        <button class="tab-btn" data-tab="image-moon">Moon</button>
-        <button class="tab-btn" data-tab="image-solar">Solar</button>
-        <button class="tab-btn" data-tab="image-custom">Custom Image</button>
-        <button class="tab-btn" data-tab="image-radar">Radar</button>
-        <button class="tab-btn" data-tab="image-clouds">Cloud Cover</button>
         <button class="tab-btn" data-tab="octoprint">OctoPrint</button>
-        <button class="tab-btn" data-tab="adsb">ADS-B</button>
       </div>
       <div class="tab-group" data-section="device">
         <button class="tab-btn" data-tab="display">Display</button>
@@ -1102,11 +1094,6 @@
          ensureTabLoaded() via GET /ui/fragment?tab=nodes and injected here. -->
     <div id="tab-nodes" class="tab-panel"></div>
 
-    <!-- ==================== TAB 5: ALLSKY ==================== -->
-    <!-- Markup extracted to main/fragment_allsky.html (P6c); lazily fetched by
-         ensureTabLoaded() via GET /ui/fragment?tab=allsky and injected here. -->
-    <div id="tab-allsky" class="tab-panel"></div>
-
     <!-- Markup extracted to main/fragment_json.html; lazily fetched by
          ensureTabLoaded() via GET /ui/fragment?tab=json and injected here. -->
     <div id="tab-json" class="tab-panel"></div>
@@ -1124,19 +1111,6 @@
     <!-- Markup extracted to main/fragment_spotify.html (P6c); lazily fetched by
          ensureTabLoaded() via GET /ui/fragment?tab=spotify and injected here. -->
     <div id="tab-spotify" class="tab-panel"></div>
-
-    <!-- ==================== TABS: IMAGE PAGES (GOES / MOON / SOLAR / CUSTOM) ==================== -->
-    <!-- Markup lives in main/fragment_image_{goes,moon,solar,custom}.html; lazily
-         fetched by ensureTabLoaded() via GET /ui/fragment?tab=image-goes etc.
-         Tab names use a hyphen, asset symbols an underscore -- see
-         s_ui_fragments[] in web_handlers_config.c. -->
-    <div id="tab-image-goes" class="tab-panel"></div>
-    <div id="tab-image-moon" class="tab-panel"></div>
-    <div id="tab-image-solar" class="tab-panel"></div>
-    <div id="tab-image-custom" class="tab-panel"></div>
-    <div id="tab-image-radar" class="tab-panel"></div>
-    <div id="tab-image-clouds" class="tab-panel"></div>
-    <div id="tab-adsb" class="tab-panel"></div>
 
     <!-- ==================== TAB: OCTOPRINT ==================== -->
     <!-- Markup extracted to main/fragment_octoprint.html; lazily fetched by
@@ -1434,7 +1408,6 @@
       {id:1, label:'NINA 1',         category:'NINA',    slug:'nina.1',       arp:'arp_nina1'},
       {id:2, label:'NINA 2',         category:'NINA',    slug:'nina.2',       arp:'arp_nina2'},
       {id:3, label:'NINA 3',         category:'NINA',    slug:'nina.3',       arp:'arp_nina3'},
-      {id:5, label:'AllSky',         category:'Dashboards', slug:'allsky',       arp:'arp_allsky'},
       {id:6, label:'Spotify',        category:'Dashboards', slug:'spotify',      arp:'arp_spotify'},
       {id:7, label:'Clock',          category:'Dashboards', slug:'clock',        arp:'arp_clock'},
       {id:24,label:'JSON Display',   category:'Dashboards', slug:'json',         arp:'arp_json'},
@@ -1442,13 +1415,6 @@
       {id:30,label:'Home Assistant 2', category:'Dashboards', slug:'ha.2',       arp:'arp_ha2'},
       {id:31,label:'Home Assistant 3', category:'Dashboards', slug:'ha.3',       arp:'arp_ha3'},
       {id:26,label:'OctoPrint',      category:'Dashboards', slug:'octoprint',    arp:'arp_octoprint'},
-      {id:8, label:'GOES Satellite', category:'Image',   slug:'image.goes',   arp:'arp_img_goes'},
-      {id:9, label:'Moon',           category:'Image',   slug:'image.moon',   arp:'arp_img_moon'},
-      {id:10,label:'Solar',          category:'Image',   slug:'image.solar',  arp:'arp_img_solar'},
-      {id:11,label:'Custom Image',   category:'Image',   slug:'image.custom', arp:'arp_img_custom'},
-      {id:27,label:'Weather Radar',  category:'Image',   slug:'image.radar',  arp:'arp_img_radar'},
-      {id:28,label:'Cloud Cover',    category:'Image',   slug:'image.clouds', arp:'arp_img_clouds'},
-      {id:29,label:'ADS-B',          category:'Dashboards', slug:'adsb',      arp:'arp_adsb'},
       {id:4, label:'System Info',    category:'System',  slug:'sysinfo',      arp:'arp_sysinfo'}
     ];
     /* Page slug -> settings tab that switches the page on/off. Pages absent
@@ -1892,7 +1858,7 @@
        so the initial switchTab() call at boot -- which shows whichever tab
        was last active -- transparently fetches that tab's fragment first; no
        separate boot-time special case is needed for the default tab. */
-    const TAB_ORDER=['nodes','allsky','json','ha','clock','spotify','image-goes','image-moon','image-solar','image-custom','image-radar','image-clouds','octoprint','adsb','display','behavior','system','logs','backup','api'];
+    const TAB_ORDER=['nodes','json','ha','clock','spotify','octoprint','display','behavior','system','logs','backup','api'];
     const LAZY_TABS=new Set(TAB_ORDER);
     const loadedTabs=new Set(TAB_ORDER.filter(n=>!LAZY_TABS.has(n)));
 
@@ -2078,7 +2044,7 @@
        highlights and row 2 shows the matching tab group. _lastUsedTab remembers
        the tab last visited in each section (in-memory) so a section click lands
        on a sensible default; switchTab() keeps it seeded as tabs activate. */
-    const TAB_GROUP = { nodes:'pages', allsky:'pages', json:'pages', ha:'pages', clock:'pages', spotify:'pages', 'image-goes':'pages', 'image-moon':'pages', 'image-solar':'pages', 'image-custom':'pages', 'image-radar':'pages', 'image-clouds':'pages', octoprint:'pages', adsb:'pages', display:'device', behavior:'device', system:'device', logs:'tools', backup:'tools', api:'tools' };
+    const TAB_GROUP = { nodes:'pages', json:'pages', ha:'pages', clock:'pages', spotify:'pages', octoprint:'pages', display:'device', behavior:'device', system:'device', logs:'tools', backup:'tools', api:'tools' };
     var _lastUsedTab={};
     function highlightGroup(name){
       var sec=TAB_GROUP[name];

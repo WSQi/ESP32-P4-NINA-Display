@@ -1886,10 +1886,12 @@ void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
     optional_page_set_enabled(&s_octoprint_page_ops, &octoprint_page_created,
                               &octoprint_obj, PAGE_IDX_OCTOPRINT, cfg->octoprint_enabled);
 
+#if !NINA_LEAN_EXTERNAL
     /* ADS-B page — PAGE_IDX_ADSB */
     page_registry_set_ops(PAGE_REF_ADSB, nina_adsb_page_ops());
     optional_page_set_enabled(nina_adsb_page_ops(), &adsb_page_created,
                               &adsb_obj, PAGE_IDX_ADSB, cfg->flights_enabled);
+#endif
 
     /* Spotify page — PAGE_IDX_SPOTIFY */
     page_registry_set_ops(PAGE_REF_SPOTIFY, &s_spotify_page_ops);
@@ -2188,8 +2190,12 @@ bool nina_dashboard_is_adsb_page(void) {
 }
 
 void nina_dashboard_set_adsb_enabled(bool enabled) {
+#if !NINA_LEAN_EXTERNAL
     optional_page_set_enabled(nina_adsb_page_ops(), &adsb_page_created,
                               &adsb_obj, PAGE_IDX_ADSB, enabled);
+#else
+    (void)enabled;
+#endif
 }
 
 bool nina_dashboard_is_spotify_page(void) {

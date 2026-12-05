@@ -2,7 +2,7 @@ set(LV_DEMO_DIR ../managed_components/lvgl__lvgl/demos)
 file(GLOB_RECURSE LV_DEMOS_SOURCES ${LV_DEMO_DIR}/*.c)
 
 set(nina_srcs
-    main.c tasks.c axi_qos.c power_mgmt.c jpeg_utils.c stb_image.c image_red_remap.c perf_monitor.c ota_github.c
+    main.c tasks.c fork_lean_stubs.c axi_qos.c power_mgmt.c jpeg_utils.c stb_image.c image_red_remap.c perf_monitor.c ota_github.c
          http_fetch.c poll_task.c image_page_poll.c radar_sites.c rainviewer.c time_parse.c wifi_join.c
          board_detect.c board_profile.c screen_geom.c
          nina_connection.c nina_client.c nina_api_fetchers.c nina_sequence.c nina_websocket.c
@@ -54,6 +54,28 @@ if(CONFIG_NINA_FAMILY_ROUND)
 else()
     list(APPEND nina_srcs ${nina_square_srcs})
 endif()
+
+# ── Fork lean build ──────────────────────────────────────────────────────
+# This display runs as a Home Assistant / Spotify / Clock panel. The NINA
+# instance dashboards and the external image services are not used, so their
+# modules are kept out of the build. Upstream rebases only need to re-apply
+# these two REMOVE_ITEM lists and the guarded registry/UI block; the C code
+# stays untouched behind NINA_LEAN_* so a merge conflicts in one place.
+set(NINA_LEAN_EXTERNAL ON)
+set(NINA_LEAN_PAGES    ON)
+if(NINA_LEAN_EXTERNAL)
+    list(REMOVE_ITEM nina_srcs
+        image_page_poll.c rainviewer.c radar_sites.c goes_client.c
+        moon_sphere.cpp moon_interaction.c moon_ephemeris.c
+        ui/nina_image_page.c web_handlers_image_display.c
+        allsky_client.c web_handlers_allsky.c ui/nina_allsky.c
+        adsb_client.c adsb_basemap.c ui/nina_adsb.c
+        ui/nina_image_page_round.c ui/nina_adsb_round.c)
+endif()
+# The NINA instance dashboard stack is still linked: it owns the page
+# framework used by Clock/Spotify/HA, and carving it out safely is a separate
+# refactor. Flip this when that lands.
+set(NINA_LEAN_PAGES    OFF)
 
 idf_component_register(
     SRCS ${nina_srcs}
@@ -143,17 +165,15 @@ add_dependencies(${COMPONENT_LIB} generate_build_version)
 # to pay for the extra flash.
 set(WEB_GZ_ASSETS
     config_ui.html home_ui.html
-    fragment_logs.html fragment_backup.html fragment_api.html
-    fragment_allsky.html fragment_json.html fragment_ha.html
+    fragment_logs.html fragment_backup.html fragment_api.html fragment_json.html fragment_ha.html
     fragment_clock.html fragment_spotify.html
-    fragment_image_goes.html fragment_image_moon.html
-    fragment_image_solar.html fragment_image_custom.html
-    fragment_image_radar.html
-    fragment_image_clouds.html
     fragment_octoprint.html
-    fragment_adsb.html
     fragment_nodes.html fragment_display.html fragment_behavior.html
     fragment_system.html)
+
+if(NINA_LEAN_EXTERNAL)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE NINA_LEAN_EXTERNAL=1)
+endif()
 
 idf_build_get_property(python PYTHON)
 idf_build_get_property(project_dir PROJECT_DIR)
