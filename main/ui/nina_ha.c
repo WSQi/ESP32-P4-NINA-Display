@@ -695,9 +695,9 @@ static const lv_font_t *media_symbol_font(int size) {
     return &lv_font_montserrat_16;
 }
 
-/* Transport button. Bare glyphs over a barely-there glass disc: a low-opacity
- * white fill and a hairline rim keep the hit target legible without putting a
- * solid chip on the cover. */
+/* Transport button. Completely invisible at rest (the glyph alone floats on the
+ * cover); pressing draws a soft glass ring, so the only chrome you ever see is
+ * the tap feedback. */
 static lv_obj_t *make_media_btn(lv_obj_t *parent, const char *symbol, int size,
                                 bool primary, lv_event_cb_t cb, ha_tile_w_t *tw,
                                 lv_obj_t **out_lbl) {
@@ -706,12 +706,13 @@ static lv_obj_t *make_media_btn(lv_obj_t *parent, const char *symbol, int size,
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(btn, primary ? LV_OPA_20 : LV_OPA_10, 0);
-    lv_obj_set_style_border_width(btn, 1, 0);
-    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
-    lv_obj_set_style_border_opa(btn, primary ? LV_OPA_20 : LV_OPA_10, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_30, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(btn, 0, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_white(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, primary ? LV_OPA_20 : LV_OPA_10, LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(btn, 1, LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(btn, lv_color_white(), LV_STATE_PRESSED);
+    lv_obj_set_style_border_opa(btn, LV_OPA_30, LV_STATE_PRESSED);
     lv_obj_t *lbl = make_label(btn, symbol, media_symbol_font(size),
                                primary ? 0xfaf6f1 : 0xe6ddd3);
     lv_obj_center(lbl);
@@ -952,8 +953,48 @@ static void media_picker_cb(lv_event_t *e) {
 
 /* Speaker button + the sheet it opens. Both are created for a card; render
  * hides the button until the entity reports more than one output device. */
+/* Spotify's "Connect to a device" mark: a stacked rounded screen with a play
+ * triangle, drawn with the same warm white as the transport glyphs. */
+static void media_build_connect_glyph(lv_obj_t *parent, int btn_size) {
+    int w = (btn_size * 17) / 32;   /* front screen */
+    int h = (btn_size * 13) / 32;
+    if (w < 16) w = 16;
+    if (h < 12) h = 12;
+    int off = (btn_size >= 48) ? 5 : 3;
+
+    lv_obj_t *back = lv_obj_create(parent);
+    lv_obj_remove_style_all(back);
+    lv_obj_clear_flag(back, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(back, w, h);
+    lv_obj_align(back, LV_ALIGN_CENTER, -off, -off);
+    lv_obj_set_style_radius(back, 4, 0);
+    lv_obj_set_style_border_width(back, 2, 0);
+    lv_obj_set_style_border_color(back, lv_color_hex(0xfaf6f1), 0);
+    lv_obj_set_style_border_opa(back, LV_OPA_40, 0);
+
+    lv_obj_t *front = lv_obj_create(parent);
+    lv_obj_remove_style_all(front);
+    lv_obj_clear_flag(front, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(front, w, h);
+    lv_obj_align(front, LV_ALIGN_CENTER, off, off);
+    lv_obj_set_style_radius(front, 4, 0);
+    lv_obj_set_style_border_width(front, 2, 0);
+    lv_obj_set_style_border_color(front, lv_color_hex(0xfaf6f1), 0);
+    lv_obj_set_style_border_opa(front, LV_OPA_80, 0);
+    /* The front screen masks the back one, as in the Spotify mark. */
+    lv_obj_set_style_bg_color(front, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(front, LV_OPA_30, 0);
+
+    lv_obj_t *play = make_label(front, LV_SYMBOL_PLAY,
+                                btn_size >= 48 ? &lv_font_montserrat_14
+                                               : &lv_font_montserrat_12,
+                                0xfaf6f1);
+    lv_obj_center(play);
+}
+
 static void media_build_picker(ha_tile_w_t *tw, int btn_size, int x, int y,
                                int icon_px, int pad) {
+    (void)icon_px;
     lv_obj_t *btn = lv_button_create(tw->tile);
     lv_obj_set_pos(btn, x, y);
     lv_obj_set_size(btn, btn_size, btn_size);
@@ -961,16 +1002,12 @@ static void media_build_picker(ha_tile_w_t *tw, int btn_size, int x, int y,
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_10, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_white(), 0);
-    lv_obj_set_style_border_opa(btn, LV_OPA_20, 0);
+    lv_obj_set_style_border_opa(btn, LV_OPA_30, 0);
     lv_obj_add_event_cb(btn, media_picker_cb, LV_EVENT_CLICKED, tw);
-    lv_obj_t *icon = make_label(btn, LV_SYMBOL_AUDIO,
-                                icon_px >= 20 ? &lv_font_montserrat_20
-                                              : &lv_font_montserrat_16,
-                                0xfaf6f1);
-    lv_obj_center(icon);
+    media_build_connect_glyph(btn, btn_size);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
     tw->media_picker = btn;
 
@@ -1101,7 +1138,9 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
 
     media_build_rim(tw, accent);
     if (cfg->w == 4 && cfg->h == 2) {
-        media_build_picker(tw, 64, tile_w - 64 - 28, (tile_h - 64) / 2, 24, 20);
+        /* Bottom-right, just above the progress bar (the reference's circled
+         * spot), aligned with the transport row. */
+        media_build_picker(tw, 56, tile_w - 56 - 26, tile_h - 106, 24, 20);
     } else if (cfg->w == 2 && cfg->h == 2) {
         media_build_picker(tw, 42, tile_w - 42 - 14, 14, 16, 14);
     }
