@@ -220,7 +220,6 @@ typedef struct {
 
     /* Rich media_player card (artwork + transport). */
     lv_obj_t *media_art;
-    lv_obj_t *media_scrim;
     lv_obj_t *media_overline;
     lv_obj_t *media_title;
     lv_obj_t *media_artist;
@@ -234,6 +233,10 @@ typedef struct {
     lv_obj_t *media_next;
     lv_obj_t *media_play_lbl;
     lv_obj_t *media_ph;
+    lv_obj_t *media_picker;     /* "Play on" device picker (large cards only) */
+    lv_obj_t *media_sheet;      /* source list overlay, hidden until opened */
+    lv_obj_t *media_sheet_list;
+    lv_obj_t *media_rim;        /* 1 px card outline drawn above the artwork */
     int       media_art_px;
 
     int       press_x;
@@ -292,6 +295,20 @@ static void queue_service(ha_domain_t domain, const char *service,
     snprintf(call.domain, sizeof(call.domain), "%s", ha_domain_name(domain));
     snprintf(call.service, sizeof(call.service), "%s", service);
     snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    ha_client_request_service(&call);
+    ha_kick_poll();
+}
+
+/* Same as queue_service() plus a string argument (media_player.select_source). */
+static void queue_service_source(ha_domain_t domain, const char *service,
+                                 const char *entity_id, const char *source) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.domain, sizeof(call.domain), "%s", ha_domain_name(domain));
+    snprintf(call.service, sizeof(call.service), "%s", service);
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    call.has_source = true;
+    snprintf(call.source, sizeof(call.source), "%s", source ? source : "");
     ha_client_request_service(&call);
     ha_kick_poll();
 }
@@ -678,9 +695,9 @@ static const lv_font_t *media_symbol_font(int size) {
     return &lv_font_montserrat_16;
 }
 
-/* Transport button. The design keeps the controls bare: glyphs sit straight on
- * the artwork, with only a soft glass pulse while pressed. No resting chip, so
- * the cover stays the hero and the row reads lighter. */
+/* Transport button. Bare glyphs over a barely-there glass disc: a low-opacity
+ * white fill and a hairline rim keep the hit target legible without putting a
+ * solid chip on the cover. */
 static lv_obj_t *make_media_btn(lv_obj_t *parent, const char *symbol, int size,
                                 bool primary, lv_event_cb_t cb, ha_tile_w_t *tw,
                                 lv_obj_t **out_lbl) {
@@ -690,9 +707,11 @@ static lv_obj_t *make_media_btn(lv_obj_t *parent, const char *symbol, int size,
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(btn, 0, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_20, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, primary ? LV_OPA_20 : LV_OPA_10, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(btn, primary ? LV_OPA_20 : LV_OPA_10, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_30, LV_STATE_PRESSED);
     lv_obj_t *lbl = make_label(btn, symbol, media_symbol_font(size),
                                primary ? 0xfaf6f1 : 0xe6ddd3);
     lv_obj_center(lbl);
@@ -844,26 +863,18 @@ static void media_build_art(ha_tile_w_t *tw, uint32_t accent,
     lv_obj_set_style_text_opa(tw->media_ph, LV_OPA_60, 0);
 }
 
-static lv_obj_t *media_build_scrim(ha_tile_w_t *tw, int height, uint32_t accent) {
-    lv_obj_t *scrim = lv_obj_create(tw->tile);
-    lv_obj_remove_style_all(scrim);
-    lv_obj_clear_flag(scrim, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(scrim, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(scrim, LV_PCT(100), height);
-    lv_obj_align(scrim, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(scrim, lv_color_black(), 0);
-    /* Album covers often carry their own large type; 80% keeps the overlaid
-     * title/artist readable without hiding the art completely. */
-    lv_obj_set_style_bg_opa(scrim, LV_OPA_80, 0);
-    lv_obj_set_style_border_width(scrim, 1, 0);
-    lv_obj_set_style_border_side(scrim, LV_BORDER_SIDE_TOP, 0);
-    lv_obj_set_style_border_color(scrim, lv_color_hex(lift_color(accent, 25)), 0);
-    lv_obj_set_style_border_opa(scrim, LV_OPA_30, 0);
-    lv_obj_set_style_pad_all(scrim, 12, 0);
-    lv_obj_set_flex_flow(scrim, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(scrim, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
-    return scrim;
+/* Full-tile dimming layer. A single translucent black sheet keeps the whole
+ * cover evenly muted (no hard band across the artwork) while the overlaid type
+ * stays readable. */
+static lv_obj_t *media_build_dim(ha_tile_w_t *tw, lv_opa_t opa) {
+    lv_obj_t *dim = lv_obj_create(tw->tile);
+    lv_obj_remove_style_all(dim);
+    lv_obj_clear_flag(dim, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(dim, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(dim, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(dim, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(dim, opa, 0);
+    return dim;
 }
 
 static lv_obj_t *media_build_panel(ha_tile_w_t *tw, int x, int y, int w, int h) {
@@ -880,6 +891,133 @@ static lv_obj_t *media_build_panel(ha_tile_w_t *tw, int x, int y, int w, int h) 
     return panel;
 }
 
+/* ── "Play on" device picker ───────────────────────────────────────────── */
+
+static void media_sheet_close(ha_tile_w_t *tw) {
+    if (tw && tw->media_sheet) {
+        lv_obj_add_flag(tw->media_sheet, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void media_sheet_bg_cb(lv_event_t *e) {
+    media_sheet_close(lv_event_get_user_data(e));
+}
+
+static void media_source_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = lv_event_get_user_data(e);
+    lv_obj_t *row = lv_event_get_target(e);
+    if (!tw || !row) return;
+    int idx = (int)(intptr_t)lv_obj_get_user_data(row);
+    if (idx < 0 || idx >= tw->view.media_source_count) return;
+    const char *src = tw->view.media_sources[idx];
+    snprintf(tw->view.media_source, sizeof(tw->view.media_source), "%s", src);
+    tw->action_ms = esp_timer_get_time() / 1000;
+    queue_service_source(HA_DOMAIN_MEDIA_PLAYER, "select_source",
+                         tw->cfg.entity_id, src);
+    media_sheet_close(tw);
+}
+
+static void media_sheet_show(ha_tile_w_t *tw) {
+    if (!tw || !tw->media_sheet || !tw->media_sheet_list) return;
+
+    lv_obj_clean(tw->media_sheet_list);
+    const ha_entity_view_t *v = &tw->view;
+    for (int i = 0; i < v->media_source_count; i++) {
+        bool current = strcmp(v->media_sources[i], v->media_source) == 0;
+        lv_obj_t *row = lv_button_create(tw->media_sheet_list);
+        lv_obj_set_size(row, LV_PCT(100), 44);
+        lv_obj_set_style_radius(row, 12, 0);
+        lv_obj_set_style_shadow_width(row, 0, 0);
+        lv_obj_set_style_pad_all(row, 0, 0);
+        lv_obj_set_style_bg_color(row, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(row, current ? LV_OPA_20 : LV_OPA_10, 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_white(), 0);
+        lv_obj_set_style_border_opa(row, current ? LV_OPA_30 : LV_OPA_10, 0);
+        lv_obj_set_user_data(row, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(row, media_source_cb, LV_EVENT_CLICKED, tw);
+        lv_obj_t *lbl = make_label(row, v->media_sources[i],
+                                   &s_media_artist_font,
+                                   current ? 0xffffff : 0xe6ddd3);
+        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 14, 0);
+    }
+
+    lv_obj_remove_flag(tw->media_sheet, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(tw->media_sheet);
+}
+
+static void media_picker_cb(lv_event_t *e) {
+    media_sheet_show(lv_event_get_user_data(e));
+}
+
+/* Speaker button + the sheet it opens. Both are created for a card; render
+ * hides the button until the entity reports more than one output device. */
+static void media_build_picker(ha_tile_w_t *tw, int btn_size, int x, int y,
+                               int icon_px, int pad) {
+    lv_obj_t *btn = lv_button_create(tw->tile);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_size(btn, btn_size, btn_size);
+    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_style_pad_all(btn, 0, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_10, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(btn, LV_OPA_20, 0);
+    lv_obj_add_event_cb(btn, media_picker_cb, LV_EVENT_CLICKED, tw);
+    lv_obj_t *icon = make_label(btn, LV_SYMBOL_AUDIO,
+                                icon_px >= 20 ? &lv_font_montserrat_20
+                                              : &lv_font_montserrat_16,
+                                0xfaf6f1);
+    lv_obj_center(icon);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
+    tw->media_picker = btn;
+
+    lv_obj_t *sheet = lv_obj_create(tw->tile);
+    lv_obj_remove_style_all(sheet);
+    lv_obj_set_size(sheet, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_radius(sheet, lv_obj_get_style_radius(tw->tile, 0), 0);
+    lv_obj_set_style_bg_color(sheet, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(sheet, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(sheet, pad, 0);
+    lv_obj_set_style_pad_row(sheet, 10, 0);
+    lv_obj_set_flex_flow(sheet, LV_FLEX_FLOW_COLUMN);
+    lv_obj_add_event_cb(sheet, media_sheet_bg_cb, LV_EVENT_CLICKED, tw);
+    lv_obj_add_flag(sheet, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *title = make_label(sheet, "PLAY ON", &lv_font_montserrat_12, 0xfaf6f1);
+    lv_obj_set_style_text_letter_space(title, 2, 0);
+    lv_obj_set_style_text_opa(title, LV_OPA_60, 0);
+
+    lv_obj_t *list = lv_obj_create(sheet);
+    lv_obj_remove_style_all(list);
+    lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_width(list, LV_PCT(100));
+    lv_obj_set_flex_grow(list, 1);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(list, 8, 0);
+
+    tw->media_sheet = sheet;
+    tw->media_sheet_list = list;
+}
+
+/* 1 px outline above the artwork, matching the accent rim the generic cards
+ * get from the tile style. Drawn last so the cover cannot hide it. */
+static void media_build_rim(ha_tile_w_t *tw, uint32_t accent) {
+    lv_obj_t *rim = lv_obj_create(tw->tile);
+    lv_obj_remove_style_all(rim);
+    lv_obj_clear_flag(rim, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(rim, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(rim, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_radius(rim, lv_obj_get_style_radius(tw->tile, 0), 0);
+    lv_obj_set_style_bg_opa(rim, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(rim, 1, 0);
+    lv_obj_set_style_border_color(rim, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(rim, LV_OPA_40, 0);
+    tw->media_rim = rim;
+}
+
 static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
                              uint32_t accent, int tile_w, int tile_h) {
     media_fonts_init();
@@ -891,6 +1029,7 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
      * edge where the parent clips it square. */
     lv_obj_set_style_pad_all(tw->tile, 0, 0);
     lv_obj_set_style_pad_row(tw->tile, 0, 0);
+    lv_obj_set_style_border_width(tw->tile, 0, 0);
     lv_obj_set_style_clip_corner(tw->tile, true, 0);
     lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
@@ -902,16 +1041,7 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
          * design's wide "now playing" card). Metadata sits top-left, transport
          * bottom-left, progress hugs the bottom edge. */
         media_build_art(tw, accent, 0, 0, tile_w, tile_h);
-
-        lv_obj_t *dim = lv_obj_create(tw->tile);
-        lv_obj_remove_style_all(dim);
-        lv_obj_clear_flag(dim, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(dim, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(dim, LV_PCT(100), LV_PCT(100));
-        lv_obj_set_style_radius(dim, lv_obj_get_style_radius(tw->tile, 0), 0);
-        lv_obj_set_style_clip_corner(dim, true, 0);
-        lv_obj_set_style_bg_color(dim, lv_color_black(), 0);
-        lv_obj_set_style_bg_opa(dim, LV_OPA_50, 0);
+        media_build_dim(tw, LV_OPA_50);
 
         lv_obj_t *panel = lv_obj_create(tw->tile);
         lv_obj_remove_style_all(panel);
@@ -935,12 +1065,14 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
         media_build_progress(tw, panel, accent, false);
         lv_obj_set_height(tw->media_bar, 6);
     } else if (variant_area >= 4 && cfg->w == 2 && cfg->h == 2) {
-        /* 2x2: full-bleed cover with a now-playing glass panel. */
+        /* 2x2: full-bleed cover, even dim, now-playing panel at the bottom. */
         media_build_art(tw, accent, 0, 0, tile_w, tile_h);
-        lv_obj_t *scrim = media_build_scrim(tw, 176, accent);
-        media_build_info(tw, scrim, true, false);
-        media_build_progress(tw, scrim, accent, true);
-        media_build_controls(tw, scrim, 60, 46);
+        media_build_dim(tw, LV_OPA_50);
+        lv_obj_t *panel = media_build_panel(tw, 0, tile_h - 184, tile_w, 184);
+        lv_obj_set_style_pad_all(panel, 16, 0);
+        media_build_info(tw, panel, true, false);
+        media_build_progress(tw, panel, accent, true);
+        media_build_controls(tw, panel, 60, 46);
     } else if (cfg->w == 2 && cfg->h == 1) {
         /* 2x1: square cover on the left, text and transport on the right. */
         int art = tile_h;
@@ -958,13 +1090,20 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
         media_build_progress(tw, panel, accent, true);
         media_build_controls(tw, panel, 42, 32);
     } else {
-        /* 1x1: cover as the whole card, compact scrim with title/artist and
-         * three small transport buttons. */
+        /* 1x1: cover as the whole card, even dim, compact info and transport. */
         media_build_art(tw, accent, 0, 0, tile_w, tile_h);
-        tw->media_scrim = media_build_scrim(tw, 104, accent);
-        lv_obj_set_style_pad_all(tw->media_scrim, 8, 0);
-        media_build_info(tw, tw->media_scrim, false, false);
-        media_build_controls(tw, tw->media_scrim, 30, 26);
+        media_build_dim(tw, LV_OPA_50);
+        lv_obj_t *panel = media_build_panel(tw, 0, 0, tile_w, tile_h);
+        lv_obj_set_style_pad_all(panel, 9, 0);
+        media_build_info(tw, panel, false, false);
+        media_build_controls(tw, panel, 30, 26);
+    }
+
+    media_build_rim(tw, accent);
+    if (cfg->w == 4 && cfg->h == 2) {
+        media_build_picker(tw, 64, tile_w - 64 - 28, (tile_h - 64) / 2, 24, 20);
+    } else if (cfg->w == 2 && cfg->h == 2) {
+        media_build_picker(tw, 42, tile_w - 42 - 14, 14, 16, 14);
     }
 }
 
@@ -1355,6 +1494,16 @@ static void render_media_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
     media_set_disabled(tw->media_next, !ok);
     if (tw->media_controls) {
         lv_obj_set_style_opa(tw->media_controls, ok ? LV_OPA_COVER : LV_OPA_30, 0);
+    }
+
+    /* Device picker: only worth a button when there is a choice to make. */
+    if (tw->media_picker) {
+        if (ok && view->media_source_count > 1) {
+            lv_obj_remove_flag(tw->media_picker, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(tw->media_picker, LV_OBJ_FLAG_HIDDEN);
+            media_sheet_close(tw);
+        }
     }
 
     if (tw->media_progress) {
@@ -2121,6 +2270,23 @@ int ha_page_abs_to_subpage(int abs_page_idx) {
     if (abs_page_idx == PAGE_IDX_HA2) return 1;
     if (abs_page_idx == PAGE_IDX_HA3) return 2;
     return -1;
+}
+
+bool ha_page_media_card_visible(void) {
+    if (!bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) return false;
+    int sub = ha_page_abs_to_subpage(nina_dashboard_get_active_page());
+    bool found = false;
+    if (sub >= 0) {
+        for (int i = 0; i < s_tile_count; i++) {
+            if (s_tiles[i].cfg.page == sub &&
+                s_tiles[i].cfg.domain == HA_DOMAIN_MEDIA_PLAYER) {
+                found = true;
+                break;
+            }
+        }
+    }
+    bsp_display_unlock();
+    return found;
 }
 
 int ha_page_get_count(void) {

@@ -44,6 +44,14 @@ void ha_page_migrate_legacy_default(void);
 int  ha_page_abs_to_subpage(int abs_page_idx);
 
 /**
+ * @brief True when the page on screen is an HA page whose active sub-page has
+ *        a media_player tile. The nav arbiter uses this to keep the user on a
+ *        working media card instead of yanking them to the native Spotify page
+ *        when playback starts.
+ */
+bool ha_page_media_card_visible(void);
+
+/**
  * @brief Update all tile widgets from the latest resolved HA data.
  * Caller holds data->mutex AND the display lock. Mirrors json_page_update.
  */

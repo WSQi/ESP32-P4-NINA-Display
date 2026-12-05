@@ -826,6 +826,21 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
         attr_string(attrs, "entity_picture", view->media_picture,
                     sizeof(view->media_picture));
 
+        view->media_source_count = 0;
+        const cJSON *sources = cJSON_GetObjectItem(attrs, "source_list");
+        if (cJSON_IsArray(sources)) {
+            const cJSON *src = NULL;
+            cJSON_ArrayForEach(src, sources) {
+                if (view->media_source_count >= HA_MEDIA_MAX_SOURCES) break;
+                if (!cJSON_IsString(src) || !src->valuestring || !src->valuestring[0]) {
+                    continue;
+                }
+                snprintf(view->media_sources[view->media_source_count],
+                         HA_MEDIA_SOURCE_LEN, "%s", src->valuestring);
+                view->media_source_count++;
+            }
+        }
+
         bool has_pos = false, has_dur = false;
         double pos = attr_number(attrs, "media_position", &has_pos);
         double dur = attr_number(attrs, "media_duration", &has_dur);

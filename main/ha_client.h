@@ -71,6 +71,8 @@ typedef struct {
     char hvac_mode[24];
     bool has_position;
     int  position;          /* 0..100 */
+    bool has_source;
+    char source[48];        /* media_player.select_source */
 } ha_service_call_t;
 
 /** Callback used by ha_client_poll_cameras() to hand a fetched JPEG to the UI

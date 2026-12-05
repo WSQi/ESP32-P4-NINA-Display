@@ -695,8 +695,11 @@ static bool call_service_core(const char *base_url, const char *token,
     if (call->has_position) {
         cJSON_AddNumberToObject(body, "position", call->position);
     }
+    if (call->has_source && call->source[0]) {
+        cJSON_AddStringToObject(body, "source", call->source);
+    }
 
-    char payload[256];
+    char payload[512];
     bool ok = cJSON_PrintPreallocated(body, payload, sizeof(payload), 0);
     cJSON_Delete(body);
     if (!ok) {

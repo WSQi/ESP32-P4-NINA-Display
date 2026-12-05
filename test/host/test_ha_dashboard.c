@@ -256,6 +256,37 @@ static void test_serialize_roundtrip(void)
     CHECK(!ha_dashboard_serialize(&d, tiny, sizeof(tiny)));
 }
 
+static void test_apply_media_sources(void)
+{
+    cJSON *e = entity_from_json(
+        "{\"state\":\"playing\",\"attributes\":{"
+        "\"media_title\":\"Song\",\"media_artist\":\"Artist\","
+        "\"source\":\"Home Theatre\","
+        "\"source_list\":[\"Home Theatre\",\"iPhone\",\"Kitchen\"],"
+        "\"media_duration\":221,\"media_position\":42,"
+        "\"friendly_name\":\"Spotify\"}}");
+    ha_tile_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.entity_id, "media_player.spotify_wai_si_qi");
+    cfg.domain = HA_DOMAIN_MEDIA_PLAYER;
+
+    ha_entity_view_t v;
+    memset(&v, 0, sizeof(v));
+    ha_domain_apply_entity(&cfg, e, &v);
+    CHECK(v.available);
+    CHECK(v.on);
+    CHECK_STR(v.secondary, "Song");
+    CHECK_STR(v.media_artist, "Artist");
+    CHECK_STR(v.media_source, "Home Theatre");
+    CHECK(v.media_source_count == 3);
+    CHECK_STR(v.media_sources[0], "Home Theatre");
+    CHECK_STR(v.media_sources[1], "iPhone");
+    CHECK_STR(v.media_sources[2], "Kitchen");
+    CHECK(v.media_duration_s == 221);
+    CHECK(v.media_position_s == 42);
+    cJSON_Delete(e);
+}
+
 static void test_apply_light(void)
 {
     cJSON *e = entity_from_json(
@@ -463,6 +494,7 @@ int main(void)
     test_serialize_roundtrip();
     test_pages();
     test_apply_light();
+    test_apply_media_sources();
     test_apply_climate_cover_camera();
     test_apply_attribute_override();
 

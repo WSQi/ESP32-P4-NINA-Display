@@ -60,6 +60,10 @@ extern "C" {
 #define HA_DASH_MAX_TILES      12
 #define HA_DASH_MAX_PAGES       3
 #define HA_DASH_GRID_COLS       4
+
+/* Upper bound for a media_player tile's output-device picker. */
+#define HA_MEDIA_MAX_SOURCES    6
+#define HA_MEDIA_SOURCE_LEN    32
 #define HA_DASH_GRID_ROWS       4
 #define HA_DASH_SCHEMA_VERSION  3
 
@@ -181,6 +185,10 @@ typedef struct {
     char     media_picture[192];
     int      media_position_s;
     int      media_duration_s;
+    /* Output device list from the entity's `source_list`; the rich card uses
+     * it for its "Play on" picker. */
+    uint8_t  media_source_count;
+    char     media_sources[HA_MEDIA_MAX_SOURCES][HA_MEDIA_SOURCE_LEN];
 } ha_entity_view_t;
 
 /** Parse and validate @p json (new schema or legacy rows). On error returns an

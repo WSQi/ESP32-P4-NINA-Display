@@ -17,6 +17,7 @@
 #include "nina_idle_indicator.h"
 #include "nina_wait_overlay.h"
 #include "nina_image_page.h"   /* image_page_prefetch / has_image / label */
+#include "nina_ha.h"           /* ha_page_media_card_visible */
 #include "bsp/esp-bsp.h"
 #include "esp_log.h"
 #include "esp_timer.h"   /* nav_arbiter_get_web_status: grace-remaining clock */
@@ -416,10 +417,13 @@ void nav_arbiter_resolve(int64_t now_ms) {
         desired = user_page;
         src = NAV_SRC_USER;
     } else if (spotify_override &&
+               !ha_page_media_card_visible() &&
                nina_dashboard_page_is_available(PAGE_IDX_SPOTIFY)) {
         /* Spotify playback rung: outranks Home Page lock, auto-cycle, session,
          * idle and default, but yields to an explicit pin and the USER grace
-         * window. */
+         * window. When the HA page is already on screen with a media card, the
+         * card is the playback surface (artwork + transport + device picker),
+         * so playback does not yank the user away to the native page. */
         desired = PAGE_IDX_SPOTIFY;
         src = NAV_SRC_SPOTIFY;
     } else if (c->home_page_lock) {
