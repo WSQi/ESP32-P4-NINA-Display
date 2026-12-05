@@ -18,10 +18,6 @@
 #include "settings_table.h"             /* settings_json_serialize/parse — table-driven config JSON */
 #include "nina_profile_sets.h"          /* NPS_STORE_MAX, NPS_ID_MAX */
 
-extern const uint8_t config_html_start[] asm("_binary_config_ui_html_start");
-extern const uint8_t config_html_end[]   asm("_binary_config_ui_html_end");
-extern const uint8_t home_html_start[] asm("_binary_home_ui_html_start");
-extern const uint8_t home_html_end[]   asm("_binary_home_ui_html_end");
 extern const uint8_t setup_html_start[] asm("_binary_setup_ui_html_start");
 extern const uint8_t setup_html_end[]   asm("_binary_setup_ui_html_end");
 extern const uint8_t favicon_png_start[] asm("_binary_favicon_png_start");
@@ -173,7 +169,7 @@ esp_err_t root_get_handler(httpd_req_t *req)
         return ESP_OK;
     }
     REQUIRE_AUTH(req);
-    return send_embedded_asset(req, config_html_start, config_html_end,
+    return send_embedded_asset(req, NULL, NULL,
                                config_html_gz_start, config_html_gz_end,
                                "text/html");
 }
@@ -190,7 +186,7 @@ esp_err_t home_get_handler(httpd_req_t *req)
         return ESP_OK;
     }
     REQUIRE_AUTH(req);
-    return send_embedded_asset(req, home_html_start, home_html_end,
+    return send_embedded_asset(req, NULL, NULL,
                                home_html_gz_start, home_html_gz_end, "text/html");
 }
 

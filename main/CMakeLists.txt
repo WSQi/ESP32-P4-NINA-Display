@@ -7,7 +7,7 @@ set(nina_srcs
          board_detect.c board_profile.c screen_geom.c
          nina_connection.c nina_client.c nina_api_fetchers.c nina_sequence.c nina_websocket.c
          net_diag.c net_trace.c allsky_client.c json_client.c ha_client.c ha_dashboard.c adsb_client.c adsb_basemap.c octoprint_client.c octoprint_appkeys.c goes_client.c weather_client.c telemetry.c moon_ephemeris.c moon_sphere.cpp moon_interaction.c spotify_auth.c spotify_client.c spotify_presence.c spotify_presence_logic.c demo_data.c
-         audio_alert.c web_test_audio.c voice_store.c web_handlers_voice.c
+         audio_alert.c voice_store.c web_handlers_voice.c
          app_config.c settings_table.c control_registry.c web_server.c web_route_auth.c web_handlers_config.c web_handlers_display.c web_handlers_system.c web_handlers_allsky.c web_handlers_json.c web_handlers_ha.c web_handlers_octoprint.c web_handlers_spotify.c web_handlers_image_display.c web_handlers_pages.c web_handlers_control.c web_handlers_auth.c web_handlers_wifi.c web_handlers_logs.c log_capture.c crash_log.c mqtt_ha.c
          ui/page_registry.c ui/page_order.c ui/nina_dashboard.c ui/nina_dashboard_update.c ui/nina_nav_arbiter.c ui/nina_thumbnail.c ui/nina_graph_overlay.c ui/graph_downsample.c ui/nina_graph_controls.c ui/nina_sysinfo.c ui/nina_summary.c ui/nina_allsky.c ui/nina_tile_grid.c ui/nina_json.c ui/nina_ha.c ui/nina_adsb.c ui/nina_octoprint.c ui/octoprint_layout_bento.c ui/octoprint_layout_glass.c ui/nina_image_page.c ui/nina_sky_scene.c ui/nina_layout_ground.c ui/nina_layout_skywords.c ui/nina_subbar.c ui/nina_layout_image.c ui/nina_layout_rail.c ui/nina_layout_rings.c ui/ui_text_fit.c ui/nina_clock.c ui/nina_spotify.c ui/settings_hub.c ui/settings_wifi.c ui/themes.c ui/ui_styles.c ui/ui_helpers.c
          ui/nina_toast.c ui/nina_event_log.c ui/nina_alerts.c ui/nina_safety.c ui/nina_session_stats.c ui/lv_font_material_safety.c ui/lv_font_material_icons_idle.c ui/lv_font_warning_128.c ui/lv_font_superscript_24.c ui/lv_font_playfair_228.c ui/lv_font_playfair_90.c ui/lv_font_overpass_27.c ui/lv_font_overpass_16.c ui/lv_font_montserrat_64.c ui/lv_font_montserrat_bold_22.c ui/lv_font_montserrat_bold_28.c ui/lv_font_montserrat_bold_56.c ui/lv_font_cjk_40.c ui/lv_font_cjk_supp_40.c ui/lv_font_cjk_22.c ui/lv_font_cjk_rest_22.c ui/lv_font_saira_black_300.c ui/lv_font_saira_black_230.c ui/lv_font_saira_black_110.c ui/lv_font_saira_black_66.c ui/lv_font_saira_thin_240.c ui/lv_font_saira_thin_84.c ui/lv_font_saira_light_46.c ui/lv_font_bodoni_black_150.c ui/lv_font_bodoni_ital_90.c ui/lv_font_bodoni_ital_44.c ui/lv_font_stencil_190.c ui/lv_font_hanken_black_96.c ui/lv_font_hanken_bold_44.c ui/lv_font_hanken_bold_64.c ui/lv_font_hanken_bold_28.c ui/lv_font_hanken_black_40.c
@@ -85,13 +85,10 @@ idf_component_register(
     # client that fetches a tab sends Accept-Encoding: gzip. Their
     # _binary_fragment_*_html_start/_end symbols therefore no longer exist --
     # send_embedded_asset() serves the gz copy unconditionally for these.
-    # config_ui.html / home_ui.html keep both copies; login.html and
-    # setup_ui.html are plain-only (served before any UI state exists).
-    EMBED_TXTFILES config_ui.html home_ui.html login.html setup_ui.html
-                   # Standalone audio test page (web_test_audio.c, port 8080).
-                   # Deliberately NOT in WEB_GZ_ASSETS: one small page served by
-                   # a second httpd instance that has no gzip negotiation.
-                   test_audio.html
+    # config_ui.html / home_ui.html are gz-only like the fragments (the admin
+    # client already needs gzip to load any tab). login.html and setup_ui.html
+    # are plain-only: they are served before any UI state exists.
+    EMBED_TXTFILES login.html setup_ui.html
     EMBED_FILES favicon.png logo.jpg moon_equirect.jpg
                 # Fork: voice-alert PCM clips are not shipped (2.1 MB freed).
                 # audio_alert.c keeps its clip ids and call sites but compiles

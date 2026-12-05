@@ -27,7 +27,6 @@
 #include "axi_qos.h"
 #include "log_capture.h"
 #include "web_server.h"
-#include "web_test_audio.h"
 #include "mqtt_ha.h"
 #include "tasks.h"
 #include "esp_ota_ops.h"
@@ -910,7 +909,6 @@ void app_main(void)
     ota_github_boot_guard_init();
 
     start_web_server();
-    web_test_audio_init();   /* standalone speaker test surface on port 8080 */
 
     /* Pre-allocate JPEG encoder DMA channel before display init claims DMA resources */
     screenshot_encoder_init();
