@@ -5566,10 +5566,12 @@ void app_config_factory_reset(void) {
     invalidate_json_caches();
     ESP_LOGW(TAG, "Performing factory reset - erasing NVS partition");
 
+#if !NINA_LEAN_VOICE
     /* Remove custom voice clips from SPIFFS.  If the store is not mounted
      * yet (possibly still in its ~70 s first format), voice_store_wipe()
      * defers the wipe to the mount task instead of blocking here. */
     voice_store_wipe();
+#endif
 
     /* The panel variant is a property of the silicon, not of the user's
      * configuration, so it survives a factory reset. Read it out first and

@@ -2223,6 +2223,20 @@ void ha_page_camera_offer(const char *entity_id, const uint8_t *jpg, size_t len,
     bsp_display_unlock();
 }
 
+/* Pick the media tile for @p entity_id, preferring the HA sub-page on screen.
+ * Called with the display lock held. */
+static ha_tile_w_t *media_tile_for_entity(const char *entity_id, int active_sub) {
+    ha_tile_w_t *tw = NULL;
+    for (int i = 0; i < s_tile_count; i++) {
+        ha_tile_w_t *cand = &s_tiles[i];
+        if (cand->cfg.domain != HA_DOMAIN_MEDIA_PLAYER) continue;
+        if (strcmp(cand->cfg.entity_id, entity_id) != 0) continue;
+        if (!tw || cand->cfg.page == active_sub) tw = cand;
+        if (cand->cfg.page == active_sub) break;
+    }
+    return tw;
+}
+
 bool ha_page_media_art_offer(const char *entity_id, const uint8_t *jpg, size_t len,
                              void *ctx) {
     (void)ctx;
@@ -2236,33 +2250,27 @@ bool ha_page_media_art_offer(const char *entity_id, const uint8_t *jpg, size_t l
         return false;
     }
 
+    int active_sub = ha_page_abs_to_subpage(nina_dashboard_get_active_page());
+
+    /* Phase 1: look up the target art box, holding the display lock only long
+     * enough to read it. The PPA rescale below can take a few milliseconds and
+     * must not stall the UI task. */
+    int box = 0;
     if (!bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
         heap_caps_free(px);
         return false;
     }
-
-    /* Prefer the tile on the HA sub-page currently on screen; the same entity
-     * can legitimately appear on more than one page. */
-    int active_sub = ha_page_abs_to_subpage(nina_dashboard_get_active_page());
-    ha_tile_w_t *tw = NULL;
-    for (int i = 0; i < s_tile_count; i++) {
-        ha_tile_w_t *cand = &s_tiles[i];
-        if (cand->cfg.domain != HA_DOMAIN_MEDIA_PLAYER) continue;
-        if (strcmp(cand->cfg.entity_id, entity_id) != 0) continue;
-        if (!tw || cand->cfg.page == active_sub) tw = cand;
-        if (cand->cfg.page == active_sub) break;
-    }
-
-    if (!tw || !tw->img || tw->media_art_px <= 0) {
-        bsp_display_unlock();
+    ha_tile_w_t *tw = media_tile_for_entity(entity_id, active_sub);
+    if (tw && tw->img) box = tw->media_art_px;
+    bsp_display_unlock();
+    if (box <= 0) {
         heap_caps_free(px);
         return false;
     }
 
-    /* Album covers are square. PPA-scale once to the exact art box so LVGL
-     * blits 1:1 instead of rescaling 640x640 on every redraw. Non-square art
-     * (some TV stills) falls through to the LV_IMAGE_ALIGN_COVER path. */
-    int box = tw->media_art_px;
+    /* Phase 2: album covers are square. PPA-scale once to the exact art box so
+     * LVGL blits 1:1 instead of rescaling 640x640 on every redraw. Non-square
+     * art (some TV stills) falls through to the LV_IMAGE_ALIGN_COVER path. */
     if (w > 0 && h > 0) {
         uint32_t mx = (w > h) ? w : h;
         uint32_t mn = (w < h) ? w : h;
@@ -2278,6 +2286,20 @@ bool ha_page_media_art_offer(const char *entity_id, const uint8_t *jpg, size_t l
                 sz = scaled_sz;
             }
         }
+    }
+
+    /* Phase 3: publish. Re-resolve the tile: a config rebuild may have replaced
+     * it while the scale ran, in which case the cover is dropped and the client
+     * retries on its next poll. */
+    if (!bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
+        heap_caps_free(px);
+        return false;
+    }
+    tw = media_tile_for_entity(entity_id, active_sub);
+    if (!tw || !tw->img || tw->media_art_px != box) {
+        bsp_display_unlock();
+        heap_caps_free(px);
+        return false;
     }
 
     lv_image_set_src(tw->img, NULL);

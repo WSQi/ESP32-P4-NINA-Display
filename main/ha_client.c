@@ -72,6 +72,12 @@ static _Atomic bool s_page_active = false;
  * cache token instead of the whole URL. Cleared when the page tree is rebuilt
  * or the layout changes. */
 static uint32_t s_media_art_key[HA_DASH_MAX_TILES];
+
+/* Persistent poll scratch in PSRAM. Only ha_poll_task calls ha_client_poll()
+ * and ha_client_poll_media_art(), so a single buffer each can be reused
+ * instead of allocating ~10 KB per poll (heap churn / fragmentation). */
+static ha_entity_view_t *s_view_scratch;
+static char             *s_art_scratch;
 /* Retry backoff for a cover that failed to download/decode, so a broken URL
  * cannot re-request on every poll. */
 static int64_t  s_media_art_fail_ms[HA_DASH_MAX_TILES];
@@ -594,9 +600,12 @@ void ha_client_poll(const char *base_url, const char *token,
     /* Project every tile into local scratch. The views carry the rich media
      * fields (artist/art URL/position), so the 12-tile array is several KB --
      * keep it off the HA task stack, which also runs the TLS handshake. */
-    ha_entity_view_t *local_views = heap_caps_calloc(
-        HA_DASH_MAX_TILES, sizeof(ha_entity_view_t),
-        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_view_scratch) {
+        s_view_scratch = heap_caps_calloc(
+            HA_DASH_MAX_TILES, sizeof(ha_entity_view_t),
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    ha_entity_view_t *local_views = s_view_scratch;
     if (!local_views) {
         for (int u = 0; u < unique_count; u++) {
             if (unique_json[u]) cJSON_Delete(unique_json[u]);
@@ -654,7 +663,6 @@ void ha_client_poll(const char *base_url, const char *token,
     } else {
         ESP_LOGW(TAG, "HA: failed to acquire mutex for data update");
     }
-    heap_caps_free(local_views);
 }
 
 // =============================================================================
@@ -883,11 +891,16 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
             ha_client_unlock(data);
             return;
         }
-        /* Copy only the artwork URLs, on the heap: the HA poll task also runs
-         * the software JPEG decoder and must keep its stack headroom. */
+        /* Copy only the artwork URLs into the persistent PSRAM scratch: the HA
+         * poll task also runs the software JPEG decoder and must keep its
+         * stack headroom. */
         size_t plen = sizeof(((ha_entity_view_t *)0)->media_picture);
-        char *pics = heap_caps_calloc(count ? count : 1, plen,
-                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_art_scratch) {
+            s_art_scratch = heap_caps_calloc(
+                HA_DASH_MAX_TILES, plen,
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
+        char *pics = s_art_scratch;
         if (pics) {
             for (int i = 0; i < count; i++) {
                 snprintf(pics + i * plen, plen, "%s",
@@ -940,5 +953,4 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
         }
     }
 
-    heap_caps_free(pictures);
 }

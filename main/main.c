@@ -1159,10 +1159,12 @@ void app_main(void)
         /* Voice alerts — spawns the playback task. Deliberately outside the
          * display lock above (codec init + task create, no LVGL work). */
         audio_alert_init();
+#if !NINA_LEAN_VOICE
         /* Custom voice-clip overrides — background task mounts the "storage"
          * SPIFFS partition at /spiffs_store (first-ever mount formats it,
          * ~70 s) and hot-applies saved clips.  Never blocks boot. */
         voice_store_init();
+#endif
         /* Startup jingle — plays only when enabled; the queue drain naturally
          * delays it until the codec opens. */
         audio_alert_play_boot_jingle();

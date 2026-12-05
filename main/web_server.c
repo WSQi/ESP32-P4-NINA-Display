@@ -465,10 +465,6 @@ void start_web_server(void)
         { { "/api/control/set",        HTTP_POST, control_set_post_handler,    NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/control/adjust",     HTTP_POST, control_adjust_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
         { { "/api/image-display/refresh", HTTP_POST, image_display_refresh_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
-        { { "/api/voice-preview",      HTTP_POST, voice_preview_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
-        { { "/api/voice-clips",        HTTP_GET,  voice_clips_get_handler,      NULL }, ROUTE_AUTH_REQUIRED },
-        { { "/api/voice-clip",         HTTP_POST, voice_clip_post_handler,      NULL }, ROUTE_AUTH_REQUIRED },
-        { { "/api/voice-clip/reset",   HTTP_POST, voice_clip_reset_post_handler, NULL }, ROUTE_AUTH_REQUIRED },
     };
 
     /* Keep config.max_uri_handlers (set to 104 above) in sync with the route

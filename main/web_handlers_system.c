@@ -35,7 +35,6 @@
 #include "telemetry.h"
 #include "weather_client.h"
 #include "ui/nina_event_log.h"
-#include "voice_store.h"
 #include "ui/lv_font_warning_128.h"   /* WARNING_GLYPH for the wrong-firmware screen */
 
 // Handler for reboot
@@ -1402,16 +1401,8 @@ esp_err_t status_get_handler(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "cpu0", cpu0);
     cJSON_AddNumberToObject(root, "cpu1", cpu1);
 
-    // ── Voice clip storage (SPIFFS). Fields are always present; all zeros
-    // with "ready":false semantics while the store is unavailable/formatting. ──
-    size_t vs_used = 0, vs_total = 0, vs_custom = 0;
-    if (voice_store_ready()) {
-        voice_store_stats(&vs_used, &vs_total, &vs_custom);
-    }
-    cJSON_AddNumberToObject(root, "spiffs_used", (double)vs_used);
-    cJSON_AddNumberToObject(root, "spiffs_total", (double)vs_total);
-    cJSON_AddNumberToObject(root, "voice_custom_bytes", (double)vs_custom);
-    cJSON_AddNumberToObject(root, "voice_custom_budget", (double)VOICE_STORE_BUDGET);
+    // ── Voice clip storage was removed with the clips; the SPIFFS counters
+    // are no longer reported. ──
 
     return send_json_response(req, root);
 }

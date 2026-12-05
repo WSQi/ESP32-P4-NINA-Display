@@ -2583,14 +2583,6 @@
       }
     }
 
-    function collectTab_allsky(data){
-      data.allsky_enabled=!!$('allsky_enabled').checked;
-      data.allsky_hostname=$('allskyHostname').value.trim();
-      data.allsky_update_interval_s=parseInt($('allskyInterval').value)||5;
-      data.allsky_dew_offset=parseFloat($('allskyDewOffset').value)||5.0;
-      data.allsky_field_config=JSON.stringify(gatherAllSkyFieldMappings());
-      data.allsky_thresholds=JSON.stringify(gatherAllSkyThresholds());
-    }
 
     function collectTab_clock(data){
       data.weather_provider=parseInt($('weather_provider').value)||0;
@@ -2614,91 +2606,6 @@
       data.spotify_overlay_timeout_s=parseInt($('spotifyOverlayTimeout').value)||0;
     }
 
-    function collectTab_image_goes(data){
-      data.goes_enabled=!!$('goes_enabled').checked;
-      data.goes_show_overlay=!!$('goes_show_overlay').checked;
-      data.goes_crop=!!$('goes_crop').checked;
-      data.goes_update_interval_s=parseInt($('goesInterval').value,10)||600;
-      data.goes_region=$('goesRegion').value;
-      data.goes_orientation=parseInt($('goesOrientation').value,10)||0;
-      data.goes_vflip=$('goesVflip').checked?1:0;
-      data.goes_hflip=$('goesHflip').checked?1:0;
-    }
-    function collectTab_image_moon(data){
-      data.moon_enabled=!!$('moon_enabled').checked;
-      data.moon_show_overlay=!!$('moon_show_overlay').checked;
-      data.moon_update_interval_s=parseInt($('moonInterval').value,10)||60;
-      data.moon_bg_style=parseInt($('moonBg').value,10)||0;
-      data.moon_drag_light_mode=parseInt($('moonDragLight').value,10)||0;
-      data.moon_round_size_pct=parseInt($('moon_round_size_pct').value,10)||100;
-      data.moon_lat=currentMoonLat();
-      data.moon_lon=currentMoonLon();
-      data.moon_north_up=$('moon_north_up').checked?1:0;
-      data.moon_flip_u=$('moon_flip_u').checked?1:0;
-      data.moon_flip_v=$('moon_flip_v').checked?1:0;
-      data.moon_roll_offset=parseFloat($('moon_roll_offset').value)||0;
-      data.moon_yaw_offset=parseFloat($('moon_yaw_offset').value)||0;
-      data.moon_pitch_offset=parseFloat($('moon_pitch_offset').value)||0;
-      data.moon_spin_mode=$('moon_spin_mode').checked?1:0;
-      data.moon_spin_return_s=parseInt($('moon_spin_return_s').value,10)||3;
-    }
-    function collectTab_image_solar(data){
-      data.solar_enabled=!!$('solar_enabled').checked;
-      data.solar_show_overlay=!!$('solar_show_overlay').checked;
-      data.solar_crop=!!$('solar_crop').checked;
-      data.solar_update_interval_s=parseInt($('solarInterval').value,10)||600;
-      data.solar_band=parseInt($('solarBand').value,10)||0;
-      data.solar_orientation=parseInt($('solarOrientation').value,10)||0;
-      data.solar_vflip=$('solarVflip').checked?1:0;
-      data.solar_hflip=$('solarHflip').checked?1:0;
-    }
-    function collectTab_image_custom(data){
-      data.custom_enabled=!!$('custom_enabled').checked;
-      data.custom_show_overlay=!!$('custom_show_overlay').checked;
-      data.custom_crop=!!$('custom_crop').checked;
-      data.custom_image_url=$('customImageUrl').value.trim();
-      /* Stored secret: the device hands out "********" and treats that value
-         coming back as "keep the stored header", so posting it verbatim is
-         correct. An empty string clears it. */
-      if($('customImageHeader')) data.custom_image_header=$('customImageHeader').value.trim();
-      data.custom_orientation=parseInt($('customOrientation').value,10)||0;
-      data.custom_vflip=$('customVflip').checked?1:0;
-      data.custom_hflip=$('customHflip').checked?1:0;
-      data.custom_update_interval_s=parseInt($('customInterval').value,10)||60;
-    }
-    function collectTab_image_radar(data){
-      data.radar_enabled=!!$('radar_enabled').checked;
-      data.radar_show_overlay=!!$('radar_show_overlay').checked;
-      /* Crop on/off, but numeric on the wire (uint8 field): the device parses
-         it with a number check and ignores a JSON bool. */
-      data.radar_crop=$('radar_crop').checked?1:0;
-      /* Plain on/off toggle; the device key is a JSON bool (JSON_TO_BOOL). */
-      data.radar_dark_mode=!!$('radar_dark_mode').checked;
-      /* 0 standard, 1 state lines, 2 state + county lines (uint8 on the device). */
-      data.radar_map_style=parseInt($('radar_map_style').value,10)||0;
-      /* Empty value = the "Automatic" option; the device then picks the nearest
-         site itself, so send the empty string rather than dropping the key. */
-      data.radar_token=$('radar_token').value;
-      data.radar_update_interval_s=parseInt($('radar_update_interval_s').value,10)||900;
-      data.radar_frames=parseInt($('radar_frames').value,10)||10;
-      /* 4..7, widest to closest; only the worldwide style reads it. */
-      data.radar_zoom=parseInt($('radar_zoom').value,10)||6;
-      /* RainViewer colour scheme id (1,2,4,6,8); the device re-checks the set. */
-      data.radar_palette=parseInt($('radar_palette').value,10)||6;
-    }
-    function collectTab_image_clouds(data){
-      data.clouds_enabled=!!$('clouds_enabled').checked;
-      data.clouds_show_overlay=!!$('clouds_show_overlay').checked;
-      data.clouds_show_location=!!$('clouds_show_location').checked;
-      data.clouds_zoom=parseInt($('clouds_zoom').value,10)||7;
-      /* 0 GeoColor, 1 Clean infrared, 2 Air mass (uint8 on the device). */
-      data.clouds_channel=parseInt($('clouds_channel').value,10)||0;
-      /* 0 borders and roads, 1 coastlines only, 2 borders, roads and grid,
-         3 none (uint8 on the device). */
-      data.clouds_basemap=parseInt($('clouds_basemap').value,10)||0;
-      data.clouds_update_interval_s=parseInt($('clouds_update_interval_s').value,10)||600;
-      data.clouds_frames=parseInt($('clouds_frames').value,10)||6;
-    }
 
     function collectTab_octoprint(data){
       /* octoprint_enabled is a numeric SETTINGS_TABLE row (uint8), so send a
@@ -2718,33 +2625,6 @@
       data.octoprint_overlay_visible=!!$('octoOverlayVisible').checked;
     }
 
-    function collectTab_adsb(data){
-      /* flights_enabled is a real bool SETTINGS_TABLE row, so send a JSON bool. */
-      data.flights_enabled=!!$('flights_enabled').checked;
-      data.flights_url=$('flights_url').value.trim();
-      data.flights_update_interval_s=parseInt($('flights_update_interval_s').value,10)||3;
-      data.flights_range_nm=parseInt($('flights_range_nm').value,10)||50;
-      /* 0 is a legal elevation gate, so an empty field must not fall through
-         to the default via ||. */
-      var mel=parseInt($('flights_min_el').value,10);
-      data.flights_min_el=isNaN(mel)?10:mel;
-      /* Same for 0 = north up. */
-      var up=parseInt($('flights_up_azimuth').value,10);
-      data.flights_up_azimuth=isNaN(up)?0:up;
-      data.flights_mode=parseInt($('flights_mode').value,10)||0;
-      data.flights_icon_style=parseInt($('flights_icon_style').value,10)||0;
-      data.flights_route_lookup=!!$('flights_route_lookup').checked;
-      /* Radar Scope label count: mode select + number box fold into one
-         0-64 value (0 = none, 64 = all, else up to N). */
-      var lm=$('flights_label_mode')?$('flights_label_mode').value:'all';
-      if(lm==='none') data.flights_label_max=0;
-      else if(lm==='max'){
-        var ln=parseInt($('flights_label_n')?$('flights_label_n').value:'',10);
-        if(isNaN(ln)||ln<1) ln=10;
-        if(ln>63) ln=63;
-        data.flights_label_max=ln;
-      } else data.flights_label_max=64;
-    }
 
     function collectTab_display(data){
       data.theme_index=parseInt($('theme_select').value);
@@ -2887,19 +2767,11 @@
 
     const COLLECT_TAB_FNS={
       nodes: collectTab_nodes,
-      allsky: collectTab_allsky,
       json: collectTab_json,
       ha: collectTab_ha,
       clock: collectTab_clock,
       spotify: collectTab_spotify,
-      'image-goes': collectTab_image_goes,
-      'image-moon': collectTab_image_moon,
-      'image-solar': collectTab_image_solar,
-      'image-custom': collectTab_image_custom,
-      'image-radar': collectTab_image_radar,
-      'image-clouds': collectTab_image_clouds,
       octoprint: collectTab_octoprint,
-      adsb: collectTab_adsb,
       display: collectTab_display,
       behavior: collectTab_behavior,
       system: collectTab_system,
@@ -3147,18 +3019,6 @@
       updateNodeLabels();
     }
 
-    function populateTab_allsky(data){
-      if($('allsky_enabled')) $('allsky_enabled').checked=!!data.allsky_enabled;
-      if($('allskyHostname')) $('allskyHostname').value=data.allsky_hostname||'';
-      if($('allskyInterval')) $('allskyInterval').value=data.allsky_update_interval_s||5;
-      if($('allskyDewOffset')) $('allskyDewOffset').value=data.allsky_dew_offset!=null?data.allsky_dew_offset:5.0;
-      var asThr={};
-      try{ asThr=JSON.parse(data.allsky_thresholds||'{}'); }catch(e){}
-      var asFields={};
-      try{ asFields=JSON.parse(data.allsky_field_config||'{}'); }catch(e){}
-      populateAllSkyFieldMappings(asFields,asThr);
-      updateAllSkyEnabledUI();
-    }
 
     function populateTab_clock(data){
       if($('weather_provider')) $('weather_provider').value=data.weather_provider||0;
@@ -3188,128 +3048,6 @@
       }
     }
 
-    function populateTab_image_goes(data){
-      if($('goes_enabled')) $('goes_enabled').checked=!!data.goes_enabled;
-      if($('goes_show_overlay')) $('goes_show_overlay').checked=data.goes_show_overlay!=null?!!data.goes_show_overlay:true;
-      if($('goes_crop')) $('goes_crop').checked=!!data.goes_crop;
-      if($('goesInterval')) $('goesInterval').value=data.goes_update_interval_s||600;
-      if($('goesRegion')) $('goesRegion').value=data.goes_region||'umv';
-      if($('goesOrientation')) $('goesOrientation').value=String(data.goes_orientation||0);
-      if($('goesVflip')) $('goesVflip').checked=!!data.goes_vflip;
-      if($('goesHflip')) $('goesHflip').checked=!!data.goes_hflip;
-      updateImagePageEnabledUI('image-goes');
-    }
-    function populateTab_image_moon(data){
-      if($('moon_enabled')) $('moon_enabled').checked=!!data.moon_enabled;
-      if($('moon_show_overlay')) $('moon_show_overlay').checked=data.moon_show_overlay!=null?!!data.moon_show_overlay:true;
-      if($('moonInterval')) $('moonInterval').value=String(data.moon_update_interval_s||60);
-      if($('moonBg')) $('moonBg').value=String(data.moon_bg_style||0);
-      if($('moonDragLight')) $('moonDragLight').value=String(data.moon_drag_light_mode||0);
-      if($('moon_round_size_pct')){ $('moon_round_size_pct').value=String(data.moon_round_size_pct||100); updateMoonSizeReadout(); }
-      if($('moon_north_up')) $('moon_north_up').checked=(data.moon_north_up==null)?true:!!data.moon_north_up;
-      if($('moon_flip_u')) $('moon_flip_u').checked=!!data.moon_flip_u;
-      if($('moon_flip_v')) $('moon_flip_v').checked=!!data.moon_flip_v;
-      if($('moon_roll_offset')) $('moon_roll_offset').value=data.moon_roll_offset!=null?data.moon_roll_offset:0;
-      if($('moon_yaw_offset')) $('moon_yaw_offset').value=data.moon_yaw_offset!=null?data.moon_yaw_offset:0;
-      if($('moon_pitch_offset')) $('moon_pitch_offset').value=data.moon_pitch_offset!=null?data.moon_pitch_offset:0;
-      if($('moon_spin_mode')) $('moon_spin_mode').checked=!!data.moon_spin_mode;
-      if($('moon_spin_return_s')) $('moon_spin_return_s').value=data.moon_spin_return_s!=null?data.moon_spin_return_s:3;
-      updateMoonOrientReadout('moon_roll');
-      updateMoonOrientReadout('moon_yaw');
-      updateMoonOrientReadout('moon_pitch');
-      updateMoonOrientReadout('moon_spin_return');
-      updateMoonSpinUI();
-      updateImagePageEnabledUI('image-moon');
-    }
-    function populateTab_image_solar(data){
-      if($('solar_enabled')) $('solar_enabled').checked=!!data.solar_enabled;
-      if($('solar_show_overlay')) $('solar_show_overlay').checked=data.solar_show_overlay!=null?!!data.solar_show_overlay:true;
-      if($('solar_crop')) $('solar_crop').checked=!!data.solar_crop;
-      if($('solarInterval')) $('solarInterval').value=data.solar_update_interval_s||600;
-      if($('solarBand')) $('solarBand').value=String(data.solar_band||0);
-      if($('solarOrientation')) $('solarOrientation').value=String(data.solar_orientation||0);
-      if($('solarVflip')) $('solarVflip').checked=!!data.solar_vflip;
-      if($('solarHflip')) $('solarHflip').checked=!!data.solar_hflip;
-      updateImagePageEnabledUI('image-solar');
-    }
-    function populateTab_image_custom(data){
-      if($('custom_enabled')) $('custom_enabled').checked=!!data.custom_enabled;
-      if($('custom_show_overlay')) $('custom_show_overlay').checked=data.custom_show_overlay!=null?!!data.custom_show_overlay:true;
-      if($('custom_crop')) $('custom_crop').checked=!!data.custom_crop;
-      if($('customImageUrl')) $('customImageUrl').value=data.custom_image_url||'';
-      if($('customImageHeader')) $('customImageHeader').value=data.custom_image_header||'';
-      updateImgCustomPillHint();
-      if($('customOrientation')) $('customOrientation').value=String(data.custom_orientation||0);
-      if($('customVflip')) $('customVflip').checked=!!data.custom_vflip;
-      if($('customHflip')) $('customHflip').checked=!!data.custom_hflip;
-      if($('customInterval')) $('customInterval').value=String(data.custom_update_interval_s||60);
-      updateImagePageEnabledUI('image-custom');
-    }
-    function populateTab_image_radar(data){
-      if($('radar_enabled')) $('radar_enabled').checked=!!data.radar_enabled;
-      if($('radar_show_overlay')) $('radar_show_overlay').checked=!!data.radar_show_overlay;
-      /* Crop is a number on the wire, but a device that still holds the retired
-         middle value (2) must show as cropped, so any value >= 1 is checked. A
-         JSON bool from older firmware is coerced the same way. */
-      if($('radar_crop')) $('radar_crop').checked=(data.radar_crop===true)||((parseInt(data.radar_crop,10)||0)>=1);
-      /* Dark is the default, so only an explicit false clears the toggle -- a
-         missing key (older firmware) must not flip the page to the light map. */
-      if($('radar_dark_mode')) $('radar_dark_mode').checked=(data.radar_dark_mode!==false);
-      /* Missing key (older firmware) or anything out of range shows the default,
-         State lines only; an explicit 0 shows Standard. */
-      if($('radar_map_style')){
-        var rms=(data.radar_map_style===undefined||data.radar_map_style===null)?1:(parseInt(data.radar_map_style,10)||0);
-        $('radar_map_style').value=String((rms>=0&&rms<=2)?rms:1);
-      }
-      if($('radar_zoom')){
-        $('radar_zoom').value=String(data.radar_zoom||6);
-        /* A value this page does not offer (newer firmware) shows the default. */
-        if($('radar_zoom').selectedIndex<0) $('radar_zoom').value='6';
-      }
-      if($('radar_palette')){
-        var rp=parseInt(data.radar_palette,10)||6;
-        $('radar_palette').value=String(rp);
-        /* A value this page does not offer (newer firmware) shows the default. */
-        if($('radar_palette').selectedIndex<0) $('radar_palette').value='6';
-      }
-      /* '' is the Automatic option and a legitimate stored value, so keep it
-         (|| '' only covers a missing key). An area saved by a newer firmware
-         than this page knows about would not match any option; fall back to
-         Automatic rather than leaving the select blank. */
-      if($('radar_token')){
-        var rt=data.radar_token||'';
-        $('radar_token').value=rt;
-        if($('radar_token').selectedIndex<0) $('radar_token').value='';
-      }
-      if($('radar_update_interval_s')) $('radar_update_interval_s').value=String(data.radar_update_interval_s||900);
-      if($('radar_frames')) $('radar_frames').value=String(data.radar_frames||10);
-      updateImagePageEnabledUI('image-radar');
-      /* Run after radar_token is populated: the coverage-note check below reads
-         the token's live value, so this must not run on a stale/default token. */
-      radarMapStyleSync();
-    }
-    function populateTab_image_clouds(data){
-      if($('clouds_enabled')) $('clouds_enabled').checked=!!data.clouds_enabled;
-      /* Overlay defaults on, so only an explicit false clears it (missing key
-         on older firmware keeps the default). */
-      if($('clouds_show_overlay')) $('clouds_show_overlay').checked=(data.clouds_show_overlay!==false);
-      if($('clouds_show_location')) $('clouds_show_location').checked=(data.clouds_show_location!==false);
-      if($('clouds_zoom')){
-        var cz=parseInt(data.clouds_zoom,10)||7;
-        $('clouds_zoom').value=String((cz>=5&&cz<=9)?cz:7);
-      }
-      if($('clouds_channel')){
-        var cc=parseInt(data.clouds_channel,10)||0;
-        $('clouds_channel').value=String((cc>=0&&cc<=2)?cc:0);
-      }
-      if($('clouds_basemap')){
-        var cb=parseInt(data.clouds_basemap,10)||0;
-        $('clouds_basemap').value=String((cb>=0&&cb<=3)?cb:0);
-      }
-      if($('clouds_update_interval_s')) $('clouds_update_interval_s').value=String(data.clouds_update_interval_s||600);
-      if($('clouds_frames')) $('clouds_frames').value=String(data.clouds_frames||6);
-      updateImagePageEnabledUI('image-clouds');
-    }
 
     function populateTab_octoprint(data){
       if($('octoprint_enabled')) $('octoprint_enabled').checked=!!data.octoprint_enabled;
@@ -3338,30 +3076,6 @@
       if($('octoOverlayVisible')) $('octoOverlayVisible').checked=data.octoprint_overlay_visible!=null?!!data.octoprint_overlay_visible:true;
     }
 
-    function populateTab_adsb(data){
-      if($('flights_enabled')) $('flights_enabled').checked=!!data.flights_enabled;
-      if($('flights_url')) $('flights_url').value=data.flights_url||'';
-      if($('flights_update_interval_s')) $('flights_update_interval_s').value=data.flights_update_interval_s||3;
-      if($('flights_range_nm')) $('flights_range_nm').value=data.flights_range_nm||50;
-      /* 0 is a legal value for both of these, so || would silently rewrite it. */
-      if($('flights_min_el')) $('flights_min_el').value=data.flights_min_el!=null?data.flights_min_el:10;
-      if($('flights_up_azimuth')) $('flights_up_azimuth').value=data.flights_up_azimuth!=null?data.flights_up_azimuth:0;
-      if($('flights_mode')) $('flights_mode').value=String(data.flights_mode||0);
-      if($('flights_icon_style')) $('flights_icon_style').value=String(data.flights_icon_style||0);
-      /* Default is on, so an absent key must read as checked, not unchecked. */
-      if($('flights_route_lookup')) $('flights_route_lookup').checked=data.flights_route_lookup!=null?!!data.flights_route_lookup:true;
-      /* Default is 64 (all), so an absent key must read as "All aircraft". */
-      if($('flights_label_mode')){
-        var lmax=data.flights_label_max!=null?parseInt(data.flights_label_max,10):64;
-        if(isNaN(lmax)) lmax=64;
-        $('flights_label_mode').value=(lmax<=0)?'none':(lmax>=64?'all':'max');
-        if($('flights_label_n')) $('flights_label_n').value=(lmax>0&&lmax<64)?lmax:10;
-        if(typeof window.adsbLabelModeSync==='function') window.adsbLabelModeSync();
-      }
-      /* Turn the compass preview to the value just loaded. Published by the
-         fragment's own script, which runs before this hook. */
-      if(typeof window.adsbDrawCompass==='function') window.adsbDrawCompass();
-    }
 
     function populateTab_display(data){
       $('theme_select').value=data.theme_index||0;
@@ -3553,7 +3267,6 @@
 
     const POPULATE_TAB_FNS={
       nodes: populateTab_nodes,
-      allsky: populateTab_allsky,
       /* json and ha define their populators inside their own fragments' inline
          scripts (see activateFragmentScripts), so these two are looked up on
          window at call time -- the shell does not declare them. The lookup
@@ -3564,14 +3277,7 @@
       ha: function(d){ if(window.populateTab_ha) window.populateTab_ha(d); },
       clock: populateTab_clock,
       spotify: populateTab_spotify,
-      'image-goes': populateTab_image_goes,
-      'image-moon': populateTab_image_moon,
-      'image-solar': populateTab_image_solar,
-      'image-custom': populateTab_image_custom,
-      'image-radar': populateTab_image_radar,
-      'image-clouds': populateTab_image_clouds,
       octoprint: populateTab_octoprint,
-      adsb: populateTab_adsb,
       display: populateTab_display,
       behavior: populateTab_behavior,
       system: populateTab_system,
