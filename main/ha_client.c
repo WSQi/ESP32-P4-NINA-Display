@@ -72,6 +72,10 @@ static _Atomic bool s_page_active = false;
  * cache token instead of the whole URL. Cleared when the page tree is rebuilt
  * or the layout changes. */
 static uint32_t s_media_art_key[HA_DASH_MAX_TILES];
+/* Retry backoff for a cover that failed to download/decode, so a broken URL
+ * cannot re-request on every poll. */
+static int64_t  s_media_art_fail_ms[HA_DASH_MAX_TILES];
+#define MEDIA_ART_RETRY_MS 30000
 
 /* Queued service calls (producer: LVGL task, consumer: poll task). */
 static QueueHandle_t s_service_q = NULL;
@@ -164,6 +168,7 @@ void ha_client_invalidate_config_cache(void) {
 
 void ha_client_invalidate_media_art_cache(void) {
     memset(s_media_art_key, 0, sizeof(s_media_art_key));
+    memset(s_media_art_fail_ms, 0, sizeof(s_media_art_fail_ms));
 }
 
 /**
@@ -861,11 +866,22 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
         layout = data->layout;
         count = data->tile_count;
         if (count > HA_DASH_MAX_TILES) count = HA_DASH_MAX_TILES;
+        int wanted = 0;
         for (int i = 0; i < count; i++) {
             available[i] = data->view_valid[i] && data->views[i].available;
             keys[i] = media_art_key(data->views[i].secondary,
                                     data->views[i].media_artist,
                                     data->views[i].media_picture);
+            if (layout.tiles[i].page == visible_page &&
+                layout.tiles[i].domain == HA_DOMAIN_MEDIA_PLAYER &&
+                available[i] && data->views[i].media_picture[0]) {
+                wanted++;
+            }
+        }
+        /* No visible player with artwork: skip the per-poll copy entirely. */
+        if (wanted == 0) {
+            ha_client_unlock(data);
+            return;
         }
         /* Copy only the artwork URLs, on the heap: the HA poll task also runs
          * the software JPEG decoder and must keep its stack headroom. */
@@ -899,6 +915,11 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
         if (s_media_art_key[i] == key) {
             continue;
         }
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        if (s_media_art_fail_ms[i] &&
+            now_ms - s_media_art_fail_ms[i] < MEDIA_ART_RETRY_MS) {
+            continue;
+        }
 
         const char *path = picture;
         while (*path == '/') path++;
@@ -911,9 +932,11 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
             /* Cache only a cover that actually reached a tile; a decode or
              * lookup failure retries next poll. */
             s_media_art_key[i] = applied ? key : 0;
+            s_media_art_fail_ms[i] = applied ? 0 : (now_ms ? now_ms : 1);
         } else {
-            /* Retry on the next poll instead of caching a failed fetch. */
+            /* Retry after the backoff instead of caching a failed fetch. */
             s_media_art_key[i] = 0;
+            s_media_art_fail_ms[i] = now_ms ? now_ms : 1;
         }
     }
 

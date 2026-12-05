@@ -542,6 +542,10 @@ static void audio_alert_task(void *arg) {
 /* ── Public API ─────────────────────────────────────────────────────────── */
 
 void audio_alert_init(void) {
+#if !NINA_VOICE_CLIPS
+    /* Fork build: no clips, so do not reserve a playback task and its queues. */
+    return;
+#else
     if (s_queue) return;
 
     s_queue = xQueueCreate(SENTENCE_QUEUE_LEN, sizeof(sentence_t));
@@ -570,6 +574,7 @@ void audio_alert_init(void) {
     }
 
     ESP_LOGI(TAG, "Audio alerts initialized");
+#endif  /* NINA_VOICE_CLIPS */
 }
 
 int audio_alert_clip_count(void) {
