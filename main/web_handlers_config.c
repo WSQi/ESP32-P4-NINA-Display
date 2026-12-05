@@ -80,8 +80,6 @@ extern const uint8_t fragment_display_html_gz_start[] asm("_binary_fragment_disp
 extern const uint8_t fragment_display_html_gz_end[]   asm("_binary_fragment_display_html_gz_end");
 extern const uint8_t fragment_behavior_html_gz_start[] asm("_binary_fragment_behavior_html_gz_start");
 extern const uint8_t fragment_behavior_html_gz_end[]   asm("_binary_fragment_behavior_html_gz_end");
-extern const uint8_t fragment_voice_clips_html_gz_start[] asm("_binary_fragment_voice_clips_html_gz_start");
-extern const uint8_t fragment_voice_clips_html_gz_end[]   asm("_binary_fragment_voice_clips_html_gz_end");
 extern const uint8_t fragment_system_html_gz_start[] asm("_binary_fragment_system_html_gz_start");
 extern const uint8_t fragment_system_html_gz_end[]   asm("_binary_fragment_system_html_gz_end");
 
@@ -260,7 +258,6 @@ static const ui_fragment_entry_t s_ui_fragments[] = {
     { "display",      fragment_display_html_gz_start, fragment_display_html_gz_end },
     { "behavior",     fragment_behavior_html_gz_start, fragment_behavior_html_gz_end },
     { "system",       fragment_system_html_gz_start, fragment_system_html_gz_end },
-    { "voice-clips",  fragment_voice_clips_html_gz_start, fragment_voice_clips_html_gz_end },
 };
 
 // Handler for GET /ui/fragment?tab=<name> -- serves one lazily-loaded config_ui.html tab fragment.

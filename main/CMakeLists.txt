@@ -71,45 +71,10 @@ idf_component_register(
                    # a second httpd instance that has no gzip negotiation.
                    test_audio.html
     EMBED_FILES favicon.png logo.jpg moon_equirect.jpg
-                # Voice-alert clips: headerless 16 kHz/16-bit/mono PCM. The embed
-                # symbol is derived from the basename only, so audio_alert.c refers
-                # to them as _binary_<name>_pcm_start/_end. Regenerate placeholders
-                # with tools/gen_placeholder_clips.py.
-                audio_clips/chime.pcm audio_clips/warning.pcm
-                audio_clips/instance_1.pcm audio_clips/instance_2.pcm audio_clips/instance_3.pcm
-                audio_clips/rms.pcm audio_clips/hfr.pcm
-                audio_clips/above_limit.pcm audio_clips/rms_above.pcm audio_clips/hfr_above.pcm
-                audio_clips/unsafe.pcm audio_clips/point.pcm
-                audio_clips/digit_0.pcm audio_clips/digit_1.pcm audio_clips/digit_2.pcm
-                audio_clips/digit_3.pcm audio_clips/digit_4.pcm audio_clips/digit_5.pcm
-                audio_clips/digit_6.pcm audio_clips/digit_7.pcm audio_clips/digit_8.pcm
-                audio_clips/digit_9.pcm
-                audio_clips/connected.pcm audio_clips/disconnected.pcm audio_clips/and.pcm
-                audio_clips/camera.pcm audio_clips/mount.pcm audio_clips/guider.pcm
-                audio_clips/focuser.pcm audio_clips/filterwheel.pcm audio_clips/rotator.pcm
-                audio_clips/safety.pcm audio_clips/dome.pcm audio_clips/flat.pcm
-                audio_clips/switch.pcm audio_clips/weather.pcm
-                audio_clips/sequence_event.pcm audio_clips/focuser_event.pcm
-                audio_clips/mount_event.pcm audio_clips/meridian_flip.pcm
-                audio_clips/guider_event.pcm audio_clips/safety_event.pcm
-                audio_clips/error_event.pcm audio_clips/profile_changed.pcm
-                audio_clips/dome_event.pcm audio_clips/flat_event.pcm
-                audio_clips/boot_jingle.pcm
-                # Per-event phrase clips (voice_event_t in audio_alert.h).
-                # 15 events, 13 files: VOICE_EV_MERIDIAN_FLIP_COMPLETE reuses
-                # meridian_flip.pcm above, and VOICE_EV_CONDITIONS_UNSAFE is
-                # reserved with no clip and no producer (the breach engine's
-                # unsafe.pcm already announces that edge). Reviving it means
-                # re-rendering conditions_unsafe.pcm from tools/gen_voice_clips.py
-                # AND adding a producer.
-                audio_clips/sequence_started.pcm audio_clips/sequence_finished.pcm
-                audio_clips/sequence_step_failed.pcm
-                audio_clips/autofocus_complete.pcm audio_clips/autofocus_failed.pcm
-                audio_clips/meridian_flip_starting.pcm audio_clips/mount_parked.pcm
-                audio_clips/conditions_safe.pcm
-                audio_clips/guiding_stopped.pcm
-                audio_clips/dome_shutter_closed.pcm audio_clips/dome_shutter_opened.pcm
-                audio_clips/platesolve_failed.pcm audio_clips/camera_timeout.pcm)
+                # Fork: voice-alert PCM clips are not shipped (2.1 MB freed).
+                # audio_alert.c keeps its clip ids and call sites but compiles
+                # with an empty clip table, so upstream callers still link.
+    )
 
 idf_component_get_property(LVGL_LIB lvgl__lvgl COMPONENT_LIB)
 target_compile_options(
@@ -188,7 +153,7 @@ set(WEB_GZ_ASSETS
     fragment_octoprint.html
     fragment_adsb.html
     fragment_nodes.html fragment_display.html fragment_behavior.html
-    fragment_system.html fragment_voice_clips.html)
+    fragment_system.html)
 
 idf_build_get_property(python PYTHON)
 idf_build_get_property(project_dir PROJECT_DIR)

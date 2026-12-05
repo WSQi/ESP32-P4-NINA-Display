@@ -30,6 +30,13 @@
 
 static const char *TAG = "audio_alert";
 
+/* Fork build: voice-alert PCM clips are not embedded (2.1 MB of flash freed
+ * for the CJK fonts). The clip ids, the sentence builders and every call site
+ * stay intact so an upstream rebase only has to flip this switch and restore
+ * the EMBED_FILES list. With 0, enqueue_always() drops every sentence and the
+ * task never plays, including SPIFFS overrides. */
+#define NINA_VOICE_CLIPS 0
+
 #define CLIP_SAMPLE_RATE    16000
 #define SENTENCE_MAX_CLIPS  16      /* worst case: disconnect group =
                                      * chime+warning+instance+10 equipment
@@ -75,7 +82,9 @@ static const char *TAG = "audio_alert";
 #define CLIP_ENTRY(name) { _binary_##name##_pcm_start, _binary_##name##_pcm_end },
 #define CLIP_NAME(name)  #name,
 
+#if NINA_VOICE_CLIPS
 CLIP_LIST(CLIP_EXTERN)
+#endif
 
 /* CLIP_ID_instance_1 and CLIP_ID_digit_0 are indexed with an offset. */
 typedef enum {
@@ -88,7 +97,11 @@ typedef struct {
     const uint8_t *end;
 } clip_t;
 
+#if NINA_VOICE_CLIPS
 static const clip_t      s_clips[CLIP_COUNT]      = { CLIP_LIST(CLIP_ENTRY) };
+#else
+static const clip_t      s_clips[CLIP_COUNT];     /* all NULL: no audio data */
+#endif
 static const char *const s_clip_names[CLIP_COUNT] = { CLIP_LIST(CLIP_NAME) };
 
 /* ── Module state ───────────────────────────────────────────────────────── */
@@ -361,9 +374,14 @@ static bool event_cooldown_pass(int slot, int instance_idx) {
  * the explicit user test/preview entry points (audio_alert_preview_* and
  * audio_alert_test_*); every other caller goes through enqueue() below. */
 static void enqueue_always(const sentence_t *s) {
+#if !NINA_VOICE_CLIPS
+    (void)s;
+    return;   /* fork: no clips embedded, nothing to play */
+#else
     if (xQueueSend(s_queue, s, 0) != pdTRUE) {
         ESP_LOGW(TAG, "Sentence dropped (queue full)");
     }
+#endif
 }
 
 /* Post an assembled sentence.  Never blocks.  THE global mute gate: every

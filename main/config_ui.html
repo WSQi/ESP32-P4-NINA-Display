@@ -217,18 +217,9 @@
       -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><path fill-rule='evenodd' d='M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z' clip-rule='evenodd'/></svg>") center/contain no-repeat;
       mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><path fill-rule='evenodd' d='M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z' clip-rule='evenodd'/></svg>") center/contain no-repeat;
     }
-    /* Compact play button for voice previews (Behavior tab) */
-    .vp-btn {
-      display:inline-flex; align-items:center; justify-content:center;
-      width:26px; height:26px; padding:0; flex-shrink:0;
-      border:1px solid var(--border); background:var(--input-bg); color:var(--text-muted);
-      border-radius:50%; cursor:pointer; font-size:0.55rem; line-height:1;
-      transition:color 0.2s ease, border-color 0.2s ease;
-    }
-    .vp-btn:hover { color:var(--accent); border-color:var(--accent); }
-    /* Event Categories table (Behavior tab): name | pop-up | voice | preview */
+    /* Event Categories table (Behavior tab): name | pop-up */
     .evcat-grid {
-      display:grid; grid-template-columns:1fr auto auto auto;
+      display:grid; grid-template-columns:1fr auto;
       column-gap:18px; align-items:center;
     }
     .evcat-head {
@@ -245,29 +236,6 @@
       justify-self:center; display:flex; align-items:center;
     }
     .evcat-name.evcat-last, .evcat-cell.evcat-last { border-bottom:none; }
-    /* Single named events, indented under the category row they belong to. */
-    .evcat-name.evcat-sub {
-      padding-left:20px; font-size:0.78rem; color:var(--text-muted);
-    }
-    /* Voice Clips tables: name | status | upload | reset | preview. One grid
-       per raised subsection; the non-name columns are fixed widths so the
-       tables align ACROSS sections (auto would size each section alone). */
-    .vc-grid {
-      display:grid; grid-template-columns:1fr 128px 84px 72px 44px;
-      column-gap:14px; align-items:center;
-    }
-    .vc-head {
-      font-size:0.62rem; color:var(--text-muted); text-transform:uppercase;
-      letter-spacing:0.04em; padding-bottom:8px; justify-self:center;
-    }
-    .vc-head:first-child { justify-self:start; }
-    .vc-cell {
-      padding:7px 0; border-bottom:1px solid rgba(255,255,255,0.05);
-      justify-self:center; display:flex; align-items:center;
-    }
-    .vc-cell.vc-name { justify-self:stretch; display:block; min-width:0; }
-    /* Last row of each section grid: no divider above the card edge */
-    .vc-grid .vc-cell:nth-last-child(-n+5) { border-bottom:none; }
     .help-popover {
       display:none; margin:-10px 0 22px; padding:14px 16px;
       background:var(--input-bg); border:1px solid var(--border);
@@ -1116,7 +1084,6 @@
       <div class="tab-group" data-section="device">
         <button class="tab-btn" data-tab="display">Display</button>
         <button class="tab-btn" data-tab="behavior">Behavior</button>
-        <button class="tab-btn" data-tab="voice-clips">Voice Clips</button>
         <button class="tab-btn" data-tab="system">System</button>
       </div>
       <div class="tab-group" data-section="tools">
@@ -1185,14 +1152,6 @@
     <!-- Markup extracted to main/fragment_behavior.html (P6d); lazily fetched by
          ensureTabLoaded() via GET /ui/fragment?tab=behavior and injected here. -->
     <div id="tab-behavior" class="tab-panel"></div>
-
-    <!-- ==================== TAB: VOICE CLIPS ==================== -->
-    <!-- Markup extracted to main/fragment_voice_clips.html; lazily fetched by
-         ensureTabLoaded() via GET /ui/fragment?tab=voice-clips and injected
-         here. Filename uses underscores (tab name has a hyphen) -- see
-         s_ui_fragments[] in web_handlers_config.c for the name->symbol
-         mapping. Action-only tab: no config fields, no Save participation. -->
-    <div id="tab-voice-clips" class="tab-panel"></div>
 
     <!-- ==================== TAB 4: SYSTEM ==================== -->
     <!-- Markup extracted to main/fragment_system.html (P6d); lazily fetched by
@@ -1406,11 +1365,6 @@
             '<label class="toggle"><input type="checkbox" id="toast_instance_muted_'+i+'" onchange="checkDirty()"><span class="toggle-track"></span></label>'+
             '</div>'+
             '<div class="field-hint">Suppresses all on-screen pop-up notifications from this instance, including connect and disconnect events.</div>'+
-            '<div class="toggle-row" style="padding-bottom:0">'+
-            '<span class="toggle-label">Mute Voice Alerts</span>'+
-            '<label class="toggle"><input type="checkbox" id="alert_voice_muted_'+i+'" onchange="checkDirty()"><span class="toggle-track"></span></label>'+
-            '</div>'+
-            '<div class="field-hint">Stops spoken voice alerts from this instance. Voice alerts must also be enabled on the Behavior tab to be heard at all.</div>'+
             '</div>'+
             '<div class="subsection">'+
             '<div class="subsection-title">Colors &amp; Thresholds</div>'+
@@ -1938,7 +1892,7 @@
        so the initial switchTab() call at boot -- which shows whichever tab
        was last active -- transparently fetches that tab's fragment first; no
        separate boot-time special case is needed for the default tab. */
-    const TAB_ORDER=['nodes','allsky','json','ha','clock','spotify','image-goes','image-moon','image-solar','image-custom','image-radar','image-clouds','octoprint','adsb','display','behavior','voice-clips','system','logs','backup','api'];
+    const TAB_ORDER=['nodes','allsky','json','ha','clock','spotify','image-goes','image-moon','image-solar','image-custom','image-radar','image-clouds','octoprint','adsb','display','behavior','system','logs','backup','api'];
     const LAZY_TABS=new Set(TAB_ORDER);
     const loadedTabs=new Set(TAB_ORDER.filter(n=>!LAZY_TABS.has(n)));
 
@@ -2124,7 +2078,7 @@
        highlights and row 2 shows the matching tab group. _lastUsedTab remembers
        the tab last visited in each section (in-memory) so a section click lands
        on a sensible default; switchTab() keeps it seeded as tabs activate. */
-    const TAB_GROUP = { nodes:'pages', allsky:'pages', json:'pages', ha:'pages', clock:'pages', spotify:'pages', 'image-goes':'pages', 'image-moon':'pages', 'image-solar':'pages', 'image-custom':'pages', 'image-radar':'pages', 'image-clouds':'pages', octoprint:'pages', adsb:'pages', display:'device', behavior:'device', 'voice-clips':'device', system:'device', logs:'tools', backup:'tools', api:'tools' };
+    const TAB_GROUP = { nodes:'pages', allsky:'pages', json:'pages', ha:'pages', clock:'pages', spotify:'pages', 'image-goes':'pages', 'image-moon':'pages', 'image-solar':'pages', 'image-custom':'pages', 'image-radar':'pages', 'image-clouds':'pages', octoprint:'pages', adsb:'pages', display:'device', behavior:'device', system:'device', logs:'tools', backup:'tools', api:'tools' };
     var _lastUsedTab={};
     function highlightGroup(name){
       var sec=TAB_GROUP[name];
@@ -2184,8 +2138,6 @@
       // status widgets populate instantly instead of waiting for the next poll.
       if(name==='system' && typeof refreshNavMetrics==='function') refreshNavMetrics();
       if(name==='api' && typeof apiInjectHost==='function') apiInjectHost();
-      // Voice Clips: refresh storage state + Default/Custom badges on every visit.
-      if(name==='voice-clips' && typeof window.vcRefresh==='function') window.vcRefresh();
       /* Home Page / idle target lists are registry-driven; if the boot-time
          /api/pages fetch lost the race, try again whenever Behavior opens. */
       if(name==='behavior' && !_pageRegistry.length){
@@ -2657,9 +2609,6 @@
       data.toast_instance_muted_1=!!$('toast_instance_muted_0').checked;
       data.toast_instance_muted_2=!!$('toast_instance_muted_1').checked;
       data.toast_instance_muted_3=!!$('toast_instance_muted_2').checked;
-      data.alert_voice_muted_1=!!$('alert_voice_muted_0').checked;
-      data.alert_voice_muted_2=!!$('alert_voice_muted_1').checked;
-      data.alert_voice_muted_3=!!$('alert_voice_muted_2').checked;
       for(var li=0;li<3;li++){
         var ll=layoutPostList(li);
         data['nina_layout_list_'+(li+1)]=ll;
@@ -2846,7 +2795,6 @@
        quietly clear them. populateTab_behavior stashes them here; the collector
        ORs them straight back. Adding the missing switch to the Behavior markup
        is all it takes to make it a real control -- nothing here needs editing. */
-    var _voiceEvHeld=0;
 
     function collectTab_behavior(data){
       data.active_page_override=getStartPageValue();
@@ -2860,29 +2808,11 @@
       data.home_page_lock=!!$('home_page_lock').checked;
       data.toast_duration_s=parseInt($('toast_duration').value)||8;
       data.alert_flash_enabled=!!$('alert_flash_enabled').checked;
-      /* alert_voice_* are numeric SETTINGS_TABLE rows (uint8), so send numbers —
-         the device's PARSE_INT ignores a JSON bool. */
-      data.alert_voice_enabled=$('alert_voice_enabled').checked?1:0;
-      data.alert_voice_volume=parseInt($('alert_voice_volume').value)||0;
-      data.alert_voice_types=(function(){var m=0;for(var b=0;b<3;b++){if($('alert_voice_type_'+b).checked) m|=(1<<b);}return m;})();
-      data.alert_voice_repeat_min=parseInt($('alert_voice_repeat_min').value)||0;
-      data.alert_voice_brief=$('alert_voice_brief').checked?1:0;
-      data.alert_voice_conn=$('alert_voice_conn').checked?1:0;
-      data.alert_voice_disc=$('alert_voice_disc').checked?1:0;
-      data.boot_jingle_enabled=$('boot_jingle_enabled').checked?1:0;
+      /* Fork: spoken-alert settings are not surfaced (no clips shipped).
+         The stored values round-trip untouched. */
       data.toast_aggregation_window_s=parseInt($('toast_aggregation_window').value)||0;
       data.nina_notify_scope=parseInt($('nina_notify_scope').value,10)||0;
       data.toast_notify_mask=(function(){var m=0;for(var i=0;i<12;i++){if($('notify_cat_'+i).checked) m|=(1<<i);}return m>>>0;})();
-      /* One value carries both voice switches: the 12 category switches in the
-         low bits, then one switch per named event starting at bit 12. The
-         voice_ev_N id number is the EVENT number the preview endpoint takes,
-         not the bit -- the +12 is applied here and nowhere else. */
-      data.voice_notify_mask=(function(){
-        var m=_voiceEvHeld;
-        for(var i=0;i<12;i++){if($('voice_cat_'+i).checked) m|=(1<<i);}
-        for(var e=0;e<15;e++){var el=$('voice_ev_'+e); if(el&&el.checked) m|=(1<<(12+e));}
-        return m>>>0;
-      })();
       data.idle_page_override_enabled=!!$('idle_page_override_enabled').checked;
       data.idle_page_override_target=getIdleTargetValue();
       data.idle_indicator_enabled=!!$('idle_indicator_enabled').checked;
@@ -2961,10 +2891,6 @@
     function collectTab_json(data){ /* no-op by design */ }
     function collectTab_ha(data){ /* no-op by design */ }
 
-    /* Voice Clips is an action-only tab: uploads/resets apply immediately via
-       their own endpoints and never ride the config Save cycle. */
-    function collectTab_voice_clips(data){ /* no-op by design */ }
-
     /* Those two tabs apply their edits as an unsaved preview while you work;
        Save is what stores them. Each fragment publishes a hook that returns a
        promise to store its whole page config, or null when the tab was never
@@ -3010,7 +2936,6 @@
       adsb: collectTab_adsb,
       display: collectTab_display,
       behavior: collectTab_behavior,
-      'voice-clips': collectTab_voice_clips,
       system: collectTab_system,
       logs: collectTab_logs,
       backup: collectTab_backup,
@@ -3217,9 +3142,6 @@
       $('toast_instance_muted_0').checked=!!data.toast_instance_muted_1;
       $('toast_instance_muted_1').checked=!!data.toast_instance_muted_2;
       $('toast_instance_muted_2').checked=!!data.toast_instance_muted_3;
-      $('alert_voice_muted_0').checked=!!data.alert_voice_muted_1;
-      $('alert_voice_muted_1').checked=!!data.alert_voice_muted_2;
-      $('alert_voice_muted_2').checked=!!data.alert_voice_muted_3;
       /* Each screen shape draws its own set: Halo (2) and Orbit (4) are round
          designs, Image-forward (1) is a square one. A stored id this screen
          cannot draw is not listed but stays at the end of the posted array,
@@ -3529,37 +3451,15 @@
       buildPageOrderList();
       $('toast_duration').value=data.toast_duration_s||8;
       $('alert_flash_enabled').checked=data.alert_flash_enabled!==false;
-      $('alert_voice_enabled').checked=!!data.alert_voice_enabled;
-      $('boot_jingle_enabled').checked=!!data.boot_jingle_enabled;
-      var vVol=data.alert_voice_volume!=null?data.alert_voice_volume:90;
-      $('alert_voice_volume').value=vVol;
-      $('alert_voice_volume_val').textContent=vVol+'%';
-      if(typeof volState!=='undefined'){ volState.vol=vVol; renderVol(); }
-      var vMask=data.alert_voice_types!=null?data.alert_voice_types:7;
-      for(var vb=0;vb<3;vb++){$('alert_voice_type_'+vb).checked=!!(vMask&(1<<vb));}
-      $('alert_voice_repeat_min').value=data.alert_voice_repeat_min!=null?data.alert_voice_repeat_min:5;
-      $('alert_voice_brief').checked=!!data.alert_voice_brief;
-      $('alert_voice_conn').checked=!!data.alert_voice_conn;
-      $('alert_voice_disc').checked=data.alert_voice_disc!=null?!!data.alert_voice_disc:true;
+      if(typeof volState!=='undefined' && data.alert_voice_volume!=null){
+        volState.vol=data.alert_voice_volume; renderVol();
+      }
       $('nina_notify_scope').value=String(data.nina_notify_scope||0);
       var aggWin=data.toast_aggregation_window_s!=null?data.toast_aggregation_window_s:5;
       $('toast_aggregation_window').value=aggWin;
       updateAggregationLabel(aggWin);
       var mask=data.toast_notify_mask!=null?data.toast_notify_mask:0xFFFFFFFF;
       for(var i=0;i<12;i++){$('notify_cat_'+i).checked=!!(mask&(1<<i));}
-      /* Fallback for a reply (or a restored backup) with no voice value at all:
-         the same starting point a new device gets, which is the four default
-         categories plus every named event switched on. Leaving the named events
-         out of the fallback would silently write them all off on the next Save. */
-      var vcMask=data.voice_notify_mask!=null?data.voice_notify_mask:0x7FFF1A2;
-      for(var vc=0;vc<12;vc++){$('voice_cat_'+vc).checked=!!(vcMask&(1<<vc));}
-      _voiceEvHeld=0;
-      for(var ve=0;ve<15;ve++){
-        var evEl=$('voice_ev_'+ve);
-        if(evEl) evEl.checked=!!(vcMask&(1<<(12+ve)));
-        else _voiceEvHeld|=(vcMask&(1<<(12+ve)));
-      }
-
       $('auto_cycle_toggle').checked=!!data.auto_rotate_enabled;
       toggleAutoCycle();
 
@@ -3708,13 +3608,6 @@
       adsb: populateTab_adsb,
       display: populateTab_display,
       behavior: populateTab_behavior,
-      /* Voice Clips has no config fields; its "populate" just (re)builds the
-         static clip rows after each fragment injection. The builder lives in
-         the fragment's own inline script (like json/ha), so look it up on
-         window at call time. No network I/O here -- fragments may be
-         idle-prefetched, and the clip-state fetch runs only on activation
-         (see switchTab's voice-clips hook). */
-      'voice-clips': function(){ if(window.vcBuildRows) window.vcBuildRows(); },
       system: populateTab_system,
       logs: populateTab_logs,
       backup: populateTab_backup,
@@ -4057,37 +3950,6 @@
       t.querySelector('.toast-msg').textContent=msg;
       clearTimeout(t._timer);
       t._timer=setTimeout(()=>{t.classList.remove('show');},3000);
-    }
-
-    /* === Voice previews (Behavior tab play buttons) ===
-       Fire-and-forget: the device speaks the sample; nothing to render here.
-       Same-origin fetch carries the session cookie like every other POST. */
-    function previewVoiceCat(bit){
-      fetch('/api/voice-preview?kind=event&category='+bit+'&instance=1',{method:'POST'})
-        .then(function(r){if(!r.ok) showToast('Voice preview failed','error');})
-        .catch(function(){showToast('Voice preview failed','error');});
-    }
-    /* Named single events. The number is the event itself, not a category, so
-       this call sends event= and never category=/equipment=. */
-    function previewVoiceEvent(n){
-      fetch('/api/voice-preview?event='+n+'&instance=1',{method:'POST'})
-        .then(function(r){if(!r.ok) showToast('Voice preview failed','error');})
-        .catch(function(){showToast('Voice preview failed','error');});
-    }
-    function previewVoiceBreach(t){
-      fetch('/api/voice-preview?kind=breach&type='+t+'&instance=1&value=2.5',{method:'POST'})
-        .then(function(r){if(!r.ok) showToast('Voice preview failed','error');})
-        .catch(function(){showToast('Voice preview failed','error');});
-    }
-    function previewVoiceJingle(){
-      fetch('/api/voice-preview?kind=jingle',{method:'POST'})
-        .then(function(r){if(!r.ok) showToast('Voice preview failed','error');})
-        .catch(function(){showToast('Voice preview failed','error');});
-    }
-    function previewVoiceConn(state){
-      fetch('/api/voice-preview?kind=conn&state='+state+'&instance=1',{method:'POST'})
-        .then(function(r){if(!r.ok) showToast('Voice preview failed','error');})
-        .catch(function(){showToast('Voice preview failed','error');});
     }
 
     /* === Save / Discard / Reboot / Reset === */
