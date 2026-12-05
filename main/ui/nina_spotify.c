@@ -45,7 +45,9 @@ static const char *TAG = "spotify_ui";
  * renders. Montserrat still owns the primary metrics, so Latin text, layout and
  * spacing are unchanged; Han glyphs are drawn from the best matching face.
  * The three C font files are generated from Noto Sans CJK SC (SIL OFL) with
- * lv_font_conv: 40 px top-1100, 22 px top-2000, 22 px next-1500, 2/2/1 bpp. */
+ * lv_font_conv: 40 px top-1100, 22 px top-2000, and a 22 px supplement that
+ * adds all of GB2312 level 1 plus the traditional characters Noto's top list
+ * misses (2/2/1 bpp). */
 LV_FONT_DECLARE(lv_font_cjk_40);
 LV_FONT_DECLARE(lv_font_cjk_supp_40);
 LV_FONT_DECLARE(lv_font_cjk_22);

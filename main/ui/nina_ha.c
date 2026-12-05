@@ -678,9 +678,9 @@ static const lv_font_t *media_symbol_font(int size) {
     return &lv_font_montserrat_16;
 }
 
-/* Circular transport button. Frosted-glass chips: a translucent white disc
- * with a hairline rim, so the artwork (or its dimmed copy) shows through and
- * the controls read as floating glass rather than solid buttons. */
+/* Transport button. The design keeps the controls bare: glyphs sit straight on
+ * the artwork, with only a soft glass pulse while pressed. No resting chip, so
+ * the cover stays the hero and the row reads lighter. */
 static lv_obj_t *make_media_btn(lv_obj_t *parent, const char *symbol, int size,
                                 bool primary, lv_event_cb_t cb, ha_tile_w_t *tw,
                                 lv_obj_t **out_lbl) {
@@ -690,12 +690,11 @@ static lv_obj_t *make_media_btn(lv_obj_t *parent, const char *symbol, int size,
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
-    lv_obj_set_style_bg_opa(btn, primary ? LV_OPA_30 : LV_OPA_10, 0);
-    lv_obj_set_style_border_width(btn, 1, 0);
-    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
-    lv_obj_set_style_border_opa(btn, primary ? LV_OPA_50 : LV_OPA_30, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_40, LV_STATE_PRESSED);
-    lv_obj_t *lbl = make_label(btn, symbol, media_symbol_font(size), 0xffffff);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(btn, 0, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_20, LV_STATE_PRESSED);
+    lv_obj_t *lbl = make_label(btn, symbol, media_symbol_font(size),
+                               primary ? 0xfaf6f1 : 0xe6ddd3);
     lv_obj_center(lbl);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, tw);
     if (out_lbl) *out_lbl = lbl;
@@ -886,6 +885,12 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
     media_fonts_init();
     (void)cfg;
 
+    /* Media layouts position their layers against the full tile box, so drop
+     * the generic card padding: otherwise the full-bleed artwork starts at the
+     * content origin but keeps its full width, spilling past the right/bottom
+     * edge where the parent clips it square. */
+    lv_obj_set_style_pad_all(tw->tile, 0, 0);
+    lv_obj_set_style_pad_row(tw->tile, 0, 0);
     lv_obj_set_style_clip_corner(tw->tile, true, 0);
     lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
