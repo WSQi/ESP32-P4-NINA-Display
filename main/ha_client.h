@@ -79,6 +79,14 @@ typedef struct {
 typedef void (*ha_camera_offer_cb)(const char *entity_id,
                                    const uint8_t *jpg, size_t len, void *ctx);
 
+/** Callback used by ha_client_poll_media_art() to hand a fetched album cover
+ *  to the UI task. @p jpg is a PSRAM buffer owned by the client for the
+ *  duration of the call only; the callback must copy or decode it before
+ *  returning. Returns true when the cover was applied; false makes the client
+ *  retry on the next poll instead of caching a decode/tile-lookup failure. */
+typedef bool (*ha_media_art_offer_cb)(const char *entity_id,
+                                      const uint8_t *jpg, size_t len, void *ctx);
+
 /** Init ha_data_t (creates mutex + service queue). Call once before polling. */
 void ha_client_init(ha_data_t *data);
 
@@ -177,3 +185,19 @@ int ha_client_process_pending(const char *base_url, const char *token);
 void ha_client_poll_cameras(const char *base_url, const char *token,
                             ha_data_t *data, int visible_page,
                             ha_camera_offer_cb offer, void *ctx);
+
+/**
+ * Fetch the album artwork for every visible media_player tile on
+ * @p visible_page and hand each JPEG to @p offer. Uses the entity_picture
+ * attribute already published by ha_client_poll(), so no extra state fetch is
+ * made. Artwork is only re-fetched when the image's cache key changes -- HA
+ * re-signs the URL on state updates, so hashing the raw URL would download the
+ * same cover every poll. Runs on the poll task only; no LVGL calls.
+ */
+void ha_client_poll_media_art(const char *base_url, const char *token,
+                              ha_data_t *data, int visible_page,
+                              ha_media_art_offer_cb offer, void *ctx);
+
+/** Forget the artwork cache so every visible media tile is fetched again
+ *  (used when the page tree is rebuilt or the layout changes). */
+void ha_client_invalidate_media_art_cache(void);

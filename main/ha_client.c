@@ -67,6 +67,12 @@ static SemaphoreHandle_t s_conn_mux = NULL;
 /* Page gate for the teardown; written by data_update_task, read here. */
 static _Atomic bool s_page_active = false;
 
+/* Last successfully fetched album-art key per tile index. HA re-signs the
+ * entity_picture URL on state writes, so this stores a hash of the stable
+ * cache token instead of the whole URL. Cleared when the page tree is rebuilt
+ * or the layout changes. */
+static uint32_t s_media_art_key[HA_DASH_MAX_TILES];
+
 /* Queued service calls (producer: LVGL task, consumer: poll task). */
 static QueueHandle_t s_service_q = NULL;
 
@@ -153,6 +159,11 @@ void ha_client_invalidate_config_cache(void) {
     }
     s_cached_layout_ok = false;
     memset(&s_cached_layout, 0, sizeof(s_cached_layout));
+    ha_client_invalidate_media_art_cache();
+}
+
+void ha_client_invalidate_media_art_cache(void) {
+    memset(s_media_art_key, 0, sizeof(s_media_art_key));
 }
 
 /**
@@ -306,22 +317,31 @@ static bool fetch_binary_core(const char *base_url, const char *token,
     *out_buf = NULL;
     *out_len = 0;
 
-    char base[288];
-    size_t blen = strnlen(base_url, sizeof(base) - 1);
-    if (blen >= sizeof(base)) {
-        blen = sizeof(base) - 1;
-    }
-    memcpy(base, base_url, blen);
-    base[blen] = '\0';
-    while (blen > 0 && base[blen - 1] == '/') {
-        base[--blen] = '\0';
-    }
-
     char url[640];
-    int un = snprintf(url, sizeof(url), "%s/%s", base, path);
-    if (un <= 0 || un >= (int)sizeof(url)) {
-        ESP_LOGW(TAG, "HA binary URL truncated for path %s", path);
-        return false;
+    bool absolute = (strncasecmp(path, "http://", 7) == 0 ||
+                     strncasecmp(path, "https://", 8) == 0);
+    if (absolute) {
+        int un = snprintf(url, sizeof(url), "%s", path);
+        if (un <= 0 || un >= (int)sizeof(url)) {
+            ESP_LOGW(TAG, "HA binary URL truncated for path %s", path);
+            return false;
+        }
+    } else {
+        char base[288];
+        size_t blen = strnlen(base_url, sizeof(base) - 1);
+        if (blen >= sizeof(base)) {
+            blen = sizeof(base) - 1;
+        }
+        memcpy(base, base_url, blen);
+        base[blen] = '\0';
+        while (blen > 0 && base[blen - 1] == '/') {
+            base[--blen] = '\0';
+        }
+        int un = snprintf(url, sizeof(url), "%s/%s", base, path);
+        if (un <= 0 || un >= (int)sizeof(url)) {
+            ESP_LOGW(TAG, "HA binary URL truncated for path %s", path);
+            return false;
+        }
     }
 
     char auth[288];
@@ -334,13 +354,14 @@ static bool fetch_binary_core(const char *base_url, const char *token,
         .max_redirects = 3,
         .max_size = HA_CAMERA_MAX_BYTES,
         .oversize = HTTP_BIN_OVERSIZE_REJECT,
-        .extra_header = (auth[0] != '\0') ? auth : NULL,
-        .label = "HA camera",
+        /* Never leak the HA bearer token to an absolute third-party URL. */
+        .extra_header = (!absolute && auth[0] != '\0') ? auth : NULL,
+        .label = "HA image",
     };
 
     esp_err_t err = http_fetch_binary(url, &opts, out_buf, out_len);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "HA camera fetch failed for %s: %s", path, esp_err_to_name(err));
+        ESP_LOGW(TAG, "HA image fetch failed for %s: %s", path, esp_err_to_name(err));
         return false;
     }
     return true;
@@ -565,8 +586,19 @@ void ha_client_poll(const char *base_url, const char *token,
         xSemaphoreGive(s_conn_mux);
     }
 
-    /* Project every tile into local scratch. */
-    ha_entity_view_t local_views[HA_DASH_MAX_TILES];
+    /* Project every tile into local scratch. The views carry the rich media
+     * fields (artist/art URL/position), so the 12-tile array is several KB --
+     * keep it off the HA task stack, which also runs the TLS handshake. */
+    ha_entity_view_t *local_views = heap_caps_calloc(
+        HA_DASH_MAX_TILES, sizeof(ha_entity_view_t),
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!local_views) {
+        for (int u = 0; u < unique_count; u++) {
+            if (unique_json[u]) cJSON_Delete(unique_json[u]);
+        }
+        ESP_LOGW(TAG, "HA: no memory for entity view scratch");
+        return;
+    }
     bool local_valid[HA_DASH_MAX_TILES];
     for (int i = 0; i < count; i++) {
         cJSON *ej = NULL;
@@ -602,7 +634,8 @@ void ha_client_poll(const char *base_url, const char *token,
             data->connected = true;
             data->ever_ok = true;
             data->fail_count = 0;
-            memcpy(data->views, local_views, sizeof(local_views));
+            memcpy(data->views, local_views,
+                   (size_t)HA_DASH_MAX_TILES * sizeof(ha_entity_view_t));
             memcpy(data->view_valid, local_valid, sizeof(local_valid));
         } else {
             data->connected = false;
@@ -616,6 +649,7 @@ void ha_client_poll(const char *base_url, const char *token,
     } else {
         ESP_LOGW(TAG, "HA: failed to acquire mutex for data update");
     }
+    heap_caps_free(local_views);
 }
 
 // =============================================================================
@@ -776,4 +810,109 @@ void ha_client_poll_cameras(const char *base_url, const char *token,
             heap_caps_free(jpg);
         }
     }
+}
+
+// =============================================================================
+// Media player album artwork
+// =============================================================================
+
+static uint32_t media_art_hash(uint32_t h, const char *s, bool stop_at_query) {
+    for (const char *p = s ? s : ""; *p; p++) {
+        if (stop_at_query && *p == '?') break;
+        h ^= (uint8_t)*p;
+        h *= 16777619u;
+    }
+    /* Separator so "ab"+"c" cannot collide with "a"+"bc". */
+    h ^= 0xffu;
+    h *= 16777619u;
+    return h;
+}
+
+/** Change key for a track's artwork. HA re-signs entity_picture on every state
+ *  write (and rotates its proxy `cache` token), so hashing the URL would
+ *  re-download the same cover every poll. The title+artist identify the track;
+ *  the query-less proxy path identifies the entity. */
+static uint32_t media_art_key(const char *title, const char *artist,
+                              const char *picture) {
+    uint32_t h = 2166136261u;
+    h = media_art_hash(h, title, false);
+    h = media_art_hash(h, artist, false);
+    h = media_art_hash(h, picture, true);
+    return h ? h : 1u;
+}
+
+void ha_client_poll_media_art(const char *base_url, const char *token,
+                              ha_data_t *data, int visible_page,
+                              ha_media_art_offer_cb offer, void *ctx) {
+    if (!data || !offer || !base_url || base_url[0] == '\0') {
+        return;
+    }
+
+    ha_dashboard_t layout;
+    bool available[HA_DASH_MAX_TILES];
+    uint32_t keys[HA_DASH_MAX_TILES];
+    char *pictures = NULL;
+    int count = 0;
+
+    if (ha_client_lock(data, 100)) {
+        layout = data->layout;
+        count = data->tile_count;
+        if (count > HA_DASH_MAX_TILES) count = HA_DASH_MAX_TILES;
+        for (int i = 0; i < count; i++) {
+            available[i] = data->view_valid[i] && data->views[i].available;
+            keys[i] = media_art_key(data->views[i].secondary,
+                                    data->views[i].media_artist,
+                                    data->views[i].media_picture);
+        }
+        /* Copy only the artwork URLs, on the heap: the HA poll task also runs
+         * the software JPEG decoder and must keep its stack headroom. */
+        size_t plen = sizeof(((ha_entity_view_t *)0)->media_picture);
+        char *pics = heap_caps_calloc(count ? count : 1, plen,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (pics) {
+            for (int i = 0; i < count; i++) {
+                snprintf(pics + i * plen, plen, "%s",
+                         data->views[i].media_picture);
+            }
+        }
+        ha_client_unlock(data);
+        if (!pics) return;
+        pictures = pics;
+    } else {
+        return;
+    }
+
+    size_t pic_len = sizeof(((ha_entity_view_t *)0)->media_picture);
+    for (int i = 0; i < count; i++) {
+        const ha_tile_cfg_t *t = &layout.tiles[i];
+        if (t->page != visible_page) continue;
+        if (t->domain != HA_DOMAIN_MEDIA_PLAYER) continue;
+        const char *picture = pictures + (size_t)i * pic_len;
+        if (t->entity_id[0] == '\0' || !available[i] || picture[0] == '\0') {
+            continue;
+        }
+
+        uint32_t key = keys[i];
+        if (s_media_art_key[i] == key) {
+            continue;
+        }
+
+        const char *path = picture;
+        while (*path == '/') path++;
+
+        uint8_t *jpg = NULL;
+        size_t len = 0;
+        if (fetch_binary_core(base_url, token, path, &jpg, &len) && jpg && len) {
+            bool applied = offer(t->entity_id, jpg, len, ctx);
+            heap_caps_free(jpg);
+            /* Cache only a cover that actually reached a tile; a decode or
+             * lookup failure retries next poll. */
+            s_media_art_key[i] = applied ? key : 0;
+        } else {
+            /* Retry on the next poll instead of caching a failed fetch. */
+            s_media_art_key[i] = 0;
+        }
+    }
+
+    heap_caps_free(pictures);
 }

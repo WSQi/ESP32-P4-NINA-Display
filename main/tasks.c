@@ -815,6 +815,11 @@ static bool ha_poll_once(void *arg) {
                 ha_client_poll_cameras(cfg->ha_base_url, cfg->ha_token, &ha_data,
                                        ha_sub,
                                        ha_page_camera_offer, NULL);
+                /* Rich media tiles: fetch the album cover only when its cache
+                 * token changed, so a paused/playing entity does not download
+                 * the same image once per poll. */
+                ha_client_poll_media_art(cfg->ha_base_url, cfg->ha_token, &ha_data,
+                                         ha_sub, ha_page_media_art_offer, NULL);
             }
         }
     }
@@ -964,9 +969,10 @@ void octoprint_wake_now(void)
 // =============================================================================
 
 /* v84: background presence poll interval while Spotify is hidden and the
- * playback home override is enabled. 30 s keeps detection cheap and is within
- * the accepted latency. */
-#define SPOTIFY_PRESENCE_POLL_MS 30000
+ * playback home override is enabled. 15 s halves the latency before the nav
+ * arbiter notices playback started on another Connect device, while still
+ * keeping the hidden-page poll cheap. */
+#define SPOTIFY_PRESENCE_POLL_MS 15000
 
 /* Only poll Spotify in the background on pages that do not own a TLS session,
  * and only when no NINA WebSocket is connected: the internal DMA heap cannot
@@ -1035,7 +1041,7 @@ void spotify_poll_task(void *arg)
          *
          * v84: when the playback home override is enabled, keep a slow presence
          * poll running while the display sits on a TLS-free page with no NINA
-         * WebSocket connected. One poll every 30 s lets the nav arbiter notice
+         * WebSocket connected. One poll every 15 s lets the nav arbiter notice
          * playback on another Spotify Connect device without holding a TLS
          * session and without competing with NINA for internal DMA. */
         bool page_active = spotify_page_active;

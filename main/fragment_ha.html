@@ -312,6 +312,16 @@
   /* ── constants ─────────────────────────────────────────────────────── */
   const HA_COLS = 4, HA_ROWS = 4, HA_MAX_TILES = 12, HA_MAX_PAGES = 3;
   const HA_SIZES = [[1,1],[2,1],[1,2],[2,2]];
+  /* The full-width 4x2 "hero" card is a media-player-only layout. */
+  function haSizesFor(t){
+    const s = HA_SIZES.slice();
+    if (domainOf(t && t.entity_id) === "media_player") s.push([4,2]);
+    return s;
+  }
+  function haSizeAllowed(id, w, h){
+    if (HA_SIZES.some(([a,b]) => a === w && b === h)) return true;
+    return domainOf(id) === "media_player" && w === 4 && h === 2;
+  }
   const HA_DOMAINS = {
     light:"Light", switch:"Switch", input_boolean:"Input Boolean", button:"Button",
     climate:"Climate", fan:"Fan", humidifier:"Humidifier", water_heater:"Water Heater",
@@ -498,7 +508,7 @@
       sub.textContent = haSubFor(t);
 
       const size = document.createElement("div"); size.className = "gt-size";
-      HA_SIZES.forEach(([w,h]) => {
+      haSizesFor(t).forEach(([w,h]) => {
         const b = document.createElement("button");
         b.type = "button";
         b.textContent = w + "×" + h;
@@ -758,7 +768,7 @@
     const sizeWrap = document.createElement("div");
     const sizeLab = document.createElement("label"); sizeLab.className = "mini-label"; sizeLab.textContent = "Size";
     const sizeRow = document.createElement("div"); sizeRow.style.display = "flex"; sizeRow.style.gap = "6px";
-    HA_SIZES.forEach(([w,h]) => {
+    haSizesFor(t).forEach(([w,h]) => {
       const b = document.createElement("button"); b.type = "button";
       b.className = "btn sm " + (t.w === w && t.h === h ? "btn-primary" : "btn-outline");
       b.textContent = w + "×" + h;
@@ -875,8 +885,8 @@
       haPageCount = clampInt(cfg.pages != null ? cfg.pages : 1, 1, HA_MAX_PAGES);
       cfg.tiles.forEach((raw, i) => {
         if (!raw || typeof raw !== "object") return;
-        let w = clampInt(raw.w, 1, 2), h = clampInt(raw.h, 1, 2);
-        if (!HA_SIZES.some(([a,b]) => a === w && b === h)) { w = 1; h = 1; }
+        let w = clampInt(raw.w, 1, 4), h = clampInt(raw.h, 1, 2);
+        if (!haSizeAllowed(raw.entity_id, w, h)) { w = 1; h = 1; }
         let x = clampInt(raw.x, 0, HA_COLS - 1);
         let y = clampInt(raw.y, 0, HA_ROWS - 1);
         x = Math.min(x, HA_COLS - w);

@@ -103,6 +103,14 @@ static void test_tile_sizes(void)
     CHECK(!ha_tile_size_supported(3, 1));
     CHECK(!ha_tile_size_supported(1, 3));
     CHECK(!ha_tile_size_supported(0, 1));
+
+    /* The 4x2 hero card is media_player-only. */
+    CHECK(!ha_tile_size_supported(4, 2));
+    CHECK(ha_tile_size_supported_for(HA_DOMAIN_MEDIA_PLAYER, 4, 2));
+    CHECK(!ha_tile_size_supported_for(HA_DOMAIN_LIGHT, 4, 2));
+    CHECK(!ha_tile_size_supported_for(HA_DOMAIN_MEDIA_PLAYER, 3, 2));
+    CHECK(ha_tile_size_supported_for(HA_DOMAIN_LIGHT, 2, 2));
+    CHECK(ha_tile_size_supported_for(HA_DOMAIN_MEDIA_PLAYER, 2, 2));
 }
 
 static void test_parse_and_validate(void)

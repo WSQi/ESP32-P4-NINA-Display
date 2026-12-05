@@ -225,6 +225,15 @@ bool ha_tile_size_supported(int w, int h)
            (w == 1 && h == 2) || (w == 2 && h == 2);
 }
 
+bool ha_tile_size_supported_for(ha_domain_t domain, int w, int h)
+{
+    /* The 4x2 "hero" card is a media-player layout only. Other domains keep
+     * the four generic sizes so the generic renderer is never asked to fill a
+     * shape it has no design for. */
+    if (w == 4 && h == 2) return domain == HA_DOMAIN_MEDIA_PLAYER;
+    return ha_tile_size_supported(w, h);
+}
+
 void ha_humanize_state(const char *raw, char *out, size_t out_len)
 {
     if (!out || out_len == 0) return;
@@ -288,7 +297,8 @@ bool ha_dashboard_can_place(const ha_dashboard_t *layout, int page, int skip_ind
                             int x, int y, int w, int h)
 {
     if (!layout) return false;
-    if (!ha_tile_size_supported(w, h)) return false;
+    /* Generic sizes plus the media_player-only 4x2 hero card. */
+    if (!ha_tile_size_supported(w, h) && !(w == 4 && h == 2)) return false;
     if (page < 0 || page >= HA_DASH_MAX_PAGES) return false;
     if (x < 0 || y < 0) return false;
     if (x + w > HA_DASH_GRID_COLS || y + h > HA_DASH_GRID_ROWS) return false;
@@ -304,7 +314,8 @@ bool ha_dashboard_can_place(const ha_dashboard_t *layout, int page, int skip_ind
 bool ha_dashboard_find_free(const ha_dashboard_t *layout, int page, int skip_index,
                             int w, int h, int *x_out, int *y_out)
 {
-    if (!layout || !ha_tile_size_supported(w, h)) return false;
+    if (!layout) return false;
+    if (!ha_tile_size_supported(w, h) && !(w == 4 && h == 2)) return false;
     for (int y = 0; y + h <= HA_DASH_GRID_ROWS; y++) {
         for (int x = 0; x + w <= HA_DASH_GRID_COLS; x++) {
             if (ha_dashboard_can_place(layout, page, skip_index, x, y, w, h)) {
@@ -385,8 +396,9 @@ int ha_dashboard_validate(ha_dashboard_t *layout, char *err, size_t err_len)
         }
         if (t->w == 0) t->w = 1;
         if (t->h == 0) t->h = 1;
-        if (!ha_tile_size_supported(t->w, t->h)) {
-            set_err(err, err_len, "tile size must be 1x1, 2x1, 1x2 or 2x2");
+        if (!ha_tile_size_supported_for(t->domain, t->w, t->h)) {
+            set_err(err, err_len,
+                    "tile size must be 1x1, 2x1, 1x2 or 2x2 (4x2 for media_player)");
             return 4;
         }
         if (t->x + t->w > HA_DASH_GRID_COLS || t->y + t->h > HA_DASH_GRID_ROWS) {
@@ -802,6 +814,24 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
                 attr_string(attrs, "media_artist", view->secondary, sizeof(view->secondary));
             }
         }
+        if (!attr_string(attrs, "media_artist", view->media_artist,
+                         sizeof(view->media_artist))) {
+            if (!attr_string(attrs, "app_name", view->media_artist,
+                             sizeof(view->media_artist))) {
+                attr_string(attrs, "media_channel", view->media_artist,
+                            sizeof(view->media_artist));
+            }
+        }
+        attr_string(attrs, "source", view->media_source, sizeof(view->media_source));
+        attr_string(attrs, "entity_picture", view->media_picture,
+                    sizeof(view->media_picture));
+
+        bool has_pos = false, has_dur = false;
+        double pos = attr_number(attrs, "media_position", &has_pos);
+        double dur = attr_number(attrs, "media_duration", &has_dur);
+        if (has_pos && pos >= 0) view->media_position_s = (int)lround(pos);
+        if (has_dur && dur >= 0) view->media_duration_s = (int)lround(dur);
+
         bool has_vol = false;
         double vol = attr_number(attrs, "volume_level", &has_vol);
         if (has_vol) view->percent = (int)lround(vol * 100.0);

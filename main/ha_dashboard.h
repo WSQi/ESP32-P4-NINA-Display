@@ -33,7 +33,8 @@
  *     ]
  *   }
  *
- * Supported tile sizes are exactly 1x1, 2x1, 1x2 and 2x2. Every page is the
+ * Supported tile sizes are 1x1, 2x1, 1x2 and 2x2, plus a full-width 4x2
+ * "hero" card reserved for media_player tiles. Every page is the
  * same fixed 4x4 grid (the panel is 720x720, the renderer maps cells to
  * pixels). Every tile must be inside the canvas and tiles may not overlap
  * within their page; the same cell on two different pages is allowed. Up to
@@ -171,6 +172,15 @@ typedef struct {
     bool     supports_temperature;
     bool     supports_mode;
     bool     supports_position;
+
+    /* media_player rich metadata. `secondary` carries the track title (the
+     * legacy media tile label); these add the artist, the signed artwork URL
+     * and the playback position used by the rich media card. */
+    char     media_artist[96];
+    char     media_source[48];
+    char     media_picture[192];
+    int      media_position_s;
+    int      media_duration_s;
 } ha_entity_view_t;
 
 /** Parse and validate @p json (new schema or legacy rows). On error returns an
@@ -211,8 +221,13 @@ ha_domain_t ha_domain_from_entity(const char *entity_id);
 /** Parse the prefix of an entity id into a domain name. */
 const char *ha_domain_name(ha_domain_t domain);
 
-/** True if @p w x @p h is one of the four supported tile sizes. */
+/** True if @p w x @p h is one of the four generic tile sizes. */
 bool ha_tile_size_supported(int w, int h);
+
+/** True if @p w x @p h is allowed for @p domain. The 4x2 full-width card is
+ *  reserved for media_player tiles; everything else is limited to the generic
+ *  sizes. */
+bool ha_tile_size_supported_for(ha_domain_t domain, int w, int h);
 
 /** Build a presentation-ready view from a parsed HA entity JSON object.
  *  @p cfg supplies the tile's unit/icon overrides and optional attribute.

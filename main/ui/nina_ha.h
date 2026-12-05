@@ -81,3 +81,16 @@ int  ha_page_get_count(void);
  */
 void ha_page_camera_offer(const char *entity_id, const uint8_t *jpg,
                           size_t len, void *ctx);
+
+/**
+ * @brief Offer a fetched album cover to the page.
+ *
+ * Called from the HA poll task by tasks.c after ha_client_poll_media_art().
+ * Decodes (and, when possible, PPA-scales) the JPEG to the media tile's art
+ * box, then swaps it into the matching media_player tile under the display
+ * lock. No-op if the entity has no visible media tile. @p jpg is borrowed for
+ * the duration of the call. Returns true when the cover reached a tile, false
+ * on decode/lock/lookup failure so the poll task retries next cycle.
+ */
+bool ha_page_media_art_offer(const char *entity_id, const uint8_t *jpg,
+                             size_t len, void *ctx);
