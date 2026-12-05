@@ -1,6 +1,6 @@
 
       <div class="card">
-        <div class="card-title"><span class="card-title-label">OctoPrint <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">OctoPrint <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">OctoPrint page</div><p>Adds a page that shows what your 3D printer is doing: print progress, time remaining, hotend and bed temperatures, and layer info. The data comes from OctoPrint, so the device needs the address of your OctoPrint server and an API key from it.</p><p>Connection holds the address and key, Appearance picks how the page looks, and Picture picks what is shown alongside the numbers.</p></div>
         <div class="toggle-row" style="border-bottom:1px solid rgba(255,255,255,0.06)">
           <span class="toggle-label">Enable OctoPrint page</span>
@@ -12,7 +12,7 @@
         <div class="field-hint">Adds the OctoPrint page and starts reading from OctoPrint; off hides the page and stops the requests.</div>
 
         <div class="card">
-          <div class="card-title"><span class="card-title-label">Connection <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+          <div class="card-title"><span class="card-title-label">Connection <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
           <div class="help-popover"><div class="help-popover-title">Connection</div><p>OctoPrint Address is the address of your OctoPrint server, the same one you open in a browser. Include http:// or https:// and a port number if you use one.</p><p>Authenticate opens OctoPrint in a new tab. Sign in if asked and press Allow. The key is stored on this display as soon as you approve, and the address above is saved when you press Authenticate.</p><p>If that does not work for your OctoPrint, create a key yourself under Settings, Application Keys, and paste it into the manual field. Leave the manual field untouched to keep a saved key.</p><p>Update Interval sets how often the device asks OctoPrint for new job and temperature values, from 2 to 300 seconds.</p></div>
           <div class="field">
             <label class="field-label" for="octoUrl">OctoPrint Address</label>
@@ -44,7 +44,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title"><span class="card-title-label">Appearance <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+          <div class="card-title"><span class="card-title-label">Appearance <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
           <div class="help-popover"><div class="help-popover-title">Appearance</div><p>Page Layout changes the look of the OctoPrint page on the device. Grid arranges the numbers in cards. Immersive image fills the screen with the picture and lays the readings over it. Floating overlay fills the screen with the picture and floats the readings directly on it, with no panels. Letterbox shows the picture between a solid top bar and a solid bottom bar, with no text over the picture. The same values are shown either way. Floating overlay and Letterbox are square panels only and are not listed on a round panel.</p><p>Show readings over picture off hides the status, temperatures and progress readings so only the picture shows. Tapping the OctoPrint page on the device shows or hides them temporarily; this setting is what it returns to. Not used by the Grid layout.</p></div>
           <div class="field">
             <label class="field-label" for="octoLayout">Page Layout</label>
@@ -68,7 +68,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title"><span class="card-title-label">Picture <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+          <div class="card-title"><span class="card-title-label">Picture <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
           <div class="help-popover"><div class="help-popover-title">Picture</div><p>Image picks what is shown alongside the numbers. G-code preview shows the model picture saved inside the sliced file, which needs the PrusaSlicer Thumbnails plugin installed in OctoPrint. Camera snapshot shows a still picture from the OctoPrint webcam.</p><p>Camera Snapshot Address can be left blank to use the standard OctoPrint webcam address. Fill it in only if your camera is somewhere else, and enter the full address starting with http:// or https://.</p></div>
           <div class="field">
             <label class="field-label" for="octoImageSource">Image</label>

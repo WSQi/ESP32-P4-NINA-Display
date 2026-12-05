@@ -23,7 +23,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span class="card-title-label">Network <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">Network <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Network and time</div><p>The device connects to your WiFi and also broadcasts its own setup WiFi network at the same time. It joins one of the three configured networks to reach your NINA computers; its own setup network uses the device hostname as the network name with password 12345678, so you can reach the settings for first-time setup without a separate screen. The three networks are priority-ordered: Network 1 is tried first, then 2, then 3.</p><p>Hostname is used on your network, as the setup network name, and as the Home Assistant device name. NTP server and timezone set the clock used on the clock page and in timestamps; the timezone list carries the correct local-time and daylight-saving rules.</p><p>Example: hostname ninadash1 produces access point SSID ninadash1 and the device is reachable at ninadash1.lan. Changes here take effect after a reboot.</p></div>
         <div class="wifi-scan-panel" id="wifiScanPanel">
           <div class="wifi-scan-header" onclick="toggleScanPanel()">
@@ -115,7 +115,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span class="card-title-label">Location <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">Location <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Location</div><p>Sets the device location used by location-based features: the weather forecast on the clock page and the moon phase view. Type a city name and select Look up to fill the coordinates automatically.</p><p>You can also enter latitude and longitude by hand, for example from a GPS reading or an online map.</p></div>
         <div class="field-hint" style="margin-bottom:12px">This location is used by the weather forecast on the clock page and by the moon phase view.</div>
         <!-- action parameters, not device settings — excluded from dirty/liveApply (see isNonSettingTarget) -->
@@ -143,7 +143,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span class="card-title-label">Power Management <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">Power Management <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Power Management</div><p>Controls deep sleep. Deep sleep powers the device down on a long-press of the BOOT button or, optionally, after extended disconnection from all NINA instances. While asleep the display is off and the device is not reachable over the network.</p><p>The wake timer sets how many hours pass before the device wakes itself from deep sleep. A value of 0 means it stays asleep until physically rebooted.</p><p>WiFi transmit power sets how strongly the device transmits. Maximum is the normal setting. Lowering it reduces WiFi range slightly but can fix brief teal or green screen flashes on some boards, caused by power supply noise during WiFi transmit bursts. The new value takes effect the moment you pick it, so you can judge the result before you save. If a lower setting makes the device unreachable, power-cycle it and the unsaved change is discarded.</p><p>Example: leave deep sleep off for an always-mounted display so the dashboard stays reachable over the network at all times.</p></div>
         <div class="toggle-row">
           <span class="toggle-label">Enable deep sleep (long-press BOOT to power off)</span>
@@ -181,7 +181,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span class="card-title-label">MQTT <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">MQTT <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">MQTT publishing</div><p>Publishes this device's own state to an MQTT broker and exposes it in Home Assistant. It does not republish N.I.N.A. session data. Auto-discovery config messages are sent so Home Assistant creates the entities automatically, with no manual setup: screen brightness and text brightness (both controllable), a reboot button, and an uptime sensor.</p><p>Broker host and port point at your MQTT server. Topic prefix is added to the front of every topic the device sends, so multiple displays can share one broker without collision. Username and password are sent only if your broker requires authentication; leave them blank for anonymous brokers.</p><p>Example: broker host 192.168.1.250, port 1883, topic prefix ninadisplay publishes under ninadisplay/... and appears in Home Assistant as a device named after the hostname.</p></div>
         <div class="toggle-row" style="border-bottom:1px solid rgba(255,255,255,0.06)">
           <span class="toggle-label">Enable MQTT</span>
@@ -227,7 +227,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span class="card-title-label">Firmware <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">Firmware <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Firmware and updates</div><p>The info grid is read-only build detail: running version and build date, the ESP-IDF version, and the exact release version. Updates install from this fork's own GitHub releases; the device keeps the previous firmware so a failed or bad update can roll back automatically.</p><p>The original upstream project is checked only for notifications. If it publishes a newer release, the device tells you to merge it and rebuild the fork; upstream firmware is never offered for install.</p><p>Check for updates on boot queries GitHub at startup. Update channel selects which fork releases qualify: Stable only ignores pre-releases, Include pre-releases also offers beta builds. Check for Updates queries now and, if a newer fork build exists, shows release notes and an Install button. The file picker below it flashes a local .bin you supply instead of downloading from GitHub.</p><p>Example: set Update channel to Stable only and leave Check for updates on boot enabled to be notified of tagged releases without receiving test builds.</p></div>
         <div class="fw-grid">
           <div class="fw-item"><div class="fw-label">Version</div><div class="fw-value" id="fw_version">--</div></div>
@@ -281,7 +281,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span class="card-title-label">Telemetry <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">Telemetry <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Anonymous telemetry</div><p>Devices with telemetry enabled send a small anonymous report: a random device ID, firmware version, boot count, uptime, last reset or crash reason, free memory, CPU load, temperature, and WiFi signal strength. Nothing you configure is ever sent: no network names, URLs, coordinates, passwords, or keys, and the server does not store IP addresses.</p><p>Show exactly what is sent fetches the exact report this device would send, so you can inspect it before deciding. All collected statistics are published on a public page, so every user sees exactly what the maintainer sees.</p></div>
         <div class="toggle-row" style="border-bottom:1px solid rgba(255,255,255,0.06)">
           <span class="toggle-label">Send anonymous usage and crash reports</span>
@@ -297,7 +297,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span class="card-title-label">Device <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">Device <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Device actions and modes</div><p>Reboot restarts the device and applies pending reboot-required settings. Factory Reset erases all saved settings and returns every setting to defaults, including WiFi, so plan to reconnect over the device's own setup WiFi network afterward.</p><p>Debug Mode enables extra performance and diagnostic info; leave it off for normal use. Demo Mode generates simulated session data so the dashboard can be used with no live NINA connection. Reboot the device for the change to fully take effect. Capture Screenshot pulls a JPEG of the current display.</p><p>Example: enable Demo Mode to preview the dashboard layout before any N.I.N.A. instance is online, then disable it to return to live data.</p></div>
         <div class="subsection danger-zone">
         <div class="subsection-title">Device Actions</div>
@@ -326,7 +326,7 @@
       </div>
 
       <div class="card" id="adminPasswordCard">
-        <div class="card-title"><span class="card-title-label">Authentication <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">Authentication <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Web UI access control</div><p>Require login asks for a username and password before the web settings will open, and is on by default. When it is off, anyone on the network can reboot, factory-reset, flash, or reconfigure the device; secrets such as passwords, API keys, and tokens stay redacted in API responses either way.</p><p>The admin password defaults to changeme123!. To change it, enter the current password, then the new password twice (4 to 32 characters). Sign out clears your current browser session.</p><p>Example: keep Require login enabled and change the password from the default before exposing the device beyond your local network.</p></div>
         <!-- data-no-dirty: auth_enabled persists through its own Save button
              (saveAuthEnabled -> partial POST), not getConfigData(). Without this,

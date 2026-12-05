@@ -208,7 +208,15 @@
       width:44px; height:44px;
     }
     .help-btn:hover { color:var(--accent); background:var(--accent-glow); }
-    .help-btn svg { width:14px; height:14px; display:block; pointer-events:none; }
+    /* One shared info glyph (masked) instead of a 250-byte inline SVG repeated
+     * in every tab fragment; fragments are gzipped separately, so the copies
+     * were not being deduplicated at build time. */
+    .help-btn::after {
+      content:""; width:14px; height:14px; display:block; pointer-events:none;
+      background-color: currentColor;
+      -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><path fill-rule='evenodd' d='M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z' clip-rule='evenodd'/></svg>") center/contain no-repeat;
+      mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><path fill-rule='evenodd' d='M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z' clip-rule='evenodd'/></svg>") center/contain no-repeat;
+    }
     /* Compact play button for voice previews (Behavior tab) */
     .vp-btn {
       display:inline-flex; align-items:center; justify-content:center;
@@ -1364,7 +1372,7 @@
         const urlId='url'+(i+1);
         container.insertAdjacentHTML('beforeend',
           '<div class="card node-config-card" id="node_card_'+i+'" data-node="'+i+'" data-collapse-key="node_'+i+'">'+
-            '<div class="card-title"><span class="card-title-label">N.I.N.A. '+(i+1)+' <span id="node_card_hostname_'+i+'" style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-muted);font-size:0.7rem"></span> <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>'+
+            '<div class="card-title"><span class="card-title-label">N.I.N.A. '+(i+1)+' <span id="node_card_hostname_'+i+'" style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-muted);font-size:0.7rem"></span> <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>'+
             '<div class="help-popover"><div class="help-popover-title">N.I.N.A. Node</div><p>Configures one N.I.N.A. instance: where to reach it, whether its notifications are muted, the color shown per filter, and the color bands applied to guider RMS and HFR values on its dashboard page.</p><p>The hostname is the only required field. The remaining settings change how this instance\'s data is colored and whether it shows pop-up notifications.</p><p>Example: enter the IP of your imaging PC, mute notifications on a secondary instance you are not watching, and set the RMS bands so values under 0.5 show green and values over 1.0 show red.</p></div>'+
             '<div class="subsection">'+
             '<div class="subsection-title">Connection</div>'+
@@ -1373,7 +1381,7 @@
             '<div class="field-hint">Host or IP of the N.I.N.A. computer running the Advanced API plugin; the web page adds port 1888 and the /v2/api/ path before saving (e.g. 192.168.1.100 becomes http://192.168.1.100:1888/v2/api/).</div></div>'+
             '</div>'+
             '<div class="subsection">'+
-            '<div class="subsection-title">Page Layout <button type="button" class="help-btn" aria-label="About page layouts" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></div>'+
+            '<div class="subsection-title">Page Layout <button type="button" class="help-btn" aria-label="About page layouts" onclick="toggleHelp(event,this)"></button></div>'+
             '<div class="help-popover"><div class="help-popover-title">Page Layout</div>'+
             '<p>How the page for this instance is drawn. Dashboard shows the exposure arc with the guider, focuser and sequence tiles, and is available on every screen. Image-forward puts the exposure readout and sub progress in large type over the latest captured image, and is a square-screen design.</p>'+
             '<p>On a round screen every design shows the picture filling the whole circle, with the safety shield at the top and the exposure progress running around the rim: Dashboard keeps its dials and tiles for the readings view, Halo and Orbit each arrange the readings their own way.</p>'+

@@ -1,5 +1,5 @@
       <div class="card">
-        <div class="card-title"><span class="card-title-label">ADS-B <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">ADS-B <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">ADS-B page</div><p>Adds a page that shows the aircraft your own ADS-B receiver is hearing, with the direction your telescopes are pointing marked on it. The data comes from a tar1090 or readsb receiver on your network, so the device needs its address.</p><p>Receiver holds the address and how often it is read. View picks how the aircraft are drawn and which way the display is turned. There is no aircraft data from the internet here, only from your own receiver.</p></div>
         <div class="toggle-row" style="border-bottom:1px solid rgba(255,255,255,0.06)">
           <span class="toggle-label">Enable ADS-B page</span>
@@ -11,7 +11,7 @@
         <div class="field-hint">Adds the ADS-B page and starts reading from your receiver; off hides the page and stops the requests.</div>
 
         <div class="card">
-          <div class="card-title"><span class="card-title-label">Receiver <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+          <div class="card-title"><span class="card-title-label">Receiver <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
           <div class="help-popover"><div class="help-popover-title">Receiver</div><p>Receiver Address is the address of your tar1090 or readsb page, the same one you open in a browser. Include http:// and a port number if you use one, and leave off any path.</p><p>Refresh sets how often the aircraft list is read, from 2 to 60 seconds. Three seconds keeps a fast jet moving smoothly.</p><p>Range sets how far out the Radar Scope view reaches. It does not limit what the Sky Dome or Board views show.</p></div>
           <div class="field">
             <label class="field-label" for="flights_url">Receiver Address</label>
@@ -39,7 +39,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title"><span class="card-title-label">View <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+          <div class="card-title"><span class="card-title-label">View <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
           <div class="help-popover"><div class="help-popover-title">View</div><p>Sky Dome draws the sky as seen looking straight up: the middle of the circle is directly overhead and the edge is the horizon. Radar Scope draws a flat map with distance from you, like a radar screen. Board is a plain list of the nearest aircraft with no picture. Tapping the page on the device also cycles through the three.</p><p>Minimum elevation hides aircraft that sit low on the horizon, where buildings and trees are in the way anyway.</p><p>Up direction turns the whole picture so that a compass direction of your choosing is at the top of the screen. Set it to the direction your house or window faces and what you see on screen matches what you see outside. Dragging on the device turns it too, and the two stay in step.</p></div>
           <div class="field">
             <label class="field-label" for="flights_mode">View</label>

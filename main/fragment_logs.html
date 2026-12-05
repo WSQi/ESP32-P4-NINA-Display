@@ -1,6 +1,6 @@
 
       <div class="card nocollapse">
-        <div class="card-title"><span class="card-title-label">Logs <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg></button></span></div>
+        <div class="card-title"><span class="card-title-label">Logs <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Device and crash logs</div><p>Two sources share this card. Device shows console output captured since boot and kept in memory; only a limited amount is kept, so the oldest lines drop off as new ones arrive, and it is cleared on reboot. Crash shows saved crash history: the device records unexpected restarts and crashes, with details attached when available. Crash records survive reboots and power loss.</p><p>Refresh reloads the active source. Download saves the current source to a file. Clear empties it. For Device, Auto-refresh reloads on the chosen Interval. For Crash, Auto-clear after drops records older than the selected age, and Never keeps them indefinitely.</p><p>Example: switch to Crash and use Download to attach a crash record when reporting an unexpected reboot.</p></div>
 
         <div class="logs-toolbar">
