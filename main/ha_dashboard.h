@@ -64,6 +64,14 @@ extern "C" {
 /* Upper bound for a media_player tile's output-device picker. */
 #define HA_MEDIA_MAX_SOURCES    6
 #define HA_MEDIA_SOURCE_LEN    32
+
+/* Local Spotify-capable players discovered through Home Assistant (Cast,
+ * Android TV, Apple TV). The rich media card offers them as extra "play on"
+ * targets next to the Spotify Connect devices in source_list. */
+#define HA_LOCAL_MEDIA_MAX        4
+#define HA_LOCAL_MEDIA_ID_LEN    96
+#define HA_LOCAL_MEDIA_NAME_LEN  40
+#define HA_LOCAL_MEDIA_PLATFORM_LEN 10
 #define HA_DASH_GRID_ROWS       4
 #define HA_DASH_SCHEMA_VERSION  3
 
@@ -190,6 +198,23 @@ typedef struct {
     uint8_t  media_source_count;
     char     media_sources[HA_MEDIA_MAX_SOURCES][HA_MEDIA_SOURCE_LEN];
 } ha_entity_view_t;
+
+/** One local Spotify-capable player from homeassistant's media_player list. */
+typedef struct {
+    char entity_id[HA_LOCAL_MEDIA_ID_LEN];
+    char name[HA_LOCAL_MEDIA_NAME_LEN];
+    char platform[HA_LOCAL_MEDIA_PLATFORM_LEN];  /* cast | androidtv | appletv */
+} ha_local_media_t;
+
+/**
+ * Parse the JSON array returned by the on-demand HA template that lists local
+ * Cast / Android TV / Apple TV media players.
+ *
+ * Expected shape (produced by ha_client's template): [[entity_id, name,
+ * platform], ...]. Unknown/short rows are skipped. Returns the number of
+ * entries written (bounded by @p max_count).
+ */
+int ha_local_media_parse(const char *json, ha_local_media_t *out, int max_count);
 
 /** Parse and validate @p json (new schema or legacy rows). On error returns an
  *  ESP-style error and writes a short human-readable reason into @p err.

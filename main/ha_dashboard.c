@@ -932,3 +932,44 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
 
     if (unit[0]) snprintf(view->unit, sizeof(view->unit), "%s", unit);
 }
+
+// =============================================================================
+// Local Spotify-capable players (on-demand HA template)
+// =============================================================================
+
+int ha_local_media_parse(const char *json, ha_local_media_t *out, int max_count) {
+    if (!json || !json[0] || !out || max_count <= 0) {
+        return 0;
+    }
+    cJSON *root = cJSON_Parse(json);
+    if (!cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        return 0;
+    }
+
+    int count = 0;
+    const cJSON *row = NULL;
+    cJSON_ArrayForEach(row, root) {
+        if (count >= max_count) break;
+        if (!cJSON_IsArray(row)) continue;
+        const cJSON *id = cJSON_GetArrayItem(row, 0);
+        const cJSON *name = cJSON_GetArrayItem(row, 1);
+        const cJSON *platform = cJSON_GetArrayItem(row, 2);
+        if (!cJSON_IsString(id) || !id->valuestring || !id->valuestring[0]) continue;
+        if (!cJSON_IsString(name) || !name->valuestring || !name->valuestring[0]) continue;
+        if (!cJSON_IsString(platform) || !platform->valuestring ||
+            !platform->valuestring[0]) {
+            continue;
+        }
+
+        ha_local_media_t *e = &out[count];
+        memset(e, 0, sizeof(*e));
+        snprintf(e->entity_id, sizeof(e->entity_id), "%s", id->valuestring);
+        snprintf(e->name, sizeof(e->name), "%s", name->valuestring);
+        snprintf(e->platform, sizeof(e->platform), "%s", platform->valuestring);
+        count++;
+    }
+
+    cJSON_Delete(root);
+    return count;
+}

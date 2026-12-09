@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -239,6 +240,11 @@ typedef struct {
     lv_obj_t *media_rim;        /* 1 px card outline drawn above the artwork */
     int       media_art_px;
 
+    /* A local cast target was just asked to open Spotify: wait (briefly) for
+     * it to appear in the entity's source_list, then switch to it. */
+    char      cast_wait[HA_LOCAL_MEDIA_NAME_LEN];
+    int64_t   cast_wait_ms;
+
     int       press_x;
     bool      dragging;
     bool      dragged;
@@ -277,6 +283,15 @@ static ha_dashboard_t s_layout;
 static ha_tile_w_t    s_tiles[HA_DASH_MAX_TILES];
 static int            s_tile_count = 0;
 
+/* Local cast/AirPlay players for the "Play on" sheet. Copied out of ha_data_t
+ * in ha_page_update while the data mutex is held, so the LVGL callbacks never
+ * touch poll-task state directly. */
+static ha_local_media_t s_local_media[HA_LOCAL_MEDIA_MAX];
+static int              s_local_media_count = 0;
+static uint32_t         s_local_media_gen = 0;
+static bool             s_local_media_loaded = false;
+static bool             s_local_media_requested = false;
+
 /* Layout-generation guard. ha_page_refresh_config() rebuilds from the RAM
  * config the moment a preview/save lands, but the last published ha_data_t may
  * still describe the PREVIOUS layout until the poll task catches up. Without
@@ -309,6 +324,22 @@ static void queue_service_source(ha_domain_t domain, const char *service,
     snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
     call.has_source = true;
     snprintf(call.source, sizeof(call.source), "%s", source ? source : "");
+    ha_client_request_service(&call);
+    ha_kick_poll();
+}
+
+/* media_player.play_media used to launch the Spotify app on a local target
+ * (Cast / Android TV / Apple TV). The id is the platform's Spotify app. */
+static void queue_service_media_app(const char *entity_id, const char *type,
+                                    const char *media_id) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.domain, sizeof(call.domain), "media_player");
+    snprintf(call.service, sizeof(call.service), "play_media");
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    call.has_media = true;
+    snprintf(call.media_content_type, sizeof(call.media_content_type), "%s", type);
+    snprintf(call.media_content_id, sizeof(call.media_content_id), "%s", media_id);
     ha_client_request_service(&call);
     ha_kick_poll();
 }
@@ -894,6 +925,10 @@ static lv_obj_t *media_build_panel(ha_tile_w_t *tw, int x, int y, int w, int h) 
 
 /* ── "Play on" device picker ───────────────────────────────────────────── */
 
+/* Row user-data encoding: source rows carry their source index, local cast
+ * targets are offset into a disjoint range. */
+#define MEDIA_ROW_LOCAL_BASE 1000
+
 static void media_sheet_close(ha_tile_w_t *tw) {
     if (tw && tw->media_sheet) {
         lv_obj_add_flag(tw->media_sheet, LV_OBJ_FLAG_HIDDEN);
@@ -904,47 +939,206 @@ static void media_sheet_bg_cb(lv_event_t *e) {
     media_sheet_close(lv_event_get_user_data(e));
 }
 
-static void media_source_cb(lv_event_t *e) {
-    ha_tile_w_t *tw = lv_event_get_user_data(e);
-    lv_obj_t *row = lv_event_get_target(e);
-    if (!tw || !row) return;
-    int idx = (int)(intptr_t)lv_obj_get_user_data(row);
-    if (idx < 0 || idx >= tw->view.media_source_count) return;
+/* Device names rarely match exactly across HA and Spotify ("Living Room" vs
+ * "Living Room HomePod"), so compare case-folded with spaces removed and fall
+ * back to a substring test for names long enough to be meaningful. */
+static bool media_name_match(const char *a, const char *b) {
+    if (!a || !b) return false;
+    char na[HA_LOCAL_MEDIA_NAME_LEN];
+    char nb[HA_LOCAL_MEDIA_NAME_LEN];
+    size_t j = 0;
+    for (const char *p = a; *p && j + 1 < sizeof(na); p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == ' ' || c == '\t') continue;
+        na[j++] = (char)tolower(c);
+    }
+    na[j] = '\0';
+    j = 0;
+    for (const char *p = b; *p && j + 1 < sizeof(nb); p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == ' ' || c == '\t') continue;
+        nb[j++] = (char)tolower(c);
+    }
+    nb[j] = '\0';
+    if (!na[0] || !nb[0]) return false;
+    if (strcmp(na, nb) == 0) return true;
+    if (strlen(na) >= 3 && strstr(nb, na)) return true;
+    if (strlen(nb) >= 3 && strstr(na, nb)) return true;
+    return false;
+}
+
+static const char *media_platform_tag(const char *platform) {
+    if (strcmp(platform, "cast") == 0) return "CAST";
+    if (strcmp(platform, "androidtv") == 0) return "ANDROID";
+    if (strcmp(platform, "appletv") == 0) return "AIRPLAY";
+    return "";
+}
+
+static void media_sheet_fill(ha_tile_w_t *tw);
+
+static void media_source_click(ha_tile_w_t *tw, int idx) {
+    if (!tw || idx < 0 || idx >= tw->view.media_source_count) return;
     const char *src = tw->view.media_sources[idx];
     snprintf(tw->view.media_source, sizeof(tw->view.media_source), "%s", src);
+    tw->cast_wait[0] = '\0';
     tw->action_ms = esp_timer_get_time() / 1000;
     queue_service_source(HA_DOMAIN_MEDIA_PLAYER, "select_source",
                          tw->cfg.entity_id, src);
     media_sheet_close(tw);
 }
 
-static void media_sheet_show(ha_tile_w_t *tw) {
-    if (!tw || !tw->media_sheet || !tw->media_sheet_list) return;
+/* A local player is not necessarily known to Spotify yet. If it already is
+ * (the app is open there), switch to it. Otherwise launch Spotify on it; the
+ * render pass below switches playback once the device shows up in
+ * source_list. */
+static void media_local_click(ha_tile_w_t *tw, int idx) {
+    if (!tw || idx < 0 || idx >= s_local_media_count) return;
+    const ha_local_media_t *d = &s_local_media[idx];
+
+    for (int i = 0; i < tw->view.media_source_count; i++) {
+        if (media_name_match(d->name, tw->view.media_sources[i])) {
+            media_source_click(tw, i);
+            return;
+        }
+    }
+
+    const char *type = "app";
+    const char *app_id = "com.spotify.tv.android";
+    if (strcmp(d->platform, "cast") == 0) {
+        /* HA's cast integration launches an arbitrary receiver from JSON. */
+        type = "cast";
+        app_id = "{\"app_id\":\"CC32E753\"}";
+    } else if (strcmp(d->platform, "appletv") == 0) {
+        app_id = "com.spotify.client";
+    }
+    queue_service_media_app(d->entity_id, type, app_id);
+
+    snprintf(tw->cast_wait, sizeof(tw->cast_wait), "%s", d->name);
+    tw->cast_wait_ms = esp_timer_get_time() / 1000;
+    media_sheet_close(tw);
+}
+
+static void media_sheet_row_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = lv_event_get_user_data(e);
+    lv_obj_t *row = lv_event_get_target(e);
+    if (!tw || !row) return;
+    int code = (int)(intptr_t)lv_obj_get_user_data(row);
+    if (code >= MEDIA_ROW_LOCAL_BASE) {
+        media_local_click(tw, code - MEDIA_ROW_LOCAL_BASE);
+    } else {
+        media_source_click(tw, code);
+    }
+}
+
+static void media_sheet_header(lv_obj_t *list, const char *text) {
+    lv_obj_t *lbl = make_label(list, text, &lv_font_montserrat_10, 0x9a9188);
+    lv_obj_set_style_text_letter_space(lbl, 2, 0);
+    lv_obj_set_style_pad_top(lbl, 2, 0);
+}
+
+static void media_sheet_hint(lv_obj_t *list, const char *text) {
+    lv_obj_t *lbl = make_label(list, text, &lv_font_montserrat_12, 0x9a9188);
+    lv_obj_set_width(lbl, LV_PCT(100));
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_pad_top(lbl, 6, 0);
+}
+
+static lv_obj_t *media_sheet_row(ha_tile_w_t *tw, const char *name, bool current,
+                                 const char *tag, int code) {
+    lv_obj_t *row = lv_button_create(tw->media_sheet_list);
+    lv_obj_set_size(row, LV_PCT(100), 44);
+    lv_obj_set_style_radius(row, 12, 0);
+    lv_obj_set_style_shadow_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_style_pad_hor(row, 12, 0);
+    lv_obj_set_style_pad_column(row, 9, 0);
+    lv_obj_set_style_bg_color(row, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(row, current ? LV_OPA_20 : LV_OPA_10, 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(row, current ? LV_OPA_30 : LV_OPA_10, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_user_data(row, (void *)(intptr_t)code);
+    lv_obj_add_event_cb(row, media_sheet_row_cb, LV_EVENT_CLICKED, tw);
+
+    lv_obj_t *icon = make_label(row, LV_SYMBOL_AUDIO, &lv_font_montserrat_14,
+                                current ? 0xffffff : 0x9a9188);
+    (void)icon;
+
+    lv_obj_t *lbl = make_label(row, name, &s_media_artist_font,
+                               current ? 0xffffff : 0xe6ddd3);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_flex_grow(lbl, 1);
+    lv_obj_set_width(lbl, 10);   /* flex-grow supplies the real width */
+
+    if (current) {
+        lv_obj_t *check = make_label(row, LV_SYMBOL_OK, &lv_font_montserrat_12,
+                                     0xfaf6f1);
+        (void)check;
+    } else if (tag && tag[0]) {
+        lv_obj_t *t = make_label(row, tag, &lv_font_montserrat_10, 0x9a9188);
+        lv_obj_set_style_text_letter_space(t, 1, 0);
+    }
+    return row;
+}
+
+static void media_sheet_fill(ha_tile_w_t *tw) {
+    if (!tw || !tw->media_sheet_list) return;
 
     lv_obj_clean(tw->media_sheet_list);
     const ha_entity_view_t *v = &tw->view;
-    for (int i = 0; i < v->media_source_count; i++) {
-        bool current = strcmp(v->media_sources[i], v->media_source) == 0;
-        lv_obj_t *row = lv_button_create(tw->media_sheet_list);
-        lv_obj_set_size(row, LV_PCT(100), 44);
-        lv_obj_set_style_radius(row, 12, 0);
-        lv_obj_set_style_shadow_width(row, 0, 0);
-        lv_obj_set_style_pad_all(row, 0, 0);
-        lv_obj_set_style_bg_color(row, lv_color_white(), 0);
-        lv_obj_set_style_bg_opa(row, current ? LV_OPA_20 : LV_OPA_10, 0);
-        lv_obj_set_style_border_width(row, 1, 0);
-        lv_obj_set_style_border_color(row, lv_color_white(), 0);
-        lv_obj_set_style_border_opa(row, current ? LV_OPA_30 : LV_OPA_10, 0);
-        lv_obj_set_user_data(row, (void *)(intptr_t)i);
-        lv_obj_add_event_cb(row, media_source_cb, LV_EVENT_CLICKED, tw);
-        lv_obj_t *lbl = make_label(row, v->media_sources[i],
-                                   &s_media_artist_font,
-                                   current ? 0xffffff : 0xe6ddd3);
-        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 14, 0);
+    int rows = 0;
+
+    if (v->media_source_count > 0) {
+        media_sheet_header(tw->media_sheet_list, "SPOTIFY");
+        for (int i = 0; i < v->media_source_count; i++) {
+            bool current = strcmp(v->media_sources[i], v->media_source) == 0;
+            media_sheet_row(tw, v->media_sources[i], current, "", i);
+            rows++;
+        }
     }
 
+    int local_rows = 0;
+    for (int i = 0; i < s_local_media_count; i++) {
+        const ha_local_media_t *d = &s_local_media[i];
+        /* The tile's own Spotify entity is not a casting target. */
+        if (strcmp(d->entity_id, tw->cfg.entity_id) == 0) continue;
+        bool dup = false;
+        for (int s = 0; s < v->media_source_count; s++) {
+            if (media_name_match(d->name, v->media_sources[s])) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        if (local_rows == 0) media_sheet_header(tw->media_sheet_list, "THIS HOME");
+        media_sheet_row(tw, d->name, false, media_platform_tag(d->platform),
+                        MEDIA_ROW_LOCAL_BASE + i);
+        local_rows++;
+        rows++;
+    }
+
+    if (rows == 0) {
+        media_sheet_hint(tw->media_sheet_list,
+                         s_local_media_loaded ? "No Spotify devices found"
+                                              : "Searching for devices...");
+    }
+}
+
+static void media_sheet_show(ha_tile_w_t *tw) {
+    if (!tw || !tw->media_sheet || !tw->media_sheet_list) return;
+
+    media_sheet_fill(tw);
     lv_obj_remove_flag(tw->media_sheet, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(tw->media_sheet);
+
+    /* Refresh the local cast list in the background; the poll task publishes
+     * it and ha_page_update() refills this sheet when it lands. */
+    ha_client_request_local_media();
+    ha_kick_poll();
 }
 
 static void media_picker_cb(lv_event_t *e) {
@@ -952,60 +1146,82 @@ static void media_picker_cb(lv_event_t *e) {
 }
 
 /* Speaker button + the sheet it opens. Both are created for a card; render
- * hides the button until the entity reports more than one output device. */
-/* Spotify's "Connect to a device" mark: a stacked rounded screen with a play
- * triangle, drawn with the same warm white as the transport glyphs. */
+ * hides the button while the entity is unavailable. */
+/* The picker mark: a loudspeaker cabinet with a tweeter dot and a woofer ring,
+ * matching the supplied icon. Drawn from primitives so it stays crisp at every
+ * button size. Secondary weight (warm off-white) so it sits with prev/next
+ * rather than competing with the play button. */
 static void media_build_connect_glyph(lv_obj_t *parent, int btn_size) {
-    int w = (btn_size * 17) / 32;   /* front screen */
-    int h = (btn_size * 13) / 32;
-    if (w < 16) w = 16;
-    if (h < 12) h = 12;
-    int off = (btn_size >= 48) ? 5 : 3;
+    int h = (btn_size * 15) / 32;
+    int w = (h * 2) / 3;
+    if (w < 11) w = 11;
+    if (h < 16) h = 16;
 
-    lv_obj_t *back = lv_obj_create(parent);
-    lv_obj_remove_style_all(back);
-    lv_obj_clear_flag(back, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(back, w, h);
-    lv_obj_align(back, LV_ALIGN_CENTER, -off, -off);
-    lv_obj_set_style_radius(back, 4, 0);
-    lv_obj_set_style_border_width(back, 2, 0);
-    lv_obj_set_style_border_color(back, lv_color_hex(0xfaf6f1), 0);
-    lv_obj_set_style_border_opa(back, LV_OPA_40, 0);
+    lv_obj_t *cab = lv_obj_create(parent);
+    lv_obj_remove_style_all(cab);
+    lv_obj_clear_flag(cab, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(cab, w, h);
+    lv_obj_center(cab);
+    lv_obj_set_style_radius(cab, (h * 12) / 100, 0);
+    lv_obj_set_style_border_width(cab, 2, 0);
+    lv_obj_set_style_border_color(cab, lv_color_hex(0xe6ddd3), 0);
+    lv_obj_set_style_border_opa(cab, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(cab, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(cab, 0, 0);
 
-    lv_obj_t *front = lv_obj_create(parent);
-    lv_obj_remove_style_all(front);
-    lv_obj_clear_flag(front, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(front, w, h);
-    lv_obj_align(front, LV_ALIGN_CENTER, off, off);
-    lv_obj_set_style_radius(front, 4, 0);
-    lv_obj_set_style_border_width(front, 2, 0);
-    lv_obj_set_style_border_color(front, lv_color_hex(0xfaf6f1), 0);
-    lv_obj_set_style_border_opa(front, LV_OPA_80, 0);
-    /* The front screen masks the back one, as in the Spotify mark. */
-    lv_obj_set_style_bg_color(front, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(front, LV_OPA_30, 0);
+    int tw_d = w / 6;
+    if (tw_d < 2) tw_d = 2;
+    lv_obj_t *tweeter = lv_obj_create(cab);
+    lv_obj_remove_style_all(tweeter);
+    lv_obj_clear_flag(tweeter, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(tweeter, tw_d, tw_d);
+    lv_obj_set_style_radius(tweeter, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(tweeter, lv_color_hex(0xe6ddd3), 0);
+    lv_obj_set_style_bg_opa(tweeter, LV_OPA_COVER, 0);
+    lv_obj_align(tweeter, LV_ALIGN_TOP_MID, 0, (h * 20) / 100);
 
-    lv_obj_t *play = make_label(front, LV_SYMBOL_PLAY,
-                                btn_size >= 48 ? &lv_font_montserrat_14
-                                               : &lv_font_montserrat_12,
-                                0xfaf6f1);
-    lv_obj_center(play);
+    int wo_d = w - 4;
+    if (wo_d < 7) wo_d = 7;
+    lv_obj_t *woofer = lv_obj_create(cab);
+    lv_obj_remove_style_all(woofer);
+    lv_obj_clear_flag(woofer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(woofer, wo_d, wo_d);
+    lv_obj_set_style_radius(woofer, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(woofer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(woofer, 2, 0);
+    lv_obj_set_style_border_color(woofer, lv_color_hex(0xe6ddd3), 0);
+    lv_obj_set_style_border_opa(woofer, LV_OPA_COVER, 0);
+    lv_obj_align(woofer, LV_ALIGN_BOTTOM_MID, 0, -(h * 6) / 100);
 }
 
-static void media_build_picker(ha_tile_w_t *tw, int btn_size, int x, int y,
-                               int icon_px, int pad) {
-    (void)icon_px;
-    lv_obj_t *btn = lv_button_create(tw->tile);
-    lv_obj_set_pos(btn, x, y);
+/* @p row is the transport row: a grow spacer pushes the button to its far
+ * right edge, so the picker shares the row's padding, baseline and pressed
+ * treatment with prev/next. When @p row is NULL the button floats on the tile
+ * at (@p x, @p y) instead (2x2's top-right corner). */
+static void media_build_picker(ha_tile_w_t *tw, lv_obj_t *row, int btn_size,
+                               int pad, int x, int y) {
+    if (row) {
+        lv_obj_t *sp = lv_obj_create(row);
+        lv_obj_remove_style_all(sp);
+        lv_obj_clear_flag(sp, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(sp, 1, 1);
+        lv_obj_set_flex_grow(sp, 1);
+    }
+
+    lv_obj_t *btn = lv_button_create(row ? row : tw->tile);
+    if (!row) lv_obj_set_pos(btn, x, y);
     lv_obj_set_size(btn, btn_size, btn_size);
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_white(), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(btn, 1, 0);
-    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
-    lv_obj_set_style_border_opa(btn, LV_OPA_30, 0);
+    /* No resting chrome, like the transport glyphs: the glass ring appears on
+     * press only, so the card keeps its quiet surface. */
+    lv_obj_set_style_bg_color(btn, lv_color_white(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_10, LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(btn, 1, LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(btn, lv_color_white(), LV_STATE_PRESSED);
+    lv_obj_set_style_border_opa(btn, LV_OPA_30, LV_STATE_PRESSED);
     lv_obj_add_event_cb(btn, media_picker_cb, LV_EVENT_CLICKED, tw);
     media_build_connect_glyph(btn, btn_size);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
@@ -1023,17 +1239,43 @@ static void media_build_picker(ha_tile_w_t *tw, int btn_size, int x, int y,
     lv_obj_add_event_cb(sheet, media_sheet_bg_cb, LV_EVENT_CLICKED, tw);
     lv_obj_add_flag(sheet, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t *title = make_label(sheet, "PLAY ON", &lv_font_montserrat_12, 0xfaf6f1);
+    lv_obj_t *head = lv_obj_create(sheet);
+    lv_obj_remove_style_all(head);
+    lv_obj_clear_flag(head, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_width(head, LV_PCT(100));
+    lv_obj_set_height(head, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *title = make_label(head, "PLAY ON", &lv_font_montserrat_12, 0xfaf6f1);
     lv_obj_set_style_text_letter_space(title, 2, 0);
     lv_obj_set_style_text_opa(title, LV_OPA_60, 0);
 
+    lv_obj_t *close = lv_button_create(head);
+    lv_obj_set_size(close, 26, 26);
+    lv_obj_set_style_radius(close, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(close, 0, 0);
+    lv_obj_set_style_pad_all(close, 0, 0);
+    lv_obj_set_style_bg_opa(close, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(close, lv_color_white(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(close, LV_OPA_10, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(close, media_sheet_bg_cb, LV_EVENT_CLICKED, tw);
+    lv_obj_t *xl = make_label(close, LV_SYMBOL_CLOSE, &lv_font_montserrat_12,
+                              0x9a9188);
+    lv_obj_center(xl);
+
     lv_obj_t *list = lv_obj_create(sheet);
     lv_obj_remove_style_all(list);
-    lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(list, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
     lv_obj_set_width(list, LV_PCT(100));
     lv_obj_set_flex_grow(list, 1);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(list, 8, 0);
+    lv_obj_set_style_pad_row(list, 6, 0);
+    lv_obj_set_style_pad_bottom(list, 2, 0);
 
     tw->media_sheet = sheet;
     tw->media_sheet_list = list;
@@ -1099,6 +1341,9 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
         media_build_controls(tw, panel, 56, 44);
         lv_obj_set_flex_align(tw->media_controls, LV_FLEX_ALIGN_START,
                               LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        /* Device picker rides on the transport row, flush with the card's right
+         * padding, so it lines up with the progress bar and the side buttons. */
+        media_build_picker(tw, tw->media_controls, 44, 20, 0, 0);
         media_build_progress(tw, panel, accent, false);
         lv_obj_set_height(tw->media_bar, 6);
     } else if (variant_area >= 4 && cfg->w == 2 && cfg->h == 2) {
@@ -1110,6 +1355,9 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
         media_build_info(tw, panel, true, false);
         media_build_progress(tw, panel, accent, true);
         media_build_controls(tw, panel, 60, 46);
+        /* The square card keeps its centred transport; the picker floats in the
+         * top-right corner, inset by the panel padding. */
+        media_build_picker(tw, NULL, 46, 14, tile_w - 46 - 16, 16);
     } else if (cfg->w == 2 && cfg->h == 1) {
         /* 2x1: square cover on the left, text and transport on the right. */
         int art = tile_h;
@@ -1137,13 +1385,6 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
     }
 
     media_build_rim(tw, accent);
-    if (cfg->w == 4 && cfg->h == 2) {
-        /* Bottom-right, just above the progress bar (the reference's circled
-         * spot), aligned with the transport row. */
-        media_build_picker(tw, 56, tile_w - 56 - 26, tile_h - 106, 24, 20);
-    } else if (cfg->w == 2 && cfg->h == 2) {
-        media_build_picker(tw, 42, tile_w - 42 - 14, 14, 16, 14);
-    }
 }
 
 static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
@@ -1535,13 +1776,34 @@ static void render_media_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
         lv_obj_set_style_opa(tw->media_controls, ok ? LV_OPA_COVER : LV_OPA_30, 0);
     }
 
-    /* Device picker: only worth a button when there is a choice to make. */
+    /* Device picker: the sheet also lists local cast targets, so it stays
+     * useful even when Spotify only knows a single Connect device. */
     if (tw->media_picker) {
-        if (ok && view->media_source_count > 1) {
+        if (ok) {
             lv_obj_remove_flag(tw->media_picker, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(tw->media_picker, LV_OBJ_FLAG_HIDDEN);
             media_sheet_close(tw);
+        }
+    }
+
+    /* A local target was just asked to open Spotify. Switch playback to it as
+     * soon as it appears in source_list (best effort, one shot, 90 s window). */
+    if (ok && tw->cast_wait[0]) {
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms - tw->cast_wait_ms > 90000) {
+            tw->cast_wait[0] = '\0';
+        } else {
+            for (int i = 0; i < view->media_source_count; i++) {
+                if (!media_name_match(tw->cast_wait, view->media_sources[i])) continue;
+                if (strcmp(view->media_sources[i], view->media_source) != 0) {
+                    tw->action_ms = now_ms;
+                    queue_service_source(HA_DOMAIN_MEDIA_PLAYER, "select_source",
+                                         tw->cfg.entity_id, view->media_sources[i]);
+                }
+                tw->cast_wait[0] = '\0';
+                break;
+            }
         }
     }
 
@@ -2030,7 +2292,44 @@ lv_obj_t *ha_page_get_root(int page) {
 void ha_page_update(const ha_data_t *data) {
     if (!s_parent || !data) return;
 
+    /* Local cast list for the media device sheet. The poll task publishes it
+     * under the same data mutex the caller holds. Refill any sheet that is
+     * currently open so the rows appear as soon as the fetch lands. */
+    if (data->local_media_gen != s_local_media_gen) {
+        s_local_media_gen = data->local_media_gen;
+        s_local_media_loaded = data->local_media_loaded;
+        s_local_media_count = data->local_media_count;
+        if (s_local_media_count > HA_LOCAL_MEDIA_MAX) {
+            s_local_media_count = HA_LOCAL_MEDIA_MAX;
+        }
+        memcpy(s_local_media, data->local_media, sizeof(s_local_media));
+        for (int i = 0; i < s_tile_count; i++) {
+            ha_tile_w_t *tw = &s_tiles[i];
+            if (tw->media_sheet &&
+                !lv_obj_has_flag(tw->media_sheet, LV_OBJ_FLAG_HIDDEN)) {
+                media_sheet_fill(tw);
+            }
+        }
+    }
+
     const app_config_t *cfg = app_config_get();
+
+    /* Warm the local-device list the first time a media card is on screen, so
+     * the sheet opens with rows instead of "Searching for devices...". The
+     * poll task coalesces the request and publishes it under the data mutex. */
+    if (!s_local_media_requested && !data->local_media_loaded) {
+        int act = ha_page_abs_to_subpage(nina_dashboard_get_active_page());
+        for (int i = 0; i < s_tile_count; i++) {
+            if (s_tiles[i].cfg.domain == HA_DOMAIN_MEDIA_PLAYER &&
+                (act < 0 || s_tiles[i].cfg.page == act)) {
+                s_local_media_requested = true;
+                ha_client_request_local_media();
+                ha_kick_poll();
+                break;
+            }
+        }
+    }
+
 
     bool gen_changed = (data->layout_gen != s_seen_gen);
     if (gen_changed) {
@@ -2223,18 +2522,23 @@ void ha_page_camera_offer(const char *entity_id, const uint8_t *jpg, size_t len,
     bsp_display_unlock();
 }
 
-/* Pick the media tile for @p entity_id, preferring the HA sub-page on screen.
- * Called with the display lock held. */
-static ha_tile_w_t *media_tile_for_entity(const char *entity_id, int active_sub) {
-    ha_tile_w_t *tw = NULL;
-    for (int i = 0; i < s_tile_count; i++) {
+/* Collect the visible media tiles showing @p entity_id. A layout can place the
+ * same entity twice (for example the 4x2 hero and a 2x2 corner card, as on the
+ * default dashboard) and both need the cover; the old single-tile lookup left
+ * the second card stuck on its placeholder. Called with the display lock
+ * held. */
+static int media_tiles_for_entity(const char *entity_id, int active_sub,
+                                  ha_tile_w_t **out, int max) {
+    int n = 0;
+    for (int i = 0; i < s_tile_count && n < max; i++) {
         ha_tile_w_t *cand = &s_tiles[i];
         if (cand->cfg.domain != HA_DOMAIN_MEDIA_PLAYER) continue;
+        if (!cand->img) continue;
+        if (active_sub >= 0 && cand->cfg.page != active_sub) continue;
         if (strcmp(cand->cfg.entity_id, entity_id) != 0) continue;
-        if (!tw || cand->cfg.page == active_sub) tw = cand;
-        if (cand->cfg.page == active_sub) break;
+        out[n++] = cand;
     }
-    return tw;
+    return n;
 }
 
 bool ha_page_media_art_offer(const char *entity_id, const uint8_t *jpg, size_t len,
@@ -2245,85 +2549,104 @@ bool ha_page_media_art_offer(const char *entity_id, const uint8_t *jpg, size_t l
     uint8_t *px = NULL;
     uint32_t w = 0, h = 0;
     size_t sz = 0;
-    if (!jpeg_decode_rgb565(jpg, len, &px, &w, &h, &sz) || !px) {
+    if (!jpeg_decode_rgb565(jpg, len, &px, &w, &h, &sz) || !px || !w || !h) {
         if (px) heap_caps_free(px);
         return false;
     }
 
     int active_sub = ha_page_abs_to_subpage(nina_dashboard_get_active_page());
 
-    /* Phase 1: look up the target art box, holding the display lock only long
-     * enough to read it. The PPA rescale below can take a few milliseconds and
-     * must not stall the UI task. */
-    int box = 0;
+    /* Phase 1: collect every visible card for this entity and its art box,
+     * holding the display lock only long enough to read them. The PPA rescale
+     * below can take a few milliseconds and must not stall the UI task. */
+    ha_tile_w_t *targets[HA_DASH_MAX_TILES];
+    int boxes[HA_DASH_MAX_TILES];
+    int n = 0;
     if (!bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
         heap_caps_free(px);
         return false;
     }
-    ha_tile_w_t *tw = media_tile_for_entity(entity_id, active_sub);
-    if (tw && tw->img) box = tw->media_art_px;
+    n = media_tiles_for_entity(entity_id, active_sub, targets, HA_DASH_MAX_TILES);
+    for (int i = 0; i < n; i++) boxes[i] = targets[i]->media_art_px;
     bsp_display_unlock();
-    if (box <= 0) {
+    if (n == 0) {
         heap_caps_free(px);
         return false;
     }
 
-    /* Phase 2: album covers are square. PPA-scale once to the exact art box so
-     * LVGL blits 1:1 instead of rescaling 640x640 on every redraw. Non-square
-     * art (some TV stills) falls through to the LV_IMAGE_ALIGN_COVER path. */
-    if (w > 0 && h > 0) {
-        uint32_t mx = (w > h) ? w : h;
-        uint32_t mn = (w < h) ? w : h;
-        bool square = (mx - mn) * 10 <= mx;
-        if (square && (int)w != box) {
-            size_t scaled_sz = 0;
-            uint8_t *scaled = ppa_scale_rgb565(px, w, h, 0, (uint32_t)box,
-                                              (uint32_t)box, &scaled_sz);
-            if (scaled) {
-                heap_caps_free(px);
-                px = scaled;
-                w = h = (uint32_t)box;
-                sz = scaled_sz;
+    /* Album covers are square: PPA-scale each to its exact art box so LVGL
+     * blits 1:1 instead of rescaling the full cover on every redraw. Non-square
+     * art (some TV stills) is published at native size with ALIGN_COVER. */
+    uint32_t mx = (w > h) ? w : h;
+    uint32_t mn = (w < h) ? w : h;
+    bool square = (mx - mn) * 10 <= mx;
+
+    uint8_t *prep[HA_DASH_MAX_TILES] = {0};
+    uint32_t prep_w[HA_DASH_MAX_TILES] = {0};
+    uint32_t prep_h[HA_DASH_MAX_TILES] = {0};
+    size_t   prep_sz[HA_DASH_MAX_TILES] = {0};
+    for (int i = 0; i < n; i++) {
+        if (square && boxes[i] > 0) {
+            prep[i] = ppa_scale_rgb565(px, w, h, 0, (uint32_t)boxes[i],
+                                       (uint32_t)boxes[i], &prep_sz[i]);
+            prep_w[i] = prep_h[i] = (uint32_t)boxes[i];
+        } else {
+            uint8_t *copy = heap_caps_malloc(sz,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (copy) {
+                memcpy(copy, px, sz);
+                prep[i] = copy;
+                prep_sz[i] = sz;
+                prep_w[i] = w;
+                prep_h[i] = h;
             }
         }
     }
+    heap_caps_free(px);
 
-    /* Phase 3: publish. Re-resolve the tile: a config rebuild may have replaced
-     * it while the scale ran, in which case the cover is dropped and the client
-     * retries on its next poll. */
+    /* Phase 2: publish. Re-resolve the tiles: a config rebuild may have
+     * replaced them while the scale ran, in which case the cover is dropped and
+     * the client retries on its next poll. */
     if (!bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
-        heap_caps_free(px);
+        for (int i = 0; i < n; i++) if (prep[i]) heap_caps_free(prep[i]);
         return false;
     }
-    tw = media_tile_for_entity(entity_id, active_sub);
-    if (!tw || !tw->img || tw->media_art_px != box) {
-        bsp_display_unlock();
-        heap_caps_free(px);
-        return false;
+    ha_tile_w_t *now[HA_DASH_MAX_TILES];
+    int n2 = media_tiles_for_entity(entity_id, active_sub, now, HA_DASH_MAX_TILES);
+    int applied = 0;
+    for (int i = 0; i < n && i < n2; i++) {
+        ha_tile_w_t *tw = now[i];
+        if (tw != targets[i] || !tw->img || !prep[i]) continue;
+        if (tw->media_art_px != boxes[i]) continue;
+
+        lv_image_set_src(tw->img, NULL);
+        if (tw->pixels) {
+            heap_caps_free(tw->pixels);
+        }
+
+        memset(&tw->dsc, 0, sizeof(tw->dsc));
+        tw->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        tw->dsc.header.cf    = LV_COLOR_FORMAT_RGB565;
+        tw->dsc.header.w     = prep_w[i];
+        tw->dsc.header.h     = prep_h[i];
+        tw->dsc.header.stride = prep_w[i] * 2;
+        tw->dsc.data         = prep[i];
+        tw->dsc.data_size    = prep_sz[i];
+
+        tw->pixels = prep[i];
+        prep[i] = NULL;
+        tw->has_pixels = true;
+        lv_image_set_src(tw->img, &tw->dsc);
+        if (tw->media_ph) lv_obj_add_flag(tw->media_ph, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(tw->img, LV_OBJ_FLAG_HIDDEN);
+        applied++;
     }
-
-    lv_image_set_src(tw->img, NULL);
-    if (tw->pixels) {
-        heap_caps_free(tw->pixels);
-    }
-
-    memset(&tw->dsc, 0, sizeof(tw->dsc));
-    tw->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    tw->dsc.header.cf    = LV_COLOR_FORMAT_RGB565;
-    tw->dsc.header.w     = w;
-    tw->dsc.header.h     = h;
-    tw->dsc.header.stride = w * 2;
-    tw->dsc.data         = px;
-    tw->dsc.data_size    = sz;
-
-    tw->pixels = px;
-    tw->has_pixels = true;
-    lv_image_set_src(tw->img, &tw->dsc);
-    if (tw->media_ph) lv_obj_add_flag(tw->media_ph, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(tw->img, LV_OBJ_FLAG_HIDDEN);
-
     bsp_display_unlock();
-    return true;
+
+    for (int i = 0; i < n; i++) {
+        if (prep[i]) heap_caps_free(prep[i]);
+    }
+    return applied > 0;
 }
 
 int ha_page_abs_to_subpage(int abs_page_idx) {

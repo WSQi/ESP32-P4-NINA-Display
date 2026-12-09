@@ -287,6 +287,35 @@ static void test_apply_media_sources(void)
     cJSON_Delete(e);
 }
 
+static void test_local_media_parse(void)
+{
+    const char *json =
+        "[[\"media_player.ke_ting\",\"\\u5ba2\\u5ef3\",\"androidtv\"],"
+        " [\"media_player.living_room_living_room\",\"Living Room\",\"appletv\"],"
+        " [\"bad.row\"],"
+        " [\"\",\"No id\",\"cast\"],"
+        " [\"media_player.tv\",\"\",\"cast\"],"
+        " [\"media_player.cast\",\"TV\",\"cast\"]]";
+
+    ha_local_media_t out[HA_LOCAL_MEDIA_MAX];
+    int n = ha_local_media_parse(json, out, HA_LOCAL_MEDIA_MAX);
+    CHECK(n == 3);
+    CHECK_STR(out[0].entity_id, "media_player.ke_ting");
+    CHECK_STR(out[0].name, "客廳");
+    CHECK_STR(out[0].platform, "androidtv");
+    CHECK_STR(out[1].name, "Living Room");
+    CHECK_STR(out[1].platform, "appletv");
+    CHECK_STR(out[2].entity_id, "media_player.cast");
+
+    /* Overflow is bounded by max_count, and malformed input yields zero. */
+    n = ha_local_media_parse(json, out, 1);
+    CHECK(n == 1);
+    CHECK(ha_local_media_parse("not json", out, HA_LOCAL_MEDIA_MAX) == 0);
+    CHECK(ha_local_media_parse("{\"a\":1}", out, HA_LOCAL_MEDIA_MAX) == 0);
+    CHECK(ha_local_media_parse("[]", out, HA_LOCAL_MEDIA_MAX) == 0);
+    CHECK(ha_local_media_parse(NULL, out, HA_LOCAL_MEDIA_MAX) == 0);
+}
+
 static void test_apply_light(void)
 {
     cJSON *e = entity_from_json(
@@ -495,6 +524,7 @@ int main(void)
     test_pages();
     test_apply_light();
     test_apply_media_sources();
+    test_local_media_parse();
     test_apply_climate_cover_camera();
     test_apply_attribute_override();
 

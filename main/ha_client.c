@@ -86,6 +86,12 @@ static int64_t  s_media_art_fail_ms[HA_DASH_MAX_TILES];
 /* Queued service calls (producer: LVGL task, consumer: poll task). */
 static QueueHandle_t s_service_q = NULL;
 
+/* Set by the LVGL task when a media device sheet opens; consumed by the poll
+ * task. A plain volatile flag (not the data mutex) keeps the LVGL callback from
+ * taking the HA mutex while the UI loop holds it and waits for the display
+ * lock. */
+static volatile bool s_local_media_request = false;
+
 /* Forward declarations (prototype-before-use under -Werror). */
 static void   conn_teardown_if_page_left(void);
 static cJSON *fetch_path_core(const char *base_url, const char *token,
@@ -98,6 +104,19 @@ static bool   fetch_binary_core(const char *base_url, const char *token,
                                 size_t *out_len);
 static bool   call_service_core(const char *base_url, const char *token,
                                 const ha_service_call_t *call);
+
+/* HA template that lists local players able to launch Spotify. Kept to a
+ * single short line with single-quoted Jinja strings so it can be embedded in
+ * the JSON request body without escaping. */
+#define HA_LOCAL_MEDIA_TEMPLATE \
+    "{% set ns = namespace(i=[]) %}" \
+    "{% for s in states.media_player %}" \
+    "{% if not is_state(s.entity_id,'unavailable') %}" \
+    "{% set p = 'cast' if s.entity_id in integration_entities('cast') else " \
+    "('androidtv' if s.entity_id in integration_entities('androidtv_remote') else " \
+    "('appletv' if s.entity_id in integration_entities('apple_tv') else '')) %}" \
+    "{% if p %}{% set ns.i = ns.i + [[s.entity_id, s.name, p]] %}{% endif %}" \
+    "{% endif %}{% endfor %}{{ ns.i | tojson }}"
 
 // =============================================================================
 // Mutex / queue setup
@@ -317,6 +336,73 @@ static cJSON *fetch_entity_core(const char *base_url, const char *token,
         return NULL;
     }
     return fetch_path_core(base_url, token, path, conn, NULL);
+}
+
+/**
+ * POST {base}/api/template and return the rendered text (heap_caps buffer,
+ * caller frees). NULL on transport/status/empty failure. Runs on the poll task
+ * and shares its keep-alive conn, so the device sheet costs no extra TLS
+ * handshake.
+ */
+static char *fetch_template_core(const char *base_url, const char *token,
+                                  http_fetch_conn_t *conn,
+                                  const char *template_text) {
+    if (!base_url || base_url[0] == '\0' || !template_text) {
+        return NULL;
+    }
+
+    char body[768];
+    int bn = snprintf(body, sizeof(body), "{\"template\":\"%s\"}", template_text);
+    if (bn <= 0 || bn >= (int)sizeof(body)) {
+        ESP_LOGW(TAG, "HA template body too large");
+        return NULL;
+    }
+
+    char base[288];
+    size_t blen = strnlen(base_url, sizeof(base) - 1);
+    if (blen >= sizeof(base)) {
+        blen = sizeof(base) - 1;
+    }
+    memcpy(base, base_url, blen);
+    base[blen] = '\0';
+    while (blen > 0 && base[blen - 1] == '/') {
+        base[--blen] = '\0';
+    }
+
+    char url[640];
+    int un = snprintf(url, sizeof(url), "%s/api/template", base);
+    if (un <= 0 || un >= (int)sizeof(url)) {
+        return NULL;
+    }
+
+    char auth[288];
+    build_auth_header(token, auth, sizeof(auth));
+    bool is_https = (strncasecmp(url, "https", 5) == 0);
+    int status = 0;
+
+    http_fetch_opts_t opts = {
+        .timeout_ms = HA_HTTP_TIMEOUT_MS,
+        .use_tls_bundle = is_https,
+        .max_redirects = 0,
+        .max_attempts = 1,
+        .max_response_bytes = 4096,
+        .extra_header = (auth[0] != '\0') ? auth : NULL,
+        .post_body = body,
+        .content_type = "application/json",
+        .conn = conn,
+        .status_out = &status,
+    };
+
+    char *buf = NULL;
+    size_t len = 0;
+    esp_err_t err = http_fetch_text(url, &opts, &buf, &len);
+    if (err != ESP_OK || status < 200 || status >= 300 || !buf || len == 0) {
+        ESP_LOGW(TAG, "HA template fetch failed (status %d): %s",
+                 status, esp_err_to_name(err));
+        if (buf) heap_caps_free(buf);
+        return NULL;
+    }
+    return buf;
 }
 
 static bool fetch_binary_core(const char *base_url, const char *token,
@@ -592,6 +678,26 @@ void ha_client_poll(const char *base_url, const char *token,
         unique_count++;
     }
 
+    /* Local Spotify-capable players for the rich media card's device sheet.
+     * On demand only (one small POST on the shared keep-alive slot); a failure
+     * still counts as a completed attempt so the UI stops "searching". */
+    bool local_attempt = false;
+    int  local_count = 0;
+    ha_local_media_t local_media[HA_LOCAL_MEDIA_MAX];
+    memset(local_media, 0, sizeof(local_media));
+    if (s_local_media_request) {
+        s_local_media_request = false;
+        local_attempt = true;
+        char *text = fetch_template_core(base_url, token, s_conn,
+                                         HA_LOCAL_MEDIA_TEMPLATE);
+        if (text) {
+            local_count = ha_local_media_parse(text, local_media,
+                                               HA_LOCAL_MEDIA_MAX);
+            heap_caps_free(text);
+            ESP_LOGI(TAG, "HA local media: %d device(s)", local_count);
+        }
+    }
+
     conn_teardown_if_page_left();
     if (s_conn_mux) {
         xSemaphoreGive(s_conn_mux);
@@ -644,6 +750,12 @@ void ha_client_poll(const char *base_url, const char *token,
         data->tile_count = count;
         data->layout_gen++;
         data->last_poll_ms = esp_timer_get_time() / 1000;
+        if (local_attempt) {
+            memcpy(data->local_media, local_media, sizeof(local_media));
+            data->local_media_count = (uint8_t)local_count;
+            data->local_media_loaded = true;
+            data->local_media_gen++;
+        }
         if (fetched_ok > 0) {
             data->connected = true;
             data->ever_ok = true;
@@ -679,6 +791,10 @@ void ha_client_request_service(const ha_service_call_t *call) {
     }
 }
 
+void ha_client_request_local_media(void) {
+    s_local_media_request = true;
+}
+
 static bool call_service_core(const char *base_url, const char *token,
                               const ha_service_call_t *call) {
     if (!base_url || base_url[0] == '\0' || !call ||
@@ -710,6 +826,10 @@ static bool call_service_core(const char *base_url, const char *token,
     }
     if (call->has_source && call->source[0]) {
         cJSON_AddStringToObject(body, "source", call->source);
+    }
+    if (call->has_media && call->media_content_type[0]) {
+        cJSON_AddStringToObject(body, "media_content_type", call->media_content_type);
+        cJSON_AddStringToObject(body, "media_content_id", call->media_content_id);
     }
 
     char payload[512];
@@ -915,6 +1035,7 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
     }
 
     size_t pic_len = sizeof(((ha_entity_view_t *)0)->media_picture);
+    bool offered[HA_DASH_MAX_TILES] = {false};
     for (int i = 0; i < count; i++) {
         const ha_tile_cfg_t *t = &layout.tiles[i];
         if (t->page != visible_page) continue;
@@ -934,6 +1055,22 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
             continue;
         }
 
+        /* A layout may place the same entity on two cards. The offer applies
+         * the decoded cover to every visible card for the entity, so a second
+         * download for the duplicate is wasted. */
+        bool dup = false;
+        for (int j = 0; j < i; j++) {
+            if (offered[j] &&
+                strcmp(layout.tiles[j].entity_id, t->entity_id) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            s_media_art_key[i] = key;
+            continue;
+        }
+
         const char *path = picture;
         while (*path == '/') path++;
 
@@ -942,6 +1079,7 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
         if (fetch_binary_core(base_url, token, path, &jpg, &len) && jpg && len) {
             bool applied = offer(t->entity_id, jpg, len, ctx);
             heap_caps_free(jpg);
+            offered[i] = applied;
             /* Cache only a cover that actually reached a tile; a decode or
              * lookup failure retries next poll. */
             s_media_art_key[i] = applied ? key : 0;

@@ -53,6 +53,14 @@ typedef struct {
     bool             view_valid[HA_DASH_MAX_TILES];
     int              tile_count;
     uint32_t         layout_gen;   /* bumped whenever a new layout is published */
+
+    /* Local Spotify-capable players (Cast / Android TV / Apple TV), fetched on
+     * demand when a media card opens its device sheet. Kept separate from the
+     * tile views because the list is home-wide, not per entity. */
+    ha_local_media_t local_media[HA_LOCAL_MEDIA_MAX];
+    uint8_t          local_media_count;
+    uint32_t         local_media_gen;    /* bumped on every completed attempt */
+    bool             local_media_loaded; /* an attempt finished (ok or not) */
 } ha_data_t;
 
 /** A queued service call. Built by the LVGL tile callbacks, executed by the
@@ -73,6 +81,9 @@ typedef struct {
     int  position;          /* 0..100 */
     bool has_source;
     char source[48];        /* media_player.select_source */
+    bool has_media;         /* media_player.play_media (launch app on a device) */
+    char media_content_type[16];
+    char media_content_id[80];
 } ha_service_call_t;
 
 /** Callback used by ha_client_poll_cameras() to hand a fetched JPEG to the UI
@@ -169,6 +180,15 @@ int ha_client_fetch_config(const char *base_url, const char *token,
  * full. The caller should also wake the poll task (ha_kick_poll in tasks.h).
  */
 void ha_client_request_service(const ha_service_call_t *call);
+
+/**
+ * Ask the poll task to refresh the local Spotify-capable device list on its
+ * next pass. Lock-free: safe from the LVGL task while the poll task holds the
+ * data mutex (taking that mutex from an LVGL callback would invert the
+ * mutex/display-lock order). The request is coalesced; a failed fetch still
+ * marks the list as loaded so the UI stops showing a spinner.
+ */
+void ha_client_request_local_media(void);
 
 /**
  * Drain queued service calls and POST each to
