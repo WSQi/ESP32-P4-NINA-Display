@@ -182,3 +182,6 @@ build_round/
 
 # host unit-test build dirs (test/host, any generator)
 build_host*/
+
+# Local release artifacts (factory/OTA .bin) built by hand.
+firmware/
