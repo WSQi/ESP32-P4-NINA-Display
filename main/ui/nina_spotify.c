@@ -18,6 +18,7 @@
  */
 
 #include "nina_spotify.h"
+#include "nina_ha.h"
 #include "nina_dashboard_internal.h"
 #include "display_defs.h"
 #include "themes.h"
@@ -36,6 +37,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include "nina_idle_indicator.h"
 
 static const char *TAG = "spotify_ui";
@@ -163,6 +165,22 @@ static lv_obj_t *device_row_name[DEVICE_ROWS];
 static lv_obj_t *device_row_check[DEVICE_ROWS];
 static bool device_picker_open = false;
 static bool device_fetch_pending = false;
+
+/* Local Cast / Android TV / AirPlay players mirrored from the HA dashboard
+ * poller. Shown under THIS HOME so this page can start playback on devices that
+ * Spotify's Web API does not (yet) expose as Connect endpoints. */
+#define LOCAL_DEVICE_ROWS HA_LOCAL_MEDIA_MAX
+static lv_obj_t *local_header = NULL;
+static lv_obj_t *local_row[LOCAL_DEVICE_ROWS];
+static lv_obj_t *local_row_name[LOCAL_DEVICE_ROWS];
+static lv_obj_t *local_row_tag[LOCAL_DEVICE_ROWS];
+static ha_local_media_t local_list[HA_LOCAL_MEDIA_MAX];
+static int      local_count = 0;
+static uint32_t local_gen = 0;
+static char     local_wait_name[HA_LOCAL_MEDIA_NAME_LEN]; /* launching here */
+static int64_t  local_wait_ms = 0;
+static int64_t  local_refresh_ms = 0;
+static lv_timer_t *local_timer = NULL;
 
 static lv_timer_t *idle_timer = NULL;
 static bool is_idle = true;
@@ -749,7 +767,152 @@ static void device_pill_update(void)
         if (name[0] == '\0') snprintf(name, sizeof(name), "Spotify device");
     }
 
+    /* A local player is booting Spotify; show the target name until it
+     * registers and the transfer completes (or the 90 s window expires). */
+    if (local_wait_name[0]) {
+        snprintf(name, sizeof(name), "%s", local_wait_name);
+    }
+
     label_set_text_if_changed(lbl_device_pill, name);
+}
+
+/* ── THIS HOME: local HA players ─────────────────────────────────────── */
+
+/* Device names rarely match exactly across HA and Spotify ("Living Room" vs
+ * "Living Room HomePod"), so compare case-folded with spaces removed and fall
+ * back to a substring test for names long enough to be meaningful. */
+static bool local_name_match(const char *a, const char *b)
+{
+    if (!a || !b) return false;
+    char na[HA_LOCAL_MEDIA_NAME_LEN];
+    char nb[HA_LOCAL_MEDIA_NAME_LEN];
+    size_t j = 0;
+    for (const char *p = a; *p && j + 1 < sizeof(na); p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == ' ' || c == '\t') continue;
+        na[j++] = (char)tolower(c);
+    }
+    na[j] = '\0';
+    j = 0;
+    for (const char *p = b; *p && j + 1 < sizeof(nb); p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == ' ' || c == '\t') continue;
+        nb[j++] = (char)tolower(c);
+    }
+    nb[j] = '\0';
+    if (!na[0] || !nb[0]) return false;
+    if (strcmp(na, nb) == 0) return true;
+    if (strlen(na) >= 3 && strstr(nb, na)) return true;
+    if (strlen(nb) >= 3 && strstr(na, nb)) return true;
+    return false;
+}
+
+static const char *local_platform_tag(const char *platform)
+{
+    if (strcmp(platform, "cast") == 0) return "CAST";
+    if (strcmp(platform, "androidtv") == 0) return "ANDROID";
+    if (strcmp(platform, "appletv") == 0) return "AIRPLAY";
+    return "";
+}
+
+/* Refresh the cached list from the HA poller's lock-free mirror. A torn read
+ * keeps the previous list (the next tick retries). */
+static int local_sync(void)
+{
+    int n = ha_page_local_media_copy(local_list, LOCAL_DEVICE_ROWS);
+    if (n < 0) return local_count;
+    local_gen = ha_page_local_media_gen();
+    local_count = n;
+    return n;
+}
+
+/* After launching Spotify on a local player, switch playback to it as soon as
+ * it registers as a Connect endpoint (best effort; the timer gives up at 90 s). */
+static bool local_try_transfer(void)
+{
+    if (!local_wait_name[0]) return false;
+
+    spotify_device_info_t devs[SPOTIFY_MAX_DEVICES];
+    int n = spotify_client_get_devices(devs, SPOTIFY_MAX_DEVICES);
+    for (int i = 0; i < n; i++) {
+        if (!local_name_match(local_wait_name, devs[i].name)) continue;
+
+        spotify_client_stage_transfer(devs[i].id);
+        if (spotify_action_queue) {
+            spotify_action_t action = SPOTIFY_ACTION_TRANSFER;
+            xQueueSend(spotify_action_queue, &action, 0);
+        }
+        spotify_kick_poll();
+        if (lbl_device_pill) label_set_text_if_changed(lbl_device_pill, devs[i].name);
+        local_wait_name[0] = '\0';
+        return true;
+    }
+    return false;
+}
+
+/* 1 Hz housekeeping: pull in a freshly fetched HA list while the picker is
+ * open, and drive the launch-then-transfer wait. */
+static void local_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+
+    if (device_picker_open && local_gen != ha_page_local_media_gen()) {
+        device_picker_rebuild();
+    }
+
+    if (!local_wait_name[0]) return;
+    if (local_try_transfer()) return;
+
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (now_ms - local_wait_ms > 90000) {
+        local_wait_name[0] = '\0';
+        device_pill_update();
+        return;
+    }
+    if (now_ms - local_refresh_ms > 4000) {
+        local_refresh_ms = now_ms;
+        if (spotify_action_queue) {
+            spotify_action_t action = SPOTIFY_ACTION_REFRESH_DEVICES;
+            xQueueSend(spotify_action_queue, &action, 0);
+            spotify_kick_poll();
+        }
+    }
+}
+
+static void local_row_click_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    if (!spotify_presence_account_active()) return;
+
+    lv_obj_t *row = lv_event_get_target(e);
+    int idx = row ? (int)(intptr_t)lv_obj_get_user_data(row) : -1;
+    if (idx < 0 || idx >= local_count) return;
+    const ha_local_media_t *d = &local_list[idx];
+
+    /* If Spotify already exposes the device (its app is running there), just
+     * move playback to it. */
+    spotify_device_info_t devs[SPOTIFY_MAX_DEVICES];
+    int n = spotify_client_get_devices(devs, SPOTIFY_MAX_DEVICES);
+    for (int i = 0; i < n; i++) {
+        if (!local_name_match(d->name, devs[i].name)) continue;
+        spotify_client_stage_transfer(devs[i].id);
+        if (spotify_action_queue) {
+            spotify_action_t action = SPOTIFY_ACTION_TRANSFER;
+            xQueueSend(spotify_action_queue, &action, 0);
+        }
+        spotify_kick_poll();
+        if (lbl_device_pill) label_set_text_if_changed(lbl_device_pill, devs[i].name);
+        device_picker_close();
+        return;
+    }
+
+    /* Launch Spotify on the player; the wait timer transfers once it appears. */
+    ha_page_play_spotify_local(d->entity_id, d->platform);
+    snprintf(local_wait_name, sizeof(local_wait_name), "%s", d->name);
+    local_wait_ms = esp_timer_get_time() / 1000;
+    local_refresh_ms = 0;
+    device_pill_update();
+    device_picker_close();
 }
 
 static void device_picker_rebuild(void)
@@ -788,8 +951,39 @@ static void device_picker_rebuild(void)
         }
     }
 
+    /* THIS HOME: HA-local players. Devices that Spotify already lists are
+     * skipped (the Spotify row above is the right target for those). */
+    int local_n = local_sync();
+    int local_shown = 0;
+    for (int i = 0; i < LOCAL_DEVICE_ROWS; i++) {
+        if (local_row[i]) lv_obj_add_flag(local_row[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (local_header) lv_obj_add_flag(local_header, LV_OBJ_FLAG_HIDDEN);
+
+    for (int i = 0; i < local_n && i < LOCAL_DEVICE_ROWS; i++) {
+        const ha_local_media_t *d = &local_list[i];
+        bool dup = false;
+        for (int j = 0; j < n; j++) {
+            if (local_name_match(d->name, devs[j].name)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        lv_obj_t *row = local_row[local_shown];
+        if (!row) break;
+        lv_label_set_text(local_row_name[local_shown], d->name);
+        lv_label_set_text(local_row_tag[local_shown],
+                          local_platform_tag(d->platform));
+        lv_obj_set_user_data(row, (void *)(intptr_t)i);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+        if (local_header) lv_obj_remove_flag(local_header, LV_OBJ_FLAG_HIDDEN);
+        local_shown++;
+    }
+
     if (device_picker_hint) {
-        if (n == 0) {
+        if (n == 0 && local_shown == 0) {
             const char *hint;
             if (spotify_auth_get_state() != SPOTIFY_AUTH_AUTHORIZED) {
                 hint = "Link Spotify in the web settings";
@@ -802,6 +996,19 @@ static void device_picker_rebuild(void)
             lv_obj_add_flag(device_picker_hint, LV_OBJ_FLAG_HIDDEN);
         }
     }
+
+    /* Keep the panel inside the screen: with many Spotify devices plus locals
+     * the row list scrolls instead of overflowing. */
+    int buttons = 1 + n + local_shown;
+    int children = buttons + (local_shown > 0 ? 1 : 0);
+    int needed = buttons * 52 + (children > 1 ? (children - 1) * 6 : 0) +
+                 (local_shown > 0 ? 20 : 0);
+    int max_h = screen_size() - 200;
+    lv_obj_set_height(device_picker_rows,
+                      needed < max_h ? needed : max_h);
+    lv_obj_add_flag(device_picker_rows, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(device_picker_rows, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(device_picker_rows, LV_SCROLLBAR_MODE_OFF);
 
     device_pill_update();
 }
@@ -872,6 +1079,9 @@ static void device_pill_click_cb(lv_event_t *e)
 
     device_picker_open = true;
     device_fetch_pending = (spotify_auth_get_state() == SPOTIFY_AUTH_AUTHORIZED);
+    /* Warm the HA-local list (kept awake by a short poll burst when the HA
+     * page is not visible); the 1 Hz timer rebuilds when it lands. */
+    ha_page_request_local_media();
     device_picker_rebuild();
     if (device_picker) {
         lv_obj_remove_flag(device_picker, LV_OBJ_FLAG_HIDDEN);
@@ -979,7 +1189,6 @@ static void create_device_selector(void)
     lv_obj_set_height(device_picker_rows, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(device_picker_rows, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(device_picker_rows, 6, 0);
-    lv_obj_remove_flag(device_picker_rows, LV_OBJ_FLAG_SCROLLABLE);
 
     for (int i = 0; i < DEVICE_ROWS; i++) {
         lv_obj_t *row = lv_button_create(device_picker_rows);
@@ -1021,6 +1230,59 @@ static void create_device_selector(void)
         device_row[i] = row;
         if (i > 0) lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
     }
+
+    /* THIS HOME: local Cast / Android TV / AirPlay players from Home Assistant.
+     * Tapping launches Spotify there (or transfers if it is already a Connect
+     * endpoint), so devices the Web API does not list are still reachable. */
+    local_header = lv_label_create(device_picker_rows);
+    lv_label_set_text(local_header, "THIS HOME");
+    lv_obj_set_style_text_font(local_header, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(local_header, dim_c, 0);
+    lv_obj_set_style_text_letter_space(local_header, 2, 0);
+    lv_obj_set_style_pad_top(local_header, 4, 0);
+    lv_obj_add_flag(local_header, LV_OBJ_FLAG_HIDDEN);
+
+    for (int i = 0; i < LOCAL_DEVICE_ROWS; i++) {
+        lv_obj_t *row = lv_button_create(device_picker_rows);
+        lv_obj_set_width(row, LV_PCT(100));
+        lv_obj_set_height(row, 52);
+        lv_obj_set_style_radius(row, 10, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x2A2A2A), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_pad_hor(row, 14, 0);
+        lv_obj_set_style_pad_ver(row, 0, 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, 10, 0);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *icon = lv_label_create(row);
+        lv_label_set_text(icon, LV_SYMBOL_AUDIO);
+        lv_obj_set_style_text_font(icon, &s_font_18, 0);
+        lv_obj_set_style_text_color(icon, dim_c, 0);
+
+        local_row_name[i] = lv_label_create(row);
+        lv_label_set_text(local_row_name[i], "");
+        lv_obj_set_style_text_font(local_row_name[i], &s_font_18, 0);
+        lv_obj_set_style_text_color(local_row_name[i], text_c, 0);
+        lv_obj_set_flex_grow(local_row_name[i], 1);
+        lv_label_set_long_mode(local_row_name[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_width(local_row_name[i], 10);  /* flex-grow fills the row */
+
+        local_row_tag[i] = lv_label_create(row);
+        lv_label_set_text(local_row_tag[i], "");
+        lv_obj_set_style_text_font(local_row_tag[i], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(local_row_tag[i], dim_c, 0);
+        lv_obj_set_style_text_letter_space(local_row_tag[i], 1, 0);
+
+        lv_obj_add_event_cb(row, local_row_click_cb, LV_EVENT_CLICKED, NULL);
+        local_row[i] = row;
+        lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    local_timer = lv_timer_create(local_timer_cb, 1000, NULL);
 
     device_picker_rebuild();
     device_pill_update();
@@ -1820,6 +2082,16 @@ void spotify_page_apply_theme(void)
                 lv_obj_set_style_text_color(device_row_check[i], device_accent_color(), 0);
             }
         }
+        for (int i = 0; i < LOCAL_DEVICE_ROWS; i++) {
+            if (local_row[i])      lv_obj_set_style_bg_color(local_row[i], row_bg, 0);
+            if (local_row_name[i]) lv_obj_set_style_text_color(local_row_name[i],
+                                                               txt, 0);
+            if (local_row_tag[i])  lv_obj_set_style_text_color(local_row_tag[i],
+                                                               dim, 0);
+        }
+        if (local_header) {
+            lv_obj_set_style_text_color(local_header, dim, 0);
+        }
         device_picker_rebuild();
     }
 
@@ -1833,6 +2105,9 @@ void nina_spotify_on_show(void)
     if (!spotify_page) return;
 
     ESP_LOGI(TAG, "Spotify page shown");
+
+    /* Warm the local Cast/AirPlay list so the picker opens with rows. */
+    ha_page_request_local_media();
 
     bool force_overlay = app_config_get()->spotify_overlay_visible;
     if (force_overlay) {
@@ -1935,5 +2210,9 @@ void nina_spotify_devices_updated(void)
     device_pill_update();
     if (device_picker_open) {
         device_picker_rebuild();
+    }
+    /* A device we launched Spotify on just registered: move playback there. */
+    if (local_wait_name[0]) {
+        local_try_transfer();
     }
 }

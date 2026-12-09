@@ -80,6 +80,33 @@ void ha_page_reset_tree(void);
 int  ha_page_get_count(void);
 
 /**
+ * @brief Copy the last known local Spotify-capable device list (Cast / Android
+ *        TV / Apple TV) for the native Spotify page.
+ *
+ * Reads the HA client's lock-free mirror, so it is safe on the LVGL task
+ * without taking the HA data mutex. Returns the number of entries copied, or 0
+ * on a torn read (retry on the next tick).
+ */
+int  ha_page_local_media_copy(ha_local_media_t *out, int max_count);
+
+/** Generation of the local-device snapshot; bumps on every refresh attempt. */
+uint32_t ha_page_local_media_gen(void);
+
+/**
+ * @brief Refresh the local-device list. Keeps the HA poller awake for a short
+ *        burst when no HA page is visible, so the request is actually serviced.
+ * Safe to call from the LVGL task.
+ */
+void ha_page_request_local_media(void);
+
+/**
+ * @brief Launch the Spotify app on a local Cast / Android TV / Apple TV player
+ *        through Home Assistant's media_player.play_media. Safe from LVGL: the
+ *        call is queued and sent by the HA poll task.
+ */
+void ha_page_play_spotify_local(const char *entity_id, const char *platform);
+
+/**
  * @brief Offer a fetched camera JPEG to the page.
  *
  * Called from the HA poll task (NOT the LVGL task) by tasks.c after

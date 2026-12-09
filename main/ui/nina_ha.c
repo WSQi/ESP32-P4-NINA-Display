@@ -2676,3 +2676,38 @@ bool ha_page_media_card_visible(void) {
 int ha_page_get_count(void) {
     return s_page_count > 0 ? s_page_count : 1;
 }
+
+int ha_page_local_media_copy(ha_local_media_t *out, int max_count) {
+    return ha_client_copy_local_media(out, max_count);
+}
+
+uint32_t ha_page_local_media_gen(void) {
+    return ha_client_local_media_gen();
+}
+
+void ha_page_request_local_media(void) {
+    const app_config_t *cfg = app_config_get();
+    if (!cfg->ha_enabled || cfg->ha_base_url[0] == '\0') {
+        return;
+    }
+    ha_client_request_local_media();
+    /* The poller parks while a non-HA page is visible; a short burst lets it
+     * service the request, then it parks again. */
+    ha_poll_burst(10000);
+}
+
+void ha_page_play_spotify_local(const char *entity_id, const char *platform) {
+    if (!entity_id || entity_id[0] == '\0') {
+        return;
+    }
+    const char *type = "app";
+    const char *app_id = "com.spotify.tv.android";
+    if (platform && strcmp(platform, "cast") == 0) {
+        /* HA's cast integration launches an arbitrary receiver from JSON. */
+        type = "cast";
+        app_id = "{\"app_id\":\"CC32E753\"}";
+    } else if (platform && strcmp(platform, "appletv") == 0) {
+        app_id = "com.spotify.client";
+    }
+    queue_service_media_app(entity_id, type, app_id);
+}

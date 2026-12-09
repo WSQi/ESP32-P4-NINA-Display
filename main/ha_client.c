@@ -92,6 +92,15 @@ static QueueHandle_t s_service_q = NULL;
  * lock. */
 static volatile bool s_local_media_request = false;
 
+/* Lock-free mirror of the local-device list for the native Spotify page. That
+ * page runs on the LVGL task and cannot take the HA data mutex (it would invert
+ * the mutex/display-lock order), so the poll task also publishes the list here.
+ * Writers are single (poll task); readers cope with a torn copy by returning
+ * -1 and retrying next tick. */
+static ha_local_media_t s_local_pub[HA_LOCAL_MEDIA_MAX];
+static volatile uint8_t  s_local_pub_count = 0;
+static volatile uint32_t s_local_pub_gen = 0;
+
 /* Forward declarations (prototype-before-use under -Werror). */
 static void   conn_teardown_if_page_left(void);
 static cJSON *fetch_path_core(const char *base_url, const char *token,
@@ -696,6 +705,17 @@ void ha_client_poll(const char *base_url, const char *token,
             heap_caps_free(text);
             ESP_LOGI(TAG, "HA local media: %d device(s)", local_count);
         }
+        /* Publish the lock-free mirror even if the data-lock publish below is
+         * skipped, so the Spotify page always learns the outcome. */
+        s_local_pub_count = 0;
+        __sync_synchronize();
+        if (local_count > 0) {
+            memcpy(s_local_pub, local_media,
+                   sizeof(ha_local_media_t) * (size_t)local_count);
+        }
+        __sync_synchronize();
+        s_local_pub_count = (uint8_t)local_count;
+        s_local_pub_gen++;
     }
 
     conn_teardown_if_page_left();
@@ -793,6 +813,29 @@ void ha_client_request_service(const ha_service_call_t *call) {
 
 void ha_client_request_local_media(void) {
     s_local_media_request = true;
+}
+
+int ha_client_copy_local_media(ha_local_media_t *out, int max_count) {
+    if (!out || max_count <= 0) {
+        return 0;
+    }
+    uint32_t gen = s_local_pub_gen;
+    int n = s_local_pub_count;
+    if (n > max_count) {
+        n = max_count;
+    }
+    if (n > 0) {
+        memcpy(out, s_local_pub, sizeof(ha_local_media_t) * (size_t)n);
+    }
+    __sync_synchronize();
+    if (gen != s_local_pub_gen) {
+        return -1;  /* a publish raced the copy; retry on the next tick */
+    }
+    return n;
+}
+
+uint32_t ha_client_local_media_gen(void) {
+    return s_local_pub_gen;
 }
 
 static bool call_service_core(const char *base_url, const char *token,

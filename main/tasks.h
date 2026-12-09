@@ -106,6 +106,14 @@ void ha_ensure_task_running(void);
 /** Wake the HA poll task so a queued service call is sent immediately. */
 void ha_kick_poll(void);
 
+/**
+ * Keep the HA poller awake for @p window_ms even when no HA page is visible.
+ * Used by the Spotify page to fetch the local Cast/AirPlay device list with one
+ * short poll instead of leaving the poller parked (which would never service
+ * the request).
+ */
+void ha_poll_burst(uint32_t window_ms);
+
 /** FreeRTOS task: OctoPrint API poller — polls at octoprint_update_interval_s rate. */
 void octoprint_poll_task(void *arg);
 

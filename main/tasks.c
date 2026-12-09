@@ -273,6 +273,10 @@ static TaskHandle_t json_task_handle = NULL;
 static ha_data_t ha_data;
 static TaskHandle_t ha_task_handle = NULL;
 
+/* Set by ha_poll_burst(): keeps the HA poller running for a short window while
+ * a non-HA page (the Spotify picker) needs the local-device list. */
+static _Atomic int64_t s_ha_burst_until_ms = 0;
+
 /* OctoPrint (3D Printer page) polling state. octoprint_data is non-static and
  * externed in tasks.h so the page renderer can read it under its own mutex,
  * mirroring the other shared poll-task data structs. */
@@ -878,6 +882,15 @@ void ha_ensure_task_running(void)
  * next interval. Safe from any task; no-op before the task exists. */
 void ha_kick_poll(void)
 {
+    if (ha_task_handle) {
+        xTaskNotifyGive(ha_task_handle);
+    }
+}
+
+void ha_poll_burst(uint32_t window_ms)
+{
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    s_ha_burst_until_ms = now_ms + (int64_t)window_ms;
     if (ha_task_handle) {
         xTaskNotifyGive(ha_task_handle);
     }
@@ -2145,13 +2158,19 @@ main_loop:
             /* Home Assistant flag — wake task immediately on page entry; conn
              * teardown on leave, as above */
             static bool prev_on_ha = false;
+            static bool prev_ha_active = false;
             if (on_ha && !prev_on_ha && ha_task_handle) {
                 xTaskNotifyGive(ha_task_handle);
             }
-            ha_page_active = on_ha;
-            if (on_ha != prev_on_ha) {
-                ha_client_set_page_active(on_ha);
+            /* A short burst keeps the poller alive for a non-HA page that needs
+             * the local-device list (the Spotify page's picker). */
+            bool ha_active = on_ha ||
+                (esp_timer_get_time() / 1000 < s_ha_burst_until_ms);
+            ha_page_active = ha_active;
+            if (ha_active != prev_ha_active) {
+                ha_client_set_page_active(ha_active);
             }
+            prev_ha_active = ha_active;
             prev_on_ha = on_ha;
 
             /* OctoPrint flag — wake on entry; on leave, gate the poll task

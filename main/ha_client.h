@@ -191,6 +191,17 @@ void ha_client_request_service(const ha_service_call_t *call);
 void ha_client_request_local_media(void);
 
 /**
+ * Copy the last published local-device list without taking the HA data mutex.
+ * Used by the Spotify page, which runs on the LVGL task and must not invert the
+ * mutex/display-lock order. Returns the number of entries copied, or 0 while a
+ * publish is in flight (the caller can retry on its next tick).
+ */
+int ha_client_copy_local_media(ha_local_media_t *out, int max_count);
+
+/** Generation of the lock-free local-device snapshot; bumps on every attempt. */
+uint32_t ha_client_local_media_gen(void);
+
+/**
  * Drain queued service calls and POST each to
  * {base}/api/services/<domain>/<service>. Runs on the poll task only.
  * Returns the number of calls successfully delivered.
