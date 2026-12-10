@@ -24,6 +24,15 @@ typedef struct {
     char    condition[32];
     float   hourly_temps[10];
     uint8_t hourly_hours[10];
+    /* Precipitation (Open-Meteo): hourly amount for each local hour today
+     * (mm/h) plus a 15-minute nowcast. rain_eta_min is -1 when the next
+     * 60 minutes are dry, 0 for rain now, otherwise 15/30/45/60. */
+    float   precip_today[24];
+    bool    precip_today_valid;
+    float   precip_now;       /* mm/h in the current 15-minute interval */
+    float   precip_next;      /* mm/h in the first wet future slot */
+    int     rain_eta_min;
+    bool    precip_valid;     /* nowcast fields available */
     bool    valid;
     int64_t last_update_ts;
 } weather_data_t;

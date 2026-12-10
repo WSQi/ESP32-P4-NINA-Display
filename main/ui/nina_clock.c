@@ -138,6 +138,15 @@ lv_obj_t *forecast_lbls[FORECAST_BARS];
 /* Forecast temp numerals (Console / Broadside / Evensong) */
 lv_obj_t *forecast_temp_lbls[FORECAST_BARS];
 
+/* Classic-layout precipitation strip: 24 hourly bars for today plus a
+ * 15-minute nowcast caption. Hidden when the provider has no precip data. */
+#define PRECIP_BARS 24
+static lv_obj_t *precip_row;
+static lv_obj_t *precip_cap;
+static lv_obj_t *precip_now_lbl;
+static lv_obj_t *precip_bars[PRECIP_BARS];
+static lv_obj_t *precip_lbls[PRECIP_BARS];
+
 /* Console 92-only widgets */
 static lv_obj_t *console_corners[4];         /* 2px corner brackets */
 lv_obj_t *console_atmo = NULL;               /* ATMOSPHERICS knockout label */
@@ -913,6 +922,60 @@ static void build_forecast_row(lv_obj_t *parent, int bar_w, bool spread) {
                                        CLK_BAR_LABEL, 0, "--");
     }
 }
+/**
+ * Build the Classic precipitation strip: 24 thin bars for today's local
+ * hours, with a 3-hourly label row and a nowcast caption. The caller inserts
+ * it above the temperature forecast row; it stays hidden until data arrives.
+ */
+static void build_precip_row(lv_obj_t *parent) {
+    precip_row = make_container(parent);
+    lv_obj_set_size(precip_row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(precip_row, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(precip_row, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(precip_row, 3, 0);
+    lv_obj_add_flag(precip_row, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *head = make_container(precip_row);
+    lv_obj_set_size(head, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+
+    precip_cap = make_label(head, &lv_font_overpass_16, CLK_DIM, 2,
+                            "TODAY PRECIP mm/h");
+    precip_now_lbl = make_label(head, &lv_font_overpass_16, CLK_DIM, 2, "");
+
+    lv_obj_t *bars = make_container(precip_row);
+    lv_obj_set_size(bars, LV_PCT(100), 40);
+    lv_obj_set_flex_flow(bars, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bars, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(bars, 2, 0);
+
+    for (int i = 0; i < PRECIP_BARS; i++) {
+        lv_obj_t *col = make_container(bars);
+        lv_obj_set_flex_grow(col, 1);
+        lv_obj_set_height(col, 40);
+        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(col, 2, 0);
+
+        lv_obj_t *bar = lv_obj_create(col);
+        lv_obj_remove_style_all(bar);
+        lv_obj_set_size(bar, LV_PCT(64), 2);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(CLK_BAR_COLD), 0);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(bar, 1, 0);
+        lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+        precip_bars[i] = bar;
+
+        precip_lbls[i] = make_label(col, &lv_font_overpass_16,
+                                    CLK_BAR_LABEL, 0, "");
+    }
+}
 #endif /* !CONFIG_NINA_FAMILY_ROUND */
 
 /* ── Layout builders ─────────────────────────────────────────────────── */
@@ -997,6 +1060,9 @@ static void build_layout_classic(void) {
 
     /* ── Stats strip (4 columns with vertical dividers) ── */
     build_stats_strip(clock_root);
+
+    /* ── Today's precipitation strip (hidden until data arrives) ── */
+    build_precip_row(clock_root);
 
     /* ── Forecast row (10 bars + labels, hidden until data arrives) ── */
     build_forecast_row(clock_root, BAR_WIDTH, false);
@@ -2265,6 +2331,73 @@ static void restyle_forecast(const weather_data_t *wd, bool red_night) {
     }
 }
 
+/**
+ * Fill the Classic precipitation strip from the latest sample: bar heights
+ * scaled to today's peak, 3-hourly labels and a 15-minute nowcast caption.
+ * Hides the row when the provider has no precipitation data.
+ */
+static void update_precip_row(const weather_data_t *wd, bool red_night) {
+    if (!precip_row) return;
+    if (!wd || !wd->valid || !wd->precip_today_valid) {
+        lv_obj_add_flag(precip_row, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(precip_row, LV_OBJ_FLAG_HIDDEN);
+
+    float peak = 0.0f;
+    for (int i = 0; i < PRECIP_BARS; i++) {
+        if (wd->precip_today[i] > peak) peak = wd->precip_today[i];
+    }
+    float scale = (peak > 0.1f) ? peak : 0.1f;
+
+    uint32_t rain_col = red_night ? 0x500000 : CLK_BAR_COLD;
+    for (int i = 0; i < PRECIP_BARS; i++) {
+        float p = wd->precip_today[i];
+        if (p < 0.0f) p = 0.0f;
+        int h = 2;
+        if (p >= 0.02f) {
+            h = 2 + (int)((p / scale) * 20.0f + 0.5f);
+            if (h > 22) h = 22;
+        }
+        if (precip_bars[i]) {
+            lv_obj_set_height(precip_bars[i], h);
+            lv_obj_set_style_bg_color(precip_bars[i], lv_color_hex(rain_col), 0);
+        }
+        if (precip_lbls[i]) {
+            char lb[4] = "";
+            if ((i % 3) == 0) {
+                snprintf(lb, sizeof(lb), "%d", i);
+            }
+            lv_label_set_text(precip_lbls[i], lb);
+            lv_obj_set_style_text_color(precip_lbls[i],
+                lv_color_hex(red_night ? 0x6A6458 : CLK_BAR_LABEL), 0);
+        }
+    }
+
+    if (precip_cap) {
+        lv_obj_set_style_text_color(precip_cap,
+            lv_color_hex(red_night ? 0x6A6458 : CLK_DIM), 0);
+    }
+    if (precip_now_lbl) {
+        char nb[40];
+        bool rain = wd->rain_eta_min >= 0;
+        if (wd->rain_eta_min == 0) {
+            if (wd->precip_now >= 0.1f) {
+                snprintf(nb, sizeof(nb), "RAIN NOW %.1f mm/h", wd->precip_now);
+            } else {
+                snprintf(nb, sizeof(nb), "RAIN NOW");
+            }
+        } else if (wd->rain_eta_min > 0) {
+            snprintf(nb, sizeof(nb), "RAIN IN %d MIN", wd->rain_eta_min);
+        } else {
+            snprintf(nb, sizeof(nb), "DRY NEXT 60 MIN");
+        }
+        lv_label_set_text(precip_now_lbl, nb);
+        lv_obj_set_style_text_color(precip_now_lbl,
+            lv_color_hex(rain ? (red_night ? 0xB05050 : CLK_BAR_COLD) : CLK_DIM), 0);
+    }
+}
+
 /* ── Content build / rebuild plumbing ────────────────────────────────── */
 
 /**
@@ -2277,6 +2410,13 @@ static void reset_widget_ptrs(void) {
     lbl_time = lbl_ampm = NULL;
     lbl_humid_val = lbl_dew_val = lbl_wind_val = NULL;
     forecast_row = NULL;
+    precip_row = NULL;
+    precip_cap = NULL;
+    precip_now_lbl = NULL;
+    for (int i = 0; i < PRECIP_BARS; i++) {
+        precip_bars[i] = NULL;
+        precip_lbls[i] = NULL;
+    }
     for (int i = 0; i < FORECAST_BARS; i++) {
         forecast_bars[i] = NULL;
         forecast_lbls[i] = NULL;
@@ -2607,6 +2747,7 @@ void clock_page_update(void) {
         if (lbl_dew_val)   lv_label_set_text(lbl_dew_val, "--");
         if (lbl_wind_val)  lv_label_set_text(lbl_wind_val, "--");
         if (forecast_row) lv_obj_add_flag(forecast_row, LV_OBJ_FLAG_HIDDEN);
+        if (precip_row) lv_obj_add_flag(precip_row, LV_OBJ_FLAG_HIDDEN);
 #if LV_USE_ARCLABEL
         if (clk_arc_cond)  lv_arclabel_set_text(clk_arc_cond, "--");
         if (clk_arc_stats) lv_arclabel_set_text(clk_arc_stats, "--");
@@ -2817,6 +2958,8 @@ void clock_page_update(void) {
 
     if (s_layout != 0) {
         restyle_forecast(&wd, red_night);
+    } else {
+        update_precip_row(&wd, red_night);
     }
 
     if (forecast_row) {
@@ -3161,6 +3304,9 @@ void clock_page_apply_theme(void) {
             }
         }
     }
+
+    /* Classic precipitation strip follows the theme too. */
+    update_precip_row(&wd, red_night);
 
     /* Broadside H/L uses inline recolor tags — re-render with the palette
      * resolved for this theme. */

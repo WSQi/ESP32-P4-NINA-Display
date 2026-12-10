@@ -1650,6 +1650,20 @@ esp_err_t weather_get_handler(httpd_req_t *req)
                     cJSON_AddItemToArray(hourly, h);
                 }
             }
+
+            cJSON_AddBoolToObject(root, "precip_valid", wx.precip_valid);
+            cJSON_AddNumberToObject(root, "precip_now", wx.precip_now);
+            cJSON_AddNumberToObject(root, "precip_next", wx.precip_next);
+            cJSON_AddNumberToObject(root, "rain_eta_min", wx.rain_eta_min);
+            if (wx.precip_today_valid) {
+                cJSON *pt = cJSON_AddArrayToObject(root, "precip_today");
+                if (pt) {
+                    for (int i = 0; i < 24; i++) {
+                        cJSON_AddItemToArray(pt,
+                            cJSON_CreateNumber(wx.precip_today[i]));
+                    }
+                }
+            }
         }
     }
 

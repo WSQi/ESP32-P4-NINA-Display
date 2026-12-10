@@ -307,9 +307,11 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
              "https://api.open-meteo.com/v1/forecast?"
              "latitude=%.4f&longitude=%.4f"
              "&current=temperature_2m,relative_humidity_2m,weather_code,"
-             "wind_speed_10m,wind_direction_10m,dew_point_2m"
-             "&hourly=temperature_2m,uv_index"
-             "&temperature_unit=%s&wind_speed_unit=%s&forecast_days=2",
+             "wind_speed_10m,wind_direction_10m,dew_point_2m,precipitation"
+             "&hourly=temperature_2m,uv_index,precipitation"
+             "&minutely_15=precipitation"
+             "&temperature_unit=%s&wind_speed_unit=%s"
+             "&forecast_days=2&timezone=auto",
              cfg->weather_lat, cfg->weather_lon, temp_unit, wind_unit);
 
     char *body = http_get_body(url);
@@ -451,6 +453,75 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
                 out->temp_low  = out->temp_current;
             }
         }
+
+        /* ── Hourly precipitation for each local hour of today (mm/h) ── */
+        cJSON *h_precip = cJSON_GetObjectItem(hourly, "precipitation");
+        if (h_precip) {
+            int day_start = -1;
+            int d_idx = 0;
+            cJSON *d_item = NULL;
+            cJSON_ArrayForEach(d_item, h_time) {
+                if (cJSON_IsString(d_item) && strlen(d_item->valuestring) >= 10) {
+                    int d = (d_item->valuestring[8] - '0') * 10 +
+                            (d_item->valuestring[9] - '0');
+                    if (d == tm_now.tm_mday) {
+                        day_start = d_idx;
+                        break;
+                    }
+                }
+                d_idx++;
+            }
+            if (day_start >= 0) {
+                cJSON *pv = array_seek(h_precip, day_start);
+                for (int i = 0; i < 24 && (day_start + i) < h_count && pv; i++) {
+                    out->precip_today[i] = (float)pv->valuedouble;
+                    pv = pv->next;
+                }
+                out->precip_today_valid = true;
+            }
+        }
+    }
+
+    /* ── 15-minute precipitation nowcast ── */
+    cJSON *minutely = cJSON_GetObjectItem(json, "minutely_15");
+    cJSON *m_precip = minutely ? cJSON_GetObjectItem(minutely, "precipitation") : NULL;
+    if (cJSON_IsArray(m_precip)) {
+        time_t now2;
+        struct tm tmn;
+        time(&now2);
+        localtime_r(&now2, &tmn);
+        int cur_slot = (tmn.tm_hour * 60 + tmn.tm_min) / 15;
+        int m_count = cJSON_GetArraySize(m_precip);
+
+        float cur_mm = json_num_or(current, "precipitation", 0.0f);
+        out->precip_now = cur_mm * 4.0f;   /* mm per 15 min -> mm/h */
+        int eta = -1;
+        float next_rate = 0.0f;
+
+        for (int k = 0; k < 4 && (cur_slot + k) < m_count; k++) {
+            cJSON *v = array_seek(m_precip, cur_slot + k);
+            if (!v) break;
+            float mm = (float)v->valuedouble;
+            if (k == 0) {
+                if (mm > 0.02f) {
+                    eta = 0;
+                    float rate = mm * 4.0f;
+                    if (rate > out->precip_now) out->precip_now = rate;
+                    break;
+                }
+                if (out->precip_now > 0.2f) {
+                    eta = 0;
+                    break;
+                }
+            } else if (mm > 0.02f) {
+                eta = k * 15;
+                next_rate = mm * 4.0f;
+                break;
+            }
+        }
+        out->rain_eta_min = eta;
+        out->precip_next = next_rate;
+        out->precip_valid = true;
     }
 
     cJSON_Delete(json);
@@ -701,6 +772,7 @@ static bool weather_poll_once(void *arg) {
     weather_data_t local;
     memset(&local, 0, sizeof(local));
     local.uv_index = -1.0f;
+    local.rain_eta_min = -1;
 
     bool ok = false;
     switch (cfg_snap->weather_provider) {
