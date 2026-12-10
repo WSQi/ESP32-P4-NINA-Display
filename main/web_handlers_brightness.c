@@ -121,6 +121,10 @@ esp_err_t brightness_config_post_handler(httpd_req_t *req) {
         return send_400(req, "Invalid brightness config JSON");
     }
 
+    /* Canonicalise the hardware floor into the stored blob so exports and
+     * backups show the real minimum, not a stale user value. */
+    cfg.min_pct = (uint8_t)auto_brightness_hw_floor();
+
     char canon[BRIGHTNESS_CONFIG_MAX];
     if (br_config_to_json(&cfg, canon, sizeof(canon)) <= 0) {
         cJSON_free(text);

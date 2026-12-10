@@ -481,6 +481,11 @@ esp_err_t bsp_display_set_panel_type(int panel_type)
 int bsp_display_get_h_res(void) { return bsp_panel_row()->h_res; }
 int bsp_display_get_v_res(void) { return bsp_panel_row()->v_res; }
 
+int bsp_display_brightness_floor_pct(void)
+{
+    return bsp_panel_row()->bright_floor_pct;
+}
+
 esp_err_t bsp_display_brightness_set(int brightness_percent)
 {
     if (brightness_percent > 100) {

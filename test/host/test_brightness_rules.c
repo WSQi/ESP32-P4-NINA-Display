@@ -76,6 +76,10 @@ static void test_parse(void)
     /* bright <= dark is repared. */
     CHECK(br_config_parse("{\"dark_lux\":20,\"bright_lux\":10}", &d));
     CHECK(d.bright_lux > d.dark_lux);
+
+    /* A manual override window is never zero. */
+    CHECK(br_config_parse("{\"override_min\":0}", &d));
+    CHECK(d.override_min == 1);
 }
 
 static void test_matching(void)

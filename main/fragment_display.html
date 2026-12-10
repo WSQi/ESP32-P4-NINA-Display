@@ -76,7 +76,7 @@
               <input type="range" class="slider" id="brightness" min="0" max="100" value="80" oninput="setBrightness(this.value)">
               <span class="slider-val" id="brightness_val">80%</span>
             </div>
-            <div class="field-hint">Panel backlight level, separate from Text brightness above.</div>
+            <div class="field-hint">Panel backlight level, separate from Text brightness above. 0% maps to this panel's hardware floor (47% actual on the square 4B) where the backlight is dimmest but still on; 100% is full brightness.</div>
           </div>
         </div>
         </div>
@@ -120,7 +120,7 @@
         <div class="help-popover"><div class="help-popover-title">Automatic Brightness</div>
           <p>Drives the panel backlight from a light sensor in Home Assistant, or from the sun's elevation at this device's configured location when no sensor is set (or the sensor is unavailable).</p>
           <p>Rules are evaluated once a minute. A rule matches when its time window and days apply and its ambient condition matches the current light level. The highest priority wins; with no match, the default level applies. Overnight windows wrap midnight, and the day mask applies to the start day.</p>
-          <p>Minimum backlight is the real duty floor: 0 on the slider means this value, not off. The panel's stock curve cannot go below 47%, so set 3–8% for a true night level. Screen sleep is separate and still turns the panel off.</p>
+          <p>Minimum backlight is the panel's hardware floor (47% on the square 4B, 20–22% on the round panels). Driving below it switches the backlight off rather than dimming, so rule levels 0–100 are mapped onto floor–100%. Rule level 0 is therefore the dimmest the backlight can safely go; screen sleep remains the only way to turn the panel off.</p>
           <p>A manual brightness change (this page, the on-device settings, MQTT or the control API) pauses automatic changes for the override window; "Resume auto" clears it.</p>
         </div>
         <div class="toggle-row">
@@ -155,12 +155,9 @@
           <div class="subsection-title">Levels</div>
           <div class="row stack-mobile">
             <div class="field">
-              <label class="field-label">Minimum backlight (actual %)</label>
-              <div class="slider-group">
-                <input type="range" class="slider" id="br_min" min="1" max="47" value="4" oninput="brMinSlider(this.value)">
-                <span class="slider-val" id="br_min_val">4%</span>
-              </div>
-              <div class="field-hint">Real duty floor. Try 3–8% for night; the stock curve's floor is 47%.</div>
+              <label class="field-label">Minimum backlight</label>
+              <input type="number" class="input" id="br_min" disabled>
+              <div class="field-hint">This panel's hardware floor. Below it the backlight switches off instead of dimming; rule levels 0–100 map onto floor–100%.</div>
             </div>
             <div class="field">
               <label class="field-label">Default level (no rule)</label>
@@ -171,8 +168,8 @@
             </div>
             <div class="field">
               <label class="field-label">Manual override (minutes)</label>
-              <input type="number" class="input" id="br_override" min="0" max="240" step="1">
-              <div class="field-hint">0 means automatic rules always win immediately.</div>
+              <input type="number" class="input" id="br_override" min="5" max="240" step="1" value="30">
+              <div class="field-hint">How long a manual brightness change is protected from the rules (5–240 minutes).</div>
             </div>
           </div>
         </div>
@@ -308,13 +305,13 @@
           });
           return {
             enabled: $("br_enabled") ? $("br_enabled").checked : false,
-            min: brClampInt($("br_min") ? $("br_min").value : 4, 1, 47, 4),
+            min: 0,   /* device replaces this with the panel's hardware floor */
             default: brClampInt($("br_default") ? $("br_default").value : 60, 0, 100, 60),
             sensor: $("br_sensor") ? $("br_sensor").value.trim() : "",
             dark_lux: $("br_dark_lux") ? Math.max(0, parseFloat($("br_dark_lux").value) || 0) : 8,
             bright_lux: $("br_bright_lux") ? Math.max(1, parseFloat($("br_bright_lux").value) || 1) : 40,
             stale_s: (brCfg && brCfg.stale_s) || 300,
-            override_min: brClampInt($("br_override") ? $("br_override").value : 30, 0, 240, 30),
+            override_min: brClampInt($("br_override") ? $("br_override").value : 30, 5, 240, 30),
             rules: rules
           };
         }
@@ -324,8 +321,7 @@
           $("br_sensor").value = cfg.sensor || "";
           $("br_dark_lux").value = cfg.dark_lux != null ? cfg.dark_lux : 8;
           $("br_bright_lux").value = cfg.bright_lux != null ? cfg.bright_lux : 40;
-          $("br_min").value = cfg.min != null ? cfg.min : 4;
-          $("br_min_val").textContent = $("br_min").value + "%";
+          $("br_min").value = cfg.min != null ? cfg.min : 47;
           $("br_default").value = cfg.default != null ? cfg.default : 60;
           $("br_default_val").textContent = $("br_default").value + "%";
           $("br_override").value = cfg.override_min != null ? cfg.override_min : 30;
@@ -426,7 +422,6 @@
             .catch(function(e){ if (window.showToast) window.showToast("Resume failed: " + e.message, "error"); });
         }
 
-        function brMinSlider(v){ $("br_min_val").textContent = v + "%"; brTouch(); }
         function brDefaultSlider(v){ $("br_default_val").textContent = v + "%"; brTouch(); }
 
         function brLoadEntities(){
@@ -439,8 +434,15 @@
               var list = $("br_entity_list");
               if (!list) return;
               list.innerHTML = "";
+              var likely = function(e){
+                return /illuminance|lux|light|brightness|ambient/i.test((e.name || "") + " " + e.entity_id);
+              };
               j.entities.filter(function(e){ return e.domain === "sensor"; })
-                .sort(function(a,b){ return (a.name || "").localeCompare(b.name || ""); })
+                .sort(function(a,b){
+                  var la = likely(a) ? 0 : 1, lb = likely(b) ? 0 : 1;
+                  if (la !== lb) return la - lb;
+                  return (a.name || "").localeCompare(b.name || "");
+                })
                 .forEach(function(e){
                   var o = document.createElement("option");
                   o.value = e.entity_id;
@@ -476,7 +478,6 @@
         window.brRemoveRule = brRemoveRule;
         window.brTestNow = brTestNow;
         window.brResume = brResume;
-        window.brMinSlider = brMinSlider;
         window.brDefaultSlider = brDefaultSlider;
 
         brInit();

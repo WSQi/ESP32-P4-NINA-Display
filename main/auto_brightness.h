@@ -57,6 +57,9 @@ int auto_brightness_test_apply(void);
 /** Copy the live parsed config (thread-safe). */
 void auto_brightness_copy_config(br_config_t *out);
 
+/** This panel's lowest safe actual backlight percentage. */
+int auto_brightness_hw_floor(void);
+
 /** Fill the web/admin status snapshot. */
 void auto_brightness_get_status(auto_brightness_status_t *out);
 

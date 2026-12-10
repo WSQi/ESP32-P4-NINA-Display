@@ -164,6 +164,18 @@ esp_err_t bsp_display_brightness_init(void);
 esp_err_t bsp_display_brightness_set(int brightness_percent);
 
 /**
+ * @brief Get the panel's lowest safe backlight percentage.
+ *
+ * The BSP brightness curve maps user 0% to this actual duty. Driving below it
+ * makes some panels turn the backlight off instead of dimming, so callers that
+ * implement their own curve (e.g. the automatic-brightness scheduler) must not
+ * go below this value.
+ *
+ * @return Lowest safe actual backlight percentage (e.g. 47 on the 4B square).
+ */
+int bsp_display_brightness_floor_pct(void);
+
+/**
  * @brief Turn on display backlight
  *
  * Brightness is controlled with PWM signal to a pin controlling backlight.

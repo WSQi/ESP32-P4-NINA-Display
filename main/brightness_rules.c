@@ -93,8 +93,10 @@ bool br_config_parse(const char *json, br_config_t *out) {
     }
     c.stale_s = (uint16_t)obj_int(cJSON_GetObjectItemCaseSensitive(root, "stale_s"),
                                   300, 30, 3600);
+    /* A manual change always gets at least a minute of protection; 0 would let
+     * the scheduler fight the user immediately. */
     c.override_min = (uint16_t)obj_int(
-        cJSON_GetObjectItemCaseSensitive(root, "override_min"), 30, 0, 240);
+        cJSON_GetObjectItemCaseSensitive(root, "override_min"), 30, 1, 240);
 
     const cJSON *rules = cJSON_GetObjectItemCaseSensitive(root, "rules");
     if (cJSON_IsArray(rules)) {

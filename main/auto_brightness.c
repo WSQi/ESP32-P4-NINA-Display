@@ -14,15 +14,22 @@
 #include <time.h>
 
 #include "app_config.h"
+#include "bsp/display.h"
 #include "driver/ledc.h"
 #include "esp_timer.h"
 #include "ha_client.h"
 #include "sun_pos.h"
 #include "tasks.h"
 
-/* The square panel's historical curve floor; used whenever auto brightness is
- * disabled so manual brightness keeps its exact previous behaviour. */
-#define BACKLIGHT_LEGACY_FLOOR 47
+/* The panel's lowest safe actual duty (47% on the 4B square, 20/22% on the
+ * round panels). Below it the backlight switches off instead of dimming, so
+ * every path uses this floor: manual and automatic alike. */
+static int backlight_floor(void) {
+    int f = bsp_display_brightness_floor_pct();
+    if (f < 1) f = 1;
+    if (f > 99) f = 99;
+    return f;
+}
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -55,6 +62,9 @@ void auto_brightness_init(void) {
     if (s_init_done) return;
     br_config_t cfg;
     br_config_parse(app_config_get_brightness(), &cfg);
+    /* The hardware floor is authoritative; a blob carrying an older, lower
+     * minimum (4%) must not drive the backlight off. */
+    cfg.min_pct = (uint8_t)backlight_floor();
     portENTER_CRITICAL(&s_mux);
     s_cfg = cfg;
     s_init_done = true;
@@ -69,6 +79,7 @@ void auto_brightness_init(void) {
 void auto_brightness_reload(void) {
     br_config_t cfg;
     br_config_parse(app_config_get_brightness(), &cfg);
+    cfg.min_pct = (uint8_t)backlight_floor();
     portENTER_CRITICAL(&s_mux);
     s_cfg = cfg;
     s_init_done = true;
@@ -90,12 +101,7 @@ void auto_brightness_reload(void) {
 }
 
 void nina_set_backlight(int level) {
-    br_config_t cfg;
-    cfg_copy(&cfg);
-
-    int floor = cfg.enabled ? cfg.min_pct : BACKLIGHT_LEGACY_FLOOR;
-    if (floor < 0) floor = 0;
-    if (floor > 47) floor = 47;
+    int floor = backlight_floor();
     if (level < 0) level = 0;
     if (level > 100) level = 100;
 
@@ -237,6 +243,10 @@ void auto_brightness_resume(void) {
 
 int auto_brightness_test_apply(void) {
     return evaluate(true);
+}
+
+int auto_brightness_hw_floor(void) {
+    return backlight_floor();
 }
 
 void auto_brightness_copy_config(br_config_t *out) {
