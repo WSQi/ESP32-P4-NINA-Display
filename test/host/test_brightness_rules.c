@@ -31,7 +31,7 @@ static void test_defaults(void)
     br_config_t c;
     br_config_defaults(&c);
     CHECK(!c.enabled);
-    CHECK(c.min_pct == 4);
+    CHECK(c.min_pct == 47);
     CHECK(c.default_level == 60);
     CHECK(c.rule_count == 0);
     CHECK(c.sensor[0] == '\0');
@@ -76,6 +76,12 @@ static void test_parse(void)
     /* bright <= dark is repared. */
     CHECK(br_config_parse("{\"dark_lux\":20,\"bright_lux\":10}", &d));
     CHECK(d.bright_lux > d.dark_lux);
+
+    /* The editable floor is clamped into 1..47. */
+    CHECK(br_config_parse("{\"min\":0}", &d));
+    CHECK(d.min_pct == 1);
+    CHECK(br_config_parse("{\"min\":80}", &d));
+    CHECK(d.min_pct == 47);
 
     /* A manual override window is never zero. */
     CHECK(br_config_parse("{\"override_min\":0}", &d));

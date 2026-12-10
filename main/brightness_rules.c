@@ -52,7 +52,7 @@ void br_config_defaults(br_config_t *c) {
     if (!c) return;
     memset(c, 0, sizeof(*c));
     c->enabled = false;
-    c->min_pct = 4;
+    c->min_pct = 47;   /* square 4B safe floor; round panels can lower it */
     c->default_level = 60;
     c->dark_lux = 8.0f;
     c->bright_lux = 40.0f;
@@ -74,7 +74,7 @@ bool br_config_parse(const char *json, br_config_t *out) {
 
     c.enabled = obj_bool(cJSON_GetObjectItemCaseSensitive(root, "enabled"), false);
     c.min_pct = (uint8_t)obj_int(cJSON_GetObjectItemCaseSensitive(root, "min"),
-                                 4, 0, 47);
+                                 47, 1, 47);
     c.default_level = (uint8_t)obj_int(
         cJSON_GetObjectItemCaseSensitive(root, "default"), 60, 0, 100);
 

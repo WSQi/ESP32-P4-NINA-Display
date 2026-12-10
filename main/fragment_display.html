@@ -76,7 +76,7 @@
               <input type="range" class="slider" id="brightness" min="0" max="100" value="80" oninput="setBrightness(this.value)">
               <span class="slider-val" id="brightness_val">80%</span>
             </div>
-            <div class="field-hint">Panel backlight level, separate from Text brightness above. 0% maps to this panel's hardware floor (47% actual on the square 4B) where the backlight is dimmest but still on; 100% is full brightness.</div>
+            <div class="field-hint">Panel backlight level, separate from Text brightness above. 0% maps to the minimum set under Automatic Brightness (47% actual by default on the square 4B); 100% is full brightness.</div>
           </div>
         </div>
         </div>
@@ -120,7 +120,7 @@
         <div class="help-popover"><div class="help-popover-title">Automatic Brightness</div>
           <p>Drives the panel backlight from a light sensor in Home Assistant, or from the sun's elevation at this device's configured location when no sensor is set (or the sensor is unavailable).</p>
           <p>Rules are evaluated once a minute. A rule matches when its time window and days apply and its ambient condition matches the current light level. The highest priority wins; with no match, the default level applies. Overnight windows wrap midnight, and the day mask applies to the start day.</p>
-          <p>Minimum backlight is the panel's hardware floor (47% on the square 4B, 20–22% on the round panels). Driving below it switches the backlight off rather than dimming, so rule levels 0–100 are mapped onto floor–100%. Rule level 0 is therefore the dimmest the backlight can safely go; screen sleep remains the only way to turn the panel off.</p>
+          <p>Minimum backlight is editable. 47% is the safe floor on the square 4B (20–22% on the round panels); lower values may work on your unit but the backlight can flicker or switch off — recover by raising the value from this web page, which keeps running. Rule levels 0–100 are mapped onto floor–100%, so rule level 0 is the dimmest setting. Screen sleep remains the only way to turn the panel fully off.</p>
           <p>A manual brightness change (this page, the on-device settings, MQTT or the control API) pauses automatic changes for the override window; "Resume auto" clears it.</p>
         </div>
         <div class="toggle-row">
@@ -155,9 +155,9 @@
           <div class="subsection-title">Levels</div>
           <div class="row stack-mobile">
             <div class="field">
-              <label class="field-label">Minimum backlight</label>
-              <input type="number" class="input" id="br_min" disabled>
-              <div class="field-hint">This panel's hardware floor. Below it the backlight switches off instead of dimming; rule levels 0–100 map onto floor–100%.</div>
+              <label class="field-label">Minimum backlight (actual %)</label>
+              <input type="number" class="input" id="br_min" min="1" max="47" step="1" value="47">
+              <div class="field-hint">47% is the safe floor on the square 4B (20–22% on round panels). Lower values are experimental: below roughly 46% actual the backlight can flicker or switch off. If the screen goes black, raise this from the web page. Rule levels 0–100 map onto this floor–100%.</div>
             </div>
             <div class="field">
               <label class="field-label">Default level (no rule)</label>
@@ -305,7 +305,7 @@
           });
           return {
             enabled: $("br_enabled") ? $("br_enabled").checked : false,
-            min: 0,   /* device replaces this with the panel's hardware floor */
+            min: brClampInt($("br_min") ? $("br_min").value : 47, 1, 47, 47),
             default: brClampInt($("br_default") ? $("br_default").value : 60, 0, 100, 60),
             sensor: $("br_sensor") ? $("br_sensor").value.trim() : "",
             dark_lux: $("br_dark_lux") ? Math.max(0, parseFloat($("br_dark_lux").value) || 0) : 8,
@@ -461,7 +461,7 @@
             sensorEl.addEventListener("focus", brLoadEntities);
             sensorEl.addEventListener("input", brTouch);
           }
-          ["br_enabled","br_dark_lux","br_bright_lux","br_override"].forEach(function(id){
+          ["br_enabled","br_min","br_dark_lux","br_bright_lux","br_override"].forEach(function(id){
             var el = $(id);
             if (el) { el.addEventListener("change", brTouch); el.addEventListener("input", brTouch); }
           });

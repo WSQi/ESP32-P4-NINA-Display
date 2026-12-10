@@ -60,11 +60,13 @@ static void state_publish(br_class_t cls, int rule, int level) {
 
 void auto_brightness_init(void) {
     if (s_init_done) return;
+    const char *blob = app_config_get_brightness();
+    bool have_blob = blob && blob[0] != '\0';
     br_config_t cfg;
-    br_config_parse(app_config_get_brightness(), &cfg);
-    /* The hardware floor is authoritative; a blob carrying an older, lower
-     * minimum (4%) must not drive the backlight off. */
-    cfg.min_pct = (uint8_t)backlight_floor();
+    br_config_parse(blob, &cfg);
+    /* First boot (no saved rules): start from the panel's safe floor. A saved
+     * blob keeps the user's chosen minimum, which the UI warns about. */
+    if (!have_blob) cfg.min_pct = (uint8_t)backlight_floor();
     portENTER_CRITICAL(&s_mux);
     s_cfg = cfg;
     s_init_done = true;
@@ -77,9 +79,11 @@ void auto_brightness_init(void) {
 }
 
 void auto_brightness_reload(void) {
+    const char *blob = app_config_get_brightness();
+    bool have_blob = blob && blob[0] != '\0';
     br_config_t cfg;
-    br_config_parse(app_config_get_brightness(), &cfg);
-    cfg.min_pct = (uint8_t)backlight_floor();
+    br_config_parse(blob, &cfg);
+    if (!have_blob) cfg.min_pct = (uint8_t)backlight_floor();
     portENTER_CRITICAL(&s_mux);
     s_cfg = cfg;
     s_init_done = true;
@@ -97,11 +101,18 @@ void auto_brightness_reload(void) {
         s_last_eval_ms = 0;
         /* Apply the newly saved rules immediately; the user just saved them. */
         auto_brightness_test_apply();
+    } else {
+        /* Auto is off but the editable floor may have changed: re-apply the
+         * saved manual brightness through the new floor so the effect is live. */
+        nina_set_backlight(app_config_get()->brightness);
     }
 }
 
 void nina_set_backlight(int level) {
-    int floor = backlight_floor();
+    br_config_t cfg;
+    cfg_copy(&cfg);
+    int floor = cfg.min_pct;
+    if (floor < 1 || floor > 47) floor = backlight_floor();
     if (level < 0) level = 0;
     if (level > 100) level = 100;
 
