@@ -113,9 +113,13 @@
         .br-days input{width:14px;height:14px}
         .br-rule .br-del{margin-left:auto;padding:4px 10px;font-size:.75rem}
         #br_status{line-height:1.5}
+        #br_card.br-loading .field,
+        #br_card.br-loading .subsection,
+        #br_card.br-loading .toggle-row,
+        #br_card.br-loading .row{opacity:.55;pointer-events:none}
       </style>
 
-      <div class="card">
+      <div class="card" id="br_card">
         <div class="card-title"><span class="card-title-label">Automatic Brightness <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Automatic Brightness</div>
           <p>Drives the panel backlight from a light sensor in Home Assistant, or from the sun's elevation at this device's configured location when no sensor is set (or the sensor is unavailable).</p>
@@ -183,6 +187,7 @@
         </div>
 
         <div class="row stack-mobile" style="margin-top:16px;align-items:center">
+          <button type="button" class="btn btn-primary" onclick="brSaveNow()">Save brightness</button>
           <button type="button" class="btn btn-outline" onclick="brTestNow()">Test now</button>
           <button type="button" class="btn btn-outline" onclick="brResume()">Resume auto</button>
           <span class="field-hint" id="br_status">Loading…</span>
@@ -329,6 +334,8 @@
         }
 
         function brLoad(){
+          var card = $("br_card");
+          if (card) card.classList.add("br-loading");
           return fetch("/api/brightness-config", {cache:"no-store"})
             .then(function(r){ if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
             .then(function(j){
@@ -336,10 +343,12 @@
               brFill(brCfg);
               brStored = JSON.stringify(brCollectConfig());
               brLoaded = true;
+              if (card) card.classList.remove("br-loading");
               brStatusRefresh();
             })
             .catch(function(e){
               brLoaded = false;
+              if (card) card.classList.remove("br-loading");
               if ($("br_status")) $("br_status").textContent = "Could not load brightness rules: " + e.message;
             });
         }
@@ -376,6 +385,21 @@
             brStatusRefresh();
           } catch (e) {}
           return Promise.resolve();
+        }
+
+        function brSaveNow(){
+          if (!brLoaded) {
+            if (window.showToast) window.showToast("Brightness rules are still loading — try again in a moment", "error");
+            return;
+          }
+          var p = brCollectAndSave();
+          if (!p) {
+            if (window.showToast) window.showToast("No brightness changes to save", "success");
+            return;
+          }
+          p.catch(function(e){
+            if (window.showToast) window.showToast("Brightness save failed: " + e.message, "error");
+          });
         }
 
         function brStatusText(s){
@@ -476,6 +500,7 @@
         window.brAddRule = brAddRule;
         window.brAddPreset = brAddPreset;
         window.brRemoveRule = brRemoveRule;
+        window.brSaveNow = brSaveNow;
         window.brTestNow = brTestNow;
         window.brResume = brResume;
         window.brDefaultSlider = brDefaultSlider;
