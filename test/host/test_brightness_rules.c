@@ -81,7 +81,9 @@ static void test_parse(void)
     CHECK(br_config_parse("{\"min\":0}", &d));
     CHECK(d.min_pct == 1);
     CHECK(br_config_parse("{\"min\":80}", &d));
-    CHECK(d.min_pct == 47);
+    CHECK(d.min_pct == 80);
+    CHECK(br_config_parse("{\"min\":120}", &d));
+    CHECK(d.min_pct == 100);
 
     /* A manual override window is never zero. */
     CHECK(br_config_parse("{\"override_min\":0}", &d));

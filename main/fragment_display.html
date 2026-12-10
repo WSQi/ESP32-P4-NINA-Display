@@ -160,8 +160,8 @@
           <div class="row stack-mobile">
             <div class="field">
               <label class="field-label">Minimum backlight (actual %)</label>
-              <input type="number" class="input" id="br_min" min="1" max="47" step="1" value="47">
-              <div class="field-hint">47% is the safe floor on the square 4B (20–22% on round panels). Lower values are experimental: below roughly 46% actual the backlight can flicker or switch off. If the screen goes black, raise this from the web page. Rule levels 0–100 map onto this floor–100%.</div>
+              <input type="number" class="input" id="br_min" min="1" max="100" step="1" value="47">
+              <div class="field-hint">47% is the safe floor on the square 4B (20–22% on round panels). Lower values are experimental: below roughly 46% actual the backlight can flicker or switch off. Values above 47% simply raise the dimmest level. If the screen goes black, raise this from the web page. Rule levels 0–100 map onto this floor–100%.</div>
             </div>
             <div class="field">
               <label class="field-label">Default level (no rule)</label>
@@ -187,10 +187,10 @@
         </div>
 
         <div class="row stack-mobile" style="margin-top:16px;align-items:center">
-          <button type="button" class="btn btn-primary" onclick="brSaveNow()">Save brightness</button>
           <button type="button" class="btn btn-outline" onclick="brTestNow()">Test now</button>
           <button type="button" class="btn btn-outline" onclick="brResume()">Resume auto</button>
           <span class="field-hint" id="br_status">Loading…</span>
+          <span class="field-hint">Rule and floor changes are stored with the main Save button.</span>
         </div>
       </div>
 
@@ -310,7 +310,7 @@
           });
           return {
             enabled: $("br_enabled") ? $("br_enabled").checked : false,
-            min: brClampInt($("br_min") ? $("br_min").value : 47, 1, 47, 47),
+            min: brClampInt($("br_min") ? $("br_min").value : 47, 1, 100, 47),
             default: brClampInt($("br_default") ? $("br_default").value : 60, 0, 100, 60),
             sensor: $("br_sensor") ? $("br_sensor").value.trim() : "",
             dark_lux: $("br_dark_lux") ? Math.max(0, parseFloat($("br_dark_lux").value) || 0) : 8,
@@ -385,21 +385,6 @@
             brStatusRefresh();
           } catch (e) {}
           return Promise.resolve();
-        }
-
-        function brSaveNow(){
-          if (!brLoaded) {
-            if (window.showToast) window.showToast("Brightness rules are still loading — try again in a moment", "error");
-            return;
-          }
-          var p = brCollectAndSave();
-          if (!p) {
-            if (window.showToast) window.showToast("No brightness changes to save", "success");
-            return;
-          }
-          p.catch(function(e){
-            if (window.showToast) window.showToast("Brightness save failed: " + e.message, "error");
-          });
         }
 
         function brStatusText(s){
@@ -500,7 +485,6 @@
         window.brAddRule = brAddRule;
         window.brAddPreset = brAddPreset;
         window.brRemoveRule = brRemoveRule;
-        window.brSaveNow = brSaveNow;
         window.brTestNow = brTestNow;
         window.brResume = brResume;
         window.brDefaultSlider = brDefaultSlider;

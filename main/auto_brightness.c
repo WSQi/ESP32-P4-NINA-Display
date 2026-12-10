@@ -112,7 +112,8 @@ void nina_set_backlight(int level) {
     br_config_t cfg;
     cfg_copy(&cfg);
     int floor = cfg.min_pct;
-    if (floor < 1 || floor > 47) floor = backlight_floor();
+    if (floor < 1) floor = backlight_floor();
+    if (floor > 100) floor = 100;
     if (level < 0) level = 0;
     if (level > 100) level = 100;
 

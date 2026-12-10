@@ -74,7 +74,7 @@ bool br_config_parse(const char *json, br_config_t *out) {
 
     c.enabled = obj_bool(cJSON_GetObjectItemCaseSensitive(root, "enabled"), false);
     c.min_pct = (uint8_t)obj_int(cJSON_GetObjectItemCaseSensitive(root, "min"),
-                                 47, 1, 47);
+                                 47, 1, 100);
     c.default_level = (uint8_t)obj_int(
         cJSON_GetObjectItemCaseSensitive(root, "default"), 60, 0, 100);
 
@@ -247,6 +247,6 @@ int br_apply_floor(const br_config_t *c, int level) {
     if (level > 100) level = 100;
     int floor = c->min_pct;
     if (floor < 0) floor = 0;
-    if (floor > 99) floor = 99;
+    if (floor > 100) floor = 100;
     return floor + (level * (100 - floor)) / 100;
 }

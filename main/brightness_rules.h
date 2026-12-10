@@ -57,7 +57,7 @@ typedef struct {
 
 typedef struct {
     bool     enabled;
-    uint8_t  min_pct;      /* actual backlight floor, 0..47 */
+    uint8_t  min_pct;      /* actual backlight floor, 1..100 */
     uint8_t  default_level;/* 0..100 user scale */
     char     sensor[BR_ENTITY_LEN];  /* HA entity id; "" = solar only */
     float    dark_lux;     /* below this = dark */
