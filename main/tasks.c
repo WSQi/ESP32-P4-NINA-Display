@@ -21,6 +21,7 @@
 #include "app_config.h"
 #include "screen_geom.h"
 #include "mqtt_ha.h"
+#include "auto_brightness.h"
 #include "ui/nina_dashboard.h"
 #include "ui/nina_dashboard_internal.h"
 #include "ui/nina_layout_alt.h"
@@ -2913,6 +2914,9 @@ main_loop:
          * from on_page_changed) produces a resolve within one cycle. */
         nav_arbiter_resolve(esp_timer_get_time() / 1000);
 
+        /* ── Automatic brightness: time/sensor rules own the backlight ── */
+        auto_brightness_tick();
+
         /* ── Screen sleep: turn off backlight when idle ── */
         {
             app_config_t *sl_cfg = app_config_get();
@@ -2928,7 +2932,7 @@ main_loop:
                     lvgl_port_resume();
                     lv_obj_invalidate(lv_scr_act());
                     lvgl_port_unlock();
-                    bsp_display_brightness_set(sl_cfg->brightness);
+                    nina_wake_backlight();
                     screen_asleep = false;
                     screen_touch_wake = false;
                     all_disconnected_since_ms = now_ms;  /* restart sleep timer */
@@ -3002,7 +3006,7 @@ main_loop:
                     lvgl_port_resume();
                     lv_obj_invalidate(lv_scr_act());
                     lvgl_port_unlock();
-                    bsp_display_brightness_set(sl_cfg->brightness);
+                    nina_wake_backlight();
                     screen_asleep = false;
                     /* Wake poll tasks so they resume full polling + WS reconnect */
                     for (int i = 0; i < instance_count; i++)
@@ -3083,7 +3087,7 @@ main_loop:
                 lvgl_port_resume();
                 lv_obj_invalidate(lv_scr_act());
                 lvgl_port_unlock();
-                bsp_display_brightness_set(sl_cfg->brightness);
+                nina_wake_backlight();
                 screen_asleep = false;
                 all_disconnected_since_ms = 0;
                 spotify_idle_since_ms = 0;

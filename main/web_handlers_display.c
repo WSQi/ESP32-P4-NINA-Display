@@ -3,6 +3,7 @@
 #include "nina_allsky.h"
 #include "nina_connection.h"
 #include "tasks.h"
+#include "auto_brightness.h"
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
 #include "display_defs.h"
@@ -34,7 +35,8 @@
 // Trigger hardware side effects when config fields change
 void config_trigger_side_effects(const app_config_t *old_cfg, const app_config_t *new_cfg) {
     if (new_cfg->brightness != old_cfg->brightness) {
-        bsp_display_brightness_set(new_cfg->brightness);
+        nina_set_backlight(new_cfg->brightness);
+        auto_brightness_note_manual();
     }
     if (new_cfg->theme_index != old_cfg->theme_index ||
         new_cfg->color_brightness != old_cfg->color_brightness ||
@@ -386,7 +388,8 @@ static void disp_set_brightness(app_config_t *cfg, int v) { cfg->brightness = v;
 static void disp_after_brightness(const app_config_t *cfg, int v)
 {
     (void)cfg;
-    bsp_display_brightness_set(v);
+    nina_set_backlight(v);
+    auto_brightness_note_manual();
     ESP_LOGI(TAG, "Brightness set to %d%%", v);
     mqtt_ha_publish_state();
 }

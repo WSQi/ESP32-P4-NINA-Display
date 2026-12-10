@@ -2744,7 +2744,7 @@
        is surfaced rather than silently dropped. */
     function savePageFragments(){
       var jobs=[];
-      [window.jdCollectAndSave,window.haCollectAndSave].forEach(function(hook){
+      [window.jdCollectAndSave,window.haCollectAndSave,window.brCollectAndSave].forEach(function(hook){
         if(typeof hook!=='function') return;
         var p=hook();
         if(p) jobs.push(p);
@@ -2757,7 +2757,7 @@
        showing them. Each fragment puts its own last-stored config back. */
     function revertPageFragments(){
       var jobs=[];
-      [window.jdRevertPreview,window.haRevertPreview].forEach(function(hook){
+      [window.jdRevertPreview,window.haRevertPreview,window.brRevert].forEach(function(hook){
         if(typeof hook!=='function') return;
         var p=hook(false);
         if(p) jobs.push(p);
@@ -4397,7 +4397,7 @@
        vs last loaded/stored) that this shell polls here; their edit paths call
        checkDirty() through their render funnel. */
     function pageFragmentsDirty(){
-      return [window.jdIsDirty,window.haIsDirty].some(function(h){
+      return [window.jdIsDirty,window.haIsDirty,window.brIsDirty].some(function(h){
         if(typeof h!=='function') return false;
         try{ return !!h(); }catch(e){ return false; }
       });

@@ -50,6 +50,8 @@ static void deferred_save_task(void *arg);
 #define TILES_CACHE_BYTES 6144
 static char *s_json_tiles_cache = NULL;   /* PSRAM, allocated once, never freed */
 static char *s_ha_tiles_cache   = NULL;   /* PSRAM, allocated once, never freed */
+/* Automatic-brightness rules blob ("bright_cfg"), same lifetime contract. */
+static char *s_brightness_cache = NULL;   /* PSRAM, allocated once, never freed */
 
 // ── Cached parsed JSON trees for hot-path lookups ──
 // Invalidated on config save. NULL = needs re-parse on next access.
@@ -88,11 +90,17 @@ static void tiles_caches_alloc(void) {
     if (!s_ha_tiles_cache) {
         s_ha_tiles_cache = heap_caps_malloc(TILES_CACHE_BYTES, MALLOC_CAP_SPIRAM);
     }
+    if (!s_brightness_cache) {
+        s_brightness_cache = heap_caps_malloc(BRIGHTNESS_CONFIG_MAX, MALLOC_CAP_SPIRAM);
+    }
     if (s_json_tiles_cache) {
         s_json_tiles_cache[0] = '\0';
     }
     if (s_ha_tiles_cache) {
         s_ha_tiles_cache[0] = '\0';
+    }
+    if (s_brightness_cache) {
+        s_brightness_cache[0] = '\0';
     }
     /* On alloc failure the pointer stays NULL; getters return "". */
 }
@@ -109,6 +117,19 @@ static void tiles_cache_load_key(nvs_handle_t h, const char *key, char *cache) {
         cache[0] = '\0';
     }
     cache[TILES_CACHE_BYTES - 1] = '\0';   /* defensive */
+}
+
+/* Brightness blob has its own (smaller) buffer length. */
+static void brightness_cache_load_key(nvs_handle_t h, const char *key, char *cache) {
+    if (!cache) {
+        return;
+    }
+    size_t len = BRIGHTNESS_CONFIG_MAX;
+    esp_err_t e = nvs_get_str(h, key, cache, &len);
+    if (e != ESP_OK) {
+        cache[0] = '\0';
+    }
+    cache[BRIGHTNESS_CONFIG_MAX - 1] = '\0';
 }
 
 const char *app_config_get_json_tiles(void) {
@@ -169,6 +190,52 @@ esp_err_t app_config_set_json_tiles_ram(const char *s) {
 
 esp_err_t app_config_set_ha_tiles_ram(const char *s) {
     return tiles_set(NULL, &s_ha_tiles_cache, s);
+}
+
+const char *app_config_get_brightness(void) {
+    return s_brightness_cache ? s_brightness_cache : "";
+}
+
+/* Same semantics as tiles_set(), with the brightness blob's own length. */
+static esp_err_t brightness_set(const char *key, const char *s) {
+    if (!s) {
+        s = "";
+    }
+    if (!s_brightness_cache) {
+        /* The cache alloc happens in app_config_init; a setter reached before
+         * that must not drop the value silently. */
+        s_brightness_cache = heap_caps_malloc(BRIGHTNESS_CONFIG_MAX,
+                                              MALLOC_CAP_SPIRAM);
+        if (!s_brightness_cache) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    xSemaphoreTake(s_config_mutex, portMAX_DELAY);
+    strlcpy(s_brightness_cache, s, BRIGHTNESS_CONFIG_MAX);
+
+    esp_err_t err = ESP_OK;
+    if (key != NULL) {
+        nvs_handle_t h;
+        err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
+        if (err == ESP_OK) {
+            err = nvs_set_str(h, key, s_brightness_cache);
+            if (err == ESP_OK) {
+                nvs_commit(h);
+            }
+            nvs_close(h);
+        }
+    }
+    xSemaphoreGive(s_config_mutex);
+    return err;
+}
+
+esp_err_t app_config_set_brightness(const char *s) {
+    return brightness_set("bright_cfg", s);
+}
+
+esp_err_t app_config_set_brightness_ram(const char *s) {
+    return brightness_set(NULL, s);
 }
 
 // Default RMS thresholds: good <= 0.5", ok <= 1.0", bad > 1.0" - DIMMED for Night Vision
@@ -5368,6 +5435,7 @@ void app_config_init(void) {
     if (!tiles_loaded) {
         tiles_cache_load_key(handle, "json_tiles", s_json_tiles_cache);
         tiles_cache_load_key(handle, "ha_tiles",   s_ha_tiles_cache);
+        brightness_cache_load_key(handle, "bright_cfg", s_brightness_cache);
     }
     /* Per-NINA-profile stores: no migration ever writes them, so always load. */
     prof_caches_load(handle);
@@ -5548,6 +5616,7 @@ esp_err_t app_config_revert(void) {
         if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
             tiles_cache_load_key(h, "json_tiles", s_json_tiles_cache);
             tiles_cache_load_key(h, "ha_tiles",   s_ha_tiles_cache);
+            brightness_cache_load_key(h, "bright_cfg", s_brightness_cache);
             nvs_close(h);
         }
     }

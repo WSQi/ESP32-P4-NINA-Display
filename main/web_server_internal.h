@@ -206,6 +206,13 @@ esp_err_t json_config_post_handler(httpd_req_t *req);
 esp_err_t json_proxy_get_handler(httpd_req_t *req);
 esp_err_t ha_config_get_handler(httpd_req_t *req);
 esp_err_t ha_config_post_handler(httpd_req_t *req);
+
+/* Automatic-brightness rules + runtime status (web_handlers_brightness.c) */
+esp_err_t brightness_config_get_handler(httpd_req_t *req);
+esp_err_t brightness_config_post_handler(httpd_req_t *req);
+esp_err_t brightness_auto_get_handler(httpd_req_t *req);
+esp_err_t brightness_auto_test_post_handler(httpd_req_t *req);
+esp_err_t brightness_auto_resume_post_handler(httpd_req_t *req);
 esp_err_t ha_probe_get_handler(httpd_req_t *req);
 esp_err_t ha_test_get_handler(httpd_req_t *req);
 esp_err_t ha_entities_get_handler(httpd_req_t *req);

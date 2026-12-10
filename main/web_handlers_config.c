@@ -1,5 +1,6 @@
 #include "web_server_internal.h"
 #include "mqtt_ha.h"
+#include "auto_brightness.h"
 #include "http_fetch.h"                 /* http_fetch_text — /api/config/pull proxy */
 #include <string.h>
 #include <strings.h>                    /* strncasecmp */
@@ -570,6 +571,7 @@ static const backup_field_t s_backup_fields[] = {
     {"ha_token",               "Home Assistant Token",     "Nodes & Data", true,  false, true},
     {"ha_update_interval_s",   "Home Assistant Interval",  "Nodes & Data", false, false},
     {"ha_tiles_config",        "Home Assistant Tiles",     "Nodes & Data", false, true},
+    {"brightness_config",      "Automatic Brightness Rules", "Display",     false, true},
 
     /* OctoPrint 3D Printer page. Unlike the JSON/HA scalars above, all eight
      * of these ARE SETTINGS_TABLE rows, so serialize_config_to_json() emits them
@@ -1272,6 +1274,7 @@ static bool validate_config_fields(cJSON *root, httpd_req_t *req)
         !validate_string_len(root, "ha_base_url", sizeof(((app_config_t *)0)->ha_base_url)) ||
         !validate_string_len(root, "ha_token", sizeof(((app_config_t *)0)->ha_token)) ||
         !validate_string_len(root, "ha_tiles_config", HA_TILES_CONFIG_MAX) ||
+        !validate_string_len(root, "brightness_config", BRIGHTNESS_CONFIG_MAX) ||
         /* OctoPrint page fields. Unlike the JSON/HA block above these DO arrive
          * in the main config POST body (they are SETTINGS_TABLE rows), so this
          * length gate runs on the normal save path as well as on restore. */
@@ -1985,6 +1988,7 @@ esp_err_t backup_get_handler(httpd_req_t *req)
     cJSON_AddStringToObject(full_config, "ha_token",               cfg->ha_token);
     cJSON_AddNumberToObject(full_config, "ha_update_interval_s",   cfg->ha_update_interval_s);
     cJSON_AddStringToObject(full_config, "ha_tiles_config",        app_config_get_ha_tiles());
+    cJSON_AddStringToObject(full_config, "brightness_config",      app_config_get_brightness());
     cJSON_AddStringToObject(full_config, "nina_profile_sets_1",    app_config_get_profile_sets(0));
     cJSON_AddStringToObject(full_config, "nina_profile_sets_2",    app_config_get_profile_sets(1));
     cJSON_AddStringToObject(full_config, "nina_profile_sets_3",    app_config_get_profile_sets(2));
@@ -2129,6 +2133,7 @@ esp_err_t restore_post_handler(httpd_req_t *req)
             cJSON_AddStringToObject(current_json, "ha_token",               live->ha_token);
             cJSON_AddNumberToObject(current_json, "ha_update_interval_s",   live->ha_update_interval_s);
             cJSON_AddStringToObject(current_json, "ha_tiles_config",        app_config_get_ha_tiles());
+            cJSON_AddStringToObject(current_json, "brightness_config",      app_config_get_brightness());
             cJSON_AddStringToObject(current_json, "nina_profile_sets_1",    app_config_get_profile_sets(0));
             cJSON_AddStringToObject(current_json, "nina_profile_sets_2",    app_config_get_profile_sets(1));
             cJSON_AddStringToObject(current_json, "nina_profile_sets_3",    app_config_get_profile_sets(2));
@@ -2339,6 +2344,12 @@ esp_err_t restore_post_handler(httpd_req_t *req)
                 }
                 esp_err_t te = app_config_set_ha_tiles(ht->valuestring);
                 if (te != ESP_OK) ESP_LOGW(TAG, "restore: ha tiles persist failed: %s", esp_err_to_name(te));
+            }
+            cJSON *br = cJSON_GetObjectItem(merged, "brightness_config");
+            if (cJSON_IsString(br) && br->valuestring && br->valuestring[0]) {
+                esp_err_t te = app_config_set_brightness(br->valuestring);
+                if (te != ESP_OK) ESP_LOGW(TAG, "restore: brightness rules persist failed: %s", esp_err_to_name(te));
+                auto_brightness_reload();
             }
 
             for (int n = 0; n < 3; n++) {

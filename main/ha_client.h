@@ -202,6 +202,17 @@ int ha_client_copy_local_media(ha_local_media_t *out, int max_count);
 uint32_t ha_client_local_media_gen(void);
 
 /**
+ * Automatic-brightness light sensor: the scheduler registers one HA entity and
+ * asks for a sample each minute. The poll task fetches it on its keep-alive
+ * connection (even during a short burst while no HA page is visible) and
+ * publishes the numeric state lock-free. A non-numeric/unavailable state is
+ * published as invalid so the caller falls back to solar elevation.
+ */
+void ha_client_set_watch_entity(const char *entity_id);
+void ha_client_request_watch(void);
+void ha_client_get_watch(float *lux, int64_t *sample_ms, bool *valid);
+
+/**
  * Drain queued service calls and POST each to
  * {base}/api/services/<domain>/<service>. Runs on the poll task only.
  * Returns the number of calls successfully delivered.

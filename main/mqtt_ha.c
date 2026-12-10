@@ -1,6 +1,7 @@
 #include "mqtt_ha.h"
 #include "build_version.h"
 #include "app_config.h"
+#include "auto_brightness.h"
 #include "mqtt_client.h"
 #include "net_trace.h"
 #include "esp_log.h"
@@ -375,7 +376,8 @@ void mqtt_ha_process_pending(void)
             /* Apply backlight live unless screen-sleep owns it. The backlight set
              * is config-independent and works without any config write. */
             if (!screen_asleep) {
-                bsp_display_brightness_set(newv);
+                nina_set_backlight(newv);
+                auto_brightness_note_manual();
                 ESP_LOGI(TAG, "Screen brightness set to %d%% via MQTT (live, not saved)", newv);
             } else {
                 ESP_LOGI(TAG, "Screen brightness %d%% via MQTT ignored (display sleeping, live-only)", newv);

@@ -12,7 +12,8 @@
 #include "bsp/display.h"
 #include "display_defs.h"           /* LVGL_LOCK_TIMEOUT_MS */
 #include "lvgl.h"
-#include "mqtt_ha.h"               /* mqtt_ha_publish_state */
+#include "mqtt_ha.h"
+#include "auto_brightness.h"               /* mqtt_ha_publish_state */
 #include "ui/themes.h"              /* themes_get_count, themes_get */
 #include "ui/nina_dashboard.h"      /* nina_dashboard_apply_theme, get_active_page */
 #include "ui/nina_image_page.h"     /* image_page_config_apply_live */
@@ -146,7 +147,8 @@ static void set_toast_duration_s(const control_item_t *it, app_config_t *c, int 
 static void apply_brightness(const app_config_t *prev, const app_config_t *cur)
 {
     (void)prev;
-    bsp_display_brightness_set(cur->brightness);
+    nina_set_backlight(cur->brightness);
+    auto_brightness_note_manual();
     mqtt_ha_publish_state();
 }
 

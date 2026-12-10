@@ -22,6 +22,7 @@
 #include "nina_dashboard_internal.h"   /* SYSINFO_PAGE_IDX, page_count, total_page_count */
 #include "page_registry.h"             /* Home Page roller options + page_ref_navigate */
 #include "app_config.h"
+#include "auto_brightness.h"
 #include "themes.h"
 #include "ui_helpers.h"
 #include "ui_styles.h"
@@ -837,7 +838,8 @@ static void bl_slider_cb(lv_event_t *e)
         return;
     }
     int v = lv_slider_get_value(s_bl_slider);
-    bsp_display_brightness_set(v);
+    nina_set_backlight(v);
+    auto_brightness_note_manual();
     if (s_bl_val) {
         lv_label_set_text_fmt(s_bl_val, "%d%%", v);
     }
@@ -857,7 +859,8 @@ static void bl_step_cb(lv_event_t *e)
     if (s_bl_slider) {
         lv_slider_set_value(s_bl_slider, v, LV_ANIM_OFF);
     }
-    bsp_display_brightness_set(v);
+    nina_set_backlight(v);
+    auto_brightness_note_manual();
     if (s_bl_val) {
         lv_label_set_text_fmt(s_bl_val, "%d%%", v);
     }

@@ -24,6 +24,7 @@
 #include "ui/nina_safety.h"
 #include "ui/nina_session_stats.h"
 #include "app_config.h"
+#include "auto_brightness.h"
 #include "axi_qos.h"
 #include "log_capture.h"
 #include "web_server.h"
@@ -936,7 +937,8 @@ void app_main(void)
         cfg.lvgl_port_cfg.task_stack = 10240; /* Default 7168 is too tight for settings page */
         (void)bsp_display_start_with_config(&cfg);
         bsp_display_backlight_on();
-        bsp_display_brightness_set(app_config_get()->brightness);
+        auto_brightness_init();
+        nina_set_backlight(app_config_get()->brightness);
         /* bsp_display_started() rather than the return value: a GT911 failure
          * returns NULL with the panel and LVGL already running, and that is a
          * screen the rollback guard should count. */

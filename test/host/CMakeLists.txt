@@ -461,3 +461,14 @@ add_nina_host_test(test_spotify_presence_state
         ${NINA_REPO_ROOT}/main/spotify_presence.c
         ${NINA_REPO_ROOT}/main/spotify_presence_logic.c
 )
+
+# ---------------------------------------------------------------------------
+# test_brightness_rules -- pure automatic-brightness rule model
+# (main/brightness_rules.c): parsing, time/day windows including overnight
+# wrap, ambient gating, priority and the actual-duty floor mapping.
+# ---------------------------------------------------------------------------
+add_nina_host_test(test_brightness_rules
+    SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_brightness_rules.c
+        ${NINA_REPO_ROOT}/main/brightness_rules.c
+)

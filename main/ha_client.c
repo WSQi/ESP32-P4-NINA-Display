@@ -23,6 +23,7 @@
 #include <string.h>
 #include <strings.h>   /* strncasecmp / strcasecmp */
 #include <stdlib.h>
+#include <math.h>
 #include <stdatomic.h>
 
 static const char *TAG = "ha_client";
@@ -100,6 +101,17 @@ static volatile bool s_local_media_request = false;
 static ha_local_media_t s_local_pub[HA_LOCAL_MEDIA_MAX];
 static volatile uint8_t  s_local_pub_count = 0;
 static volatile uint32_t s_local_pub_gen = 0;
+
+/* One automatic-brightness light-sensor entity, fetched by the poll task on
+ * request. Same lock-free contract as the local-device mirror above: the UI
+ * task only reads the published sample, never the HA data mutex. */
+#define HA_WATCH_ENTITY_LEN 96
+static portMUX_TYPE s_watch_mux = portMUX_INITIALIZER_UNLOCKED;
+static char    s_watch_entity[HA_WATCH_ENTITY_LEN];
+static float   s_watch_lux = 0.0f;
+static int64_t s_watch_ms = 0;
+static bool    s_watch_valid = false;
+static volatile bool s_watch_request = false;
 
 /* Forward declarations (prototype-before-use under -Werror). */
 static void   conn_teardown_if_page_left(void);
@@ -718,6 +730,42 @@ void ha_client_poll(const char *base_url, const char *token,
         s_local_pub_gen++;
     }
 
+    /* Automatic-brightness light sensor: one tiny fetch on the shared slot. */
+    if (s_watch_request) {
+        s_watch_request = false;
+        char watch_entity[HA_WATCH_ENTITY_LEN];
+        portENTER_CRITICAL(&s_watch_mux);
+        snprintf(watch_entity, sizeof(watch_entity), "%s", s_watch_entity);
+        portEXIT_CRITICAL(&s_watch_mux);
+
+        if (watch_entity[0] != '\0') {
+            cJSON *ej = fetch_entity_core(base_url, token, watch_entity, s_conn);
+            float lux = 0.0f;
+            bool valid = false;
+            if (ej) {
+                const cJSON *st = cJSON_GetObjectItemCaseSensitive(ej, "state");
+                if (cJSON_IsString(st) && st->valuestring) {
+                    char *end = NULL;
+                    float v = strtof(st->valuestring, &end);
+                    while (end && (*end == ' ' || *end == '\t')) end++;
+                    if (end && end != st->valuestring && *end == '\0' &&
+                        isfinite(v)) {
+                        lux = v;
+                        valid = true;
+                    }
+                }
+                cJSON_Delete(ej);
+            }
+            portENTER_CRITICAL(&s_watch_mux);
+            s_watch_lux = lux;
+            s_watch_valid = valid;
+            s_watch_ms = esp_timer_get_time() / 1000;
+            portEXIT_CRITICAL(&s_watch_mux);
+            ESP_LOGD(TAG, "HA watch %s: %.1f lux (valid=%d)",
+                     watch_entity, lux, (int)valid);
+        }
+    }
+
     conn_teardown_if_page_left();
     if (s_conn_mux) {
         xSemaphoreGive(s_conn_mux);
@@ -836,6 +884,34 @@ int ha_client_copy_local_media(ha_local_media_t *out, int max_count) {
 
 uint32_t ha_client_local_media_gen(void) {
     return s_local_pub_gen;
+}
+
+void ha_client_set_watch_entity(const char *entity_id) {
+    portENTER_CRITICAL(&s_watch_mux);
+    snprintf(s_watch_entity, sizeof(s_watch_entity), "%s",
+             entity_id ? entity_id : "");
+    s_watch_lux = 0.0f;
+    s_watch_ms = 0;
+    s_watch_valid = false;
+    portEXIT_CRITICAL(&s_watch_mux);
+    s_watch_request = (entity_id && entity_id[0]);
+}
+
+void ha_client_request_watch(void) {
+    portENTER_CRITICAL(&s_watch_mux);
+    bool have = s_watch_entity[0] != '\0';
+    portEXIT_CRITICAL(&s_watch_mux);
+    if (have) {
+        s_watch_request = true;
+    }
+}
+
+void ha_client_get_watch(float *lux, int64_t *sample_ms, bool *valid) {
+    portENTER_CRITICAL(&s_watch_mux);
+    if (lux) *lux = s_watch_lux;
+    if (sample_ms) *sample_ms = s_watch_ms;
+    if (valid) *valid = s_watch_valid;
+    portEXIT_CRITICAL(&s_watch_mux);
 }
 
 static bool call_service_core(const char *base_url, const char *token,

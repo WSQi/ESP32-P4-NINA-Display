@@ -96,6 +96,7 @@ extern "C" {
  * removed struct field. Value length includes the terminating NUL. */
 #define JSON_TILES_CONFIG_MAX 6144   /* max bytes (incl NUL) for the "json_tiles" NVS value */
 #define HA_TILES_CONFIG_MAX   6144   /* max bytes (incl NUL) for the "ha_tiles"  NVS value */
+#define BRIGHTNESS_CONFIG_MAX 3072   /* max bytes (incl NUL) for the "bright_cfg" NVS value */
 
 #define WIDGET_STYLE_COUNT 13
 
@@ -7880,6 +7881,14 @@ const char *app_config_get_json_tiles(void);
 const char *app_config_get_ha_tiles(void);
 esp_err_t   app_config_set_json_tiles(const char *s);
 esp_err_t   app_config_set_ha_tiles(const char *s);
+
+/* Automatic-brightness rule blob: dedicated NVS key "bright_cfg", same
+ * lifetime/cache contract as the tiles accessors above. Holds the enabled
+ * flag, light-sensor entity, thresholds, backlight floor, default level and
+ * the rule list as canonical JSON produced by /api/brightness-config. */
+const char *app_config_get_brightness(void);
+esp_err_t   app_config_set_brightness(const char *s);
+esp_err_t   app_config_set_brightness_ram(const char *s);
 
 /* Preview (RAM-only) variants: identical to the setters above but SKIP the NVS
  * write, so the live page picks up the new tiles while the saved value is left

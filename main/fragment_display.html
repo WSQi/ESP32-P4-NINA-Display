@@ -98,3 +98,387 @@
         </div>
         </div>
       </div>
+
+      <style>
+        .br-rule{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;
+          padding:10px 12px;border:1px solid rgba(255,255,255,.09);
+          border-radius:10px;background:rgba(255,255,255,.025);margin-bottom:8px}
+        .br-rule label{display:inline-flex;align-items:center;gap:5px;
+          font-size:.78rem;color:var(--text-muted);white-space:nowrap}
+        .br-rule .input{padding:5px 8px;font-size:.8rem;min-height:0;width:auto}
+        .br-rule input[type="time"]{width:104px}
+        .br-rule input[type="number"]{width:64px}
+        .br-days{display:inline-flex;gap:2px}
+        .br-days label{font-size:.7rem;gap:1px}
+        .br-days input{width:14px;height:14px}
+        .br-rule .br-del{margin-left:auto;padding:4px 10px;font-size:.75rem}
+        #br_status{line-height:1.5}
+      </style>
+
+      <div class="card">
+        <div class="card-title"><span class="card-title-label">Automatic Brightness <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
+        <div class="help-popover"><div class="help-popover-title">Automatic Brightness</div>
+          <p>Drives the panel backlight from a light sensor in Home Assistant, or from the sun's elevation at this device's configured location when no sensor is set (or the sensor is unavailable).</p>
+          <p>Rules are evaluated once a minute. A rule matches when its time window and days apply and its ambient condition matches the current light level. The highest priority wins; with no match, the default level applies. Overnight windows wrap midnight, and the day mask applies to the start day.</p>
+          <p>Minimum backlight is the real duty floor: 0 on the slider means this value, not off. The panel's stock curve cannot go below 47%, so set 3–8% for a true night level. Screen sleep is separate and still turns the panel off.</p>
+          <p>A manual brightness change (this page, the on-device settings, MQTT or the control API) pauses automatic changes for the override window; "Resume auto" clears it.</p>
+        </div>
+        <div class="toggle-row">
+          <span class="toggle-label">Automatically adjust the backlight</span>
+          <label class="toggle"><input type="checkbox" id="br_enabled"><span class="toggle-track"></span></label>
+        </div>
+        <div class="field-hint">When disabled, the manual backlight above is used unchanged.</div>
+
+        <div class="subsection">
+          <div class="subsection-title">Ambient Light</div>
+          <div class="field">
+            <label class="field-label">Light sensor entity (Home Assistant)</label>
+            <input class="input" id="br_sensor" list="br_entity_list" placeholder="sensor.bedroom_illuminance" autocomplete="off">
+            <datalist id="br_entity_list"></datalist>
+            <div class="field-hint">Any HA entity with a numeric lux state (usually an illuminance sensor). Leave empty to use solar elevation only. The entity is polled once a minute while this feature is enabled.</div>
+          </div>
+          <div class="row stack-mobile">
+            <div class="field">
+              <label class="field-label">Dark below (lux)</label>
+              <input type="number" class="input" id="br_dark_lux" min="0" max="100000" step="1">
+              <div class="field-hint">At or below this value the ambient class is dark.</div>
+            </div>
+            <div class="field">
+              <label class="field-label">Bright above (lux)</label>
+              <input type="number" class="input" id="br_bright_lux" min="1" max="100000" step="1">
+              <div class="field-hint">At or above this value the class is bright; between the two the previous class is kept.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="subsection">
+          <div class="subsection-title">Levels</div>
+          <div class="row stack-mobile">
+            <div class="field">
+              <label class="field-label">Minimum backlight (actual %)</label>
+              <div class="slider-group">
+                <input type="range" class="slider" id="br_min" min="1" max="47" value="4" oninput="brMinSlider(this.value)">
+                <span class="slider-val" id="br_min_val">4%</span>
+              </div>
+              <div class="field-hint">Real duty floor. Try 3–8% for night; the stock curve's floor is 47%.</div>
+            </div>
+            <div class="field">
+              <label class="field-label">Default level (no rule)</label>
+              <div class="slider-group">
+                <input type="range" class="slider" id="br_default" min="0" max="100" value="60" oninput="brDefaultSlider(this.value)">
+                <span class="slider-val" id="br_default_val">60%</span>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label">Manual override (minutes)</label>
+              <input type="number" class="input" id="br_override" min="0" max="240" step="1">
+              <div class="field-hint">0 means automatic rules always win immediately.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="subsection">
+          <div class="subsection-title">Rules</div>
+          <div id="br_rules"></div>
+          <button type="button" class="btn btn-outline" onclick="brAddRule()">+ Add rule</button>
+          <button type="button" class="btn btn-outline" onclick="brAddPreset()">+ Example rules</button>
+          <div class="field-hint">Days: M T W T F S S. Times may wrap midnight. Ambient: any, bright or dark. Highest priority wins; a tie goes to the earlier rule.</div>
+        </div>
+
+        <div class="row stack-mobile" style="margin-top:16px;align-items:center">
+          <button type="button" class="btn btn-outline" onclick="brTestNow()">Test now</button>
+          <button type="button" class="btn btn-outline" onclick="brResume()">Resume auto</button>
+          <span class="field-hint" id="br_status">Loading…</span>
+        </div>
+      </div>
+
+      <script>
+      (function(){
+        "use strict";
+        var $ = function(id){ return document.getElementById(id); };
+        var BR_DAYS = ["M","T","W","T","F","S","S"];
+        var brCfg = null, brStored = "", brLoaded = false;
+        var brEntitiesLoaded = false, brStatusTimer = null;
+
+        function brClampInt(v, lo, hi, def){
+          v = parseInt(v, 10);
+          if (isNaN(v)) v = def;
+          return Math.max(lo, Math.min(hi, v));
+        }
+        function brMinToTime(m){
+          m = brClampInt(m, 0, 1439, 0);
+          return ("0" + Math.floor(m / 60)).slice(-2) + ":" + ("0" + (m % 60)).slice(-2);
+        }
+        function brTimeToMin(s){
+          if (!s) return 0;
+          var p = s.split(":");
+          return brClampInt(parseInt(p[0], 10) * 60 + parseInt(p[1], 10), 0, 1439, 0);
+        }
+        function brTouch(){
+          if (window.checkDirty) window.checkDirty();
+        }
+
+        function brRenderRule(r, idx){
+          var div = document.createElement("div");
+          div.className = "br-rule";
+          var dayHtml = "";
+          for (var i = 0; i < 7; i++) {
+            dayHtml += '<label><input type="checkbox" class="br-day" data-bit="' + i + '">' + BR_DAYS[i] + '</label>';
+          }
+          div.innerHTML =
+            '<label><input type="checkbox" class="br-on"> On</label>' +
+            '<span class="br-days">' + dayHtml + '</span>' +
+            '<label>From <input type="time" class="input br-from"></label>' +
+            '<label>To <input type="time" class="input br-to"></label>' +
+            '<label>Level <input type="number" class="input br-level" min="0" max="100"></label>' +
+            '<label>When <select class="input br-amb">' +
+              '<option value="0">any</option><option value="1">bright</option><option value="2">dark</option>' +
+            '</select></label>' +
+            '<label>Prio <input type="number" class="input br-prio" min="0" max="100"></label>' +
+            '<button type="button" class="btn btn-danger br-del">Remove</button>';
+
+          div.querySelector(".br-on").checked = r.on !== false;
+          var mask = (r.days | 0) || 127;
+          div.querySelectorAll(".br-day").forEach(function(cb){
+            cb.checked = !!(mask & (1 << parseInt(cb.dataset.bit, 10)));
+          });
+          div.querySelector(".br-from").value = brMinToTime(r.from);
+          div.querySelector(".br-to").value = brMinToTime(r.to);
+          div.querySelector(".br-level").value = brClampInt(r.level, 0, 100, 50);
+          div.querySelector(".br-amb").value = String(brClampInt(r.amb, 0, 2, 0));
+          div.querySelector(".br-prio").value = brClampInt(r.prio, 0, 100, 0);
+          div.querySelector(".br-del").onclick = function(){ brRemoveRule(idx); };
+
+          div.querySelectorAll("input,select").forEach(function(el){
+            el.addEventListener("change", brTouch);
+            el.addEventListener("input", brTouch);
+          });
+          return div;
+        }
+
+        function brRenderRules(rules){
+          var host = $("br_rules");
+          if (!host) return;
+          host.innerHTML = "";
+          (rules || []).forEach(function(r, i){ host.appendChild(brRenderRule(r, i)); });
+        }
+
+        function brAddRule(){
+          var rules = brCollectConfig().rules;
+          rules.push({ on: true, days: 127, from: 0, to: 1439, level: 50, amb: 0, prio: 0 });
+          brRenderRules(rules);
+          brTouch();
+        }
+
+        function brRemoveRule(idx){
+          var rules = brCollectConfig().rules;
+          rules.splice(idx, 1);
+          brRenderRules(rules);
+          brTouch();
+        }
+
+        function brAddPreset(){
+          var current = brCollectConfig().rules;
+          if (current.length && !confirm("Replace the current rules with the example set?")) return;
+          brRenderRules([
+            { on:true, days:127, from:420,  to:1140, level:85, amb:1, prio:10 },
+            { on:true, days:127, from:1140, to:1380, level:45, amb:0, prio:20 },
+            { on:true, days:127, from:1380, to:480,  level:5,  amb:0, prio:30 },
+            { on:true, days:127, from:1410, to:450,  level:1,  amb:2, prio:40 }
+          ]);
+          brTouch();
+        }
+
+        function brCollectConfig(){
+          var rules = [];
+          document.querySelectorAll("#br_rules .br-rule").forEach(function(row){
+            var mask = 0;
+            row.querySelectorAll(".br-day").forEach(function(cb){
+              if (cb.checked) mask |= (1 << parseInt(cb.dataset.bit, 10));
+            });
+            rules.push({
+              on: row.querySelector(".br-on").checked,
+              days: mask || 127,
+              from: brTimeToMin(row.querySelector(".br-from").value),
+              to: brTimeToMin(row.querySelector(".br-to").value),
+              level: brClampInt(row.querySelector(".br-level").value, 0, 100, 50),
+              amb: brClampInt(row.querySelector(".br-amb").value, 0, 2, 0),
+              prio: brClampInt(row.querySelector(".br-prio").value, 0, 100, 0)
+            });
+          });
+          return {
+            enabled: $("br_enabled") ? $("br_enabled").checked : false,
+            min: brClampInt($("br_min") ? $("br_min").value : 4, 1, 47, 4),
+            default: brClampInt($("br_default") ? $("br_default").value : 60, 0, 100, 60),
+            sensor: $("br_sensor") ? $("br_sensor").value.trim() : "",
+            dark_lux: $("br_dark_lux") ? Math.max(0, parseFloat($("br_dark_lux").value) || 0) : 8,
+            bright_lux: $("br_bright_lux") ? Math.max(1, parseFloat($("br_bright_lux").value) || 1) : 40,
+            stale_s: (brCfg && brCfg.stale_s) || 300,
+            override_min: brClampInt($("br_override") ? $("br_override").value : 30, 0, 240, 30),
+            rules: rules
+          };
+        }
+
+        function brFill(cfg){
+          $("br_enabled").checked = !!cfg.enabled;
+          $("br_sensor").value = cfg.sensor || "";
+          $("br_dark_lux").value = cfg.dark_lux != null ? cfg.dark_lux : 8;
+          $("br_bright_lux").value = cfg.bright_lux != null ? cfg.bright_lux : 40;
+          $("br_min").value = cfg.min != null ? cfg.min : 4;
+          $("br_min_val").textContent = $("br_min").value + "%";
+          $("br_default").value = cfg.default != null ? cfg.default : 60;
+          $("br_default_val").textContent = $("br_default").value + "%";
+          $("br_override").value = cfg.override_min != null ? cfg.override_min : 30;
+          brRenderRules(cfg.rules || []);
+        }
+
+        function brLoad(){
+          return fetch("/api/brightness-config", {cache:"no-store"})
+            .then(function(r){ if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+            .then(function(j){
+              brCfg = j.config || {};
+              brFill(brCfg);
+              brStored = JSON.stringify(brCollectConfig());
+              brLoaded = true;
+              brStatusRefresh();
+            })
+            .catch(function(e){
+              brLoaded = false;
+              if ($("br_status")) $("br_status").textContent = "Could not load brightness rules: " + e.message;
+            });
+        }
+
+        function brCollectAndSave(){
+          if (!brLoaded) return null;
+          if (!brIsDirty()) return null;
+          var body = brCollectConfig();
+          return fetch("/api/brightness-config", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify(body)
+          }).then(function(r){
+            return r.json().then(function(j){
+              if (!r.ok) throw new Error((j && j.error) || ("HTTP " + r.status));
+              brCfg = j.config || body;
+              brFill(brCfg);
+              brStored = JSON.stringify(brCollectConfig());
+              brStatusRefresh();
+              if (window.showToast) window.showToast("Brightness rules saved", "success");
+            });
+          });
+        }
+
+        function brIsDirty(){
+          if (!brLoaded) return false;
+          try { return JSON.stringify(brCollectConfig()) !== brStored; }
+          catch (e) { return false; }
+        }
+
+        function brRevert(){
+          if (!brLoaded) return null;
+          try {
+            brFill(JSON.parse(brStored));
+            brStatusRefresh();
+          } catch (e) {}
+          return Promise.resolve();
+        }
+
+        function brStatusText(s){
+          if (!s) return "—";
+          if (!s.enabled) return "Automatic brightness is off";
+          var bits = [];
+          bits.push(s.ambient === "dark" ? "dark" : (s.ambient === "bright" ? "bright" : "ambient unknown"));
+          if (s.sensor_valid) bits.push("sensor " + (s.lux != null ? Number(s.lux).toFixed(1) : "?") + " lux");
+          else bits.push(s.sensor_entity ? "sensor unavailable (solar fallback)" : "solar fallback");
+          bits.push("level " + s.level + "% → " + s.actual + "%");
+          bits.push(s.rule >= 0 ? ("rule " + (s.rule + 1)) : "default");
+          if (s.override_remaining_s > 0) bits.push("manual override " + Math.ceil(s.override_remaining_s / 60) + " min");
+          if (s.sleeping) bits.push("screen asleep");
+          return bits.join(" · ");
+        }
+
+        function brStatusRefresh(){
+          var host = $("br_rules");
+          if (!host || host.offsetParent === null) return;
+          fetch("/api/brightness-auto", {cache:"no-store"})
+            .then(function(r){ return r.ok ? r.json() : null; })
+            .then(function(s){ if ($("br_status")) $("br_status").textContent = brStatusText(s); })
+            .catch(function(){});
+        }
+
+        function brPostAuto(path){
+          return fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"})
+            .then(function(r){ return r.json(); })
+            .then(function(s){
+              if ($("br_status")) $("br_status").textContent = brStatusText(s);
+              return s;
+            });
+        }
+
+        function brTestNow(){
+          brPostAuto("/api/brightness-auto/test")
+            .then(function(){ if (window.showToast) window.showToast("Applied the current rule", "success"); })
+            .catch(function(e){ if (window.showToast) window.showToast("Test failed: " + e.message, "error"); });
+        }
+
+        function brResume(){
+          brPostAuto("/api/brightness-auto/resume")
+            .then(function(){ if (window.showToast) window.showToast("Automatic brightness resumed", "success"); })
+            .catch(function(e){ if (window.showToast) window.showToast("Resume failed: " + e.message, "error"); });
+        }
+
+        function brMinSlider(v){ $("br_min_val").textContent = v + "%"; brTouch(); }
+        function brDefaultSlider(v){ $("br_default_val").textContent = v + "%"; brTouch(); }
+
+        function brLoadEntities(){
+          if (brEntitiesLoaded) return;
+          brEntitiesLoaded = true;
+          fetch("/api/ha-entities", {cache:"no-store"})
+            .then(function(r){ return r.ok ? r.json() : null; })
+            .then(function(j){
+              if (!j || !j.entities) return;
+              var list = $("br_entity_list");
+              if (!list) return;
+              list.innerHTML = "";
+              j.entities.filter(function(e){ return e.domain === "sensor"; })
+                .sort(function(a,b){ return (a.name || "").localeCompare(b.name || ""); })
+                .forEach(function(e){
+                  var o = document.createElement("option");
+                  o.value = e.entity_id;
+                  o.label = (e.name || e.entity_id) + " — " + e.entity_id;
+                  list.appendChild(o);
+                });
+            })
+            .catch(function(){ brEntitiesLoaded = false; });
+        }
+
+        function brInit(){
+          if (!$("br_rules")) return;
+          brLoad();
+          var sensorEl = $("br_sensor");
+          if (sensorEl) {
+            sensorEl.addEventListener("focus", brLoadEntities);
+            sensorEl.addEventListener("input", brTouch);
+          }
+          ["br_enabled","br_dark_lux","br_bright_lux","br_override"].forEach(function(id){
+            var el = $(id);
+            if (el) { el.addEventListener("change", brTouch); el.addEventListener("input", brTouch); }
+          });
+          if (brStatusTimer) clearInterval(brStatusTimer);
+          brStatusTimer = setInterval(brStatusRefresh, 5000);
+        }
+
+        /* Public hooks consumed by config_ui.html's Save / Discard / dirty bar. */
+        window.brCollectAndSave = brCollectAndSave;
+        window.brIsDirty = brIsDirty;
+        window.brRevert = brRevert;
+        window.brAddRule = brAddRule;
+        window.brAddPreset = brAddPreset;
+        window.brRemoveRule = brRemoveRule;
+        window.brTestNow = brTestNow;
+        window.brResume = brResume;
+        window.brMinSlider = brMinSlider;
+        window.brDefaultSlider = brDefaultSlider;
+
+        brInit();
+      })();
+      </script>
