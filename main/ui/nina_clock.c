@@ -893,8 +893,6 @@ static void create_clock_timer(void) {
 
 /* ── Shared sub-builders ─────────────────────────────────────────────── */
 
-#if !CONFIG_NINA_FAMILY_ROUND
-
 /* Draw a small thin arrow pointing at the downwind bearing. The points are
  * kept inside the object so LVGL cannot clip the head, and the arrow is
  * redrawn in place on each weather update. */
@@ -961,6 +959,20 @@ static void attach_wind_arrow_in(lv_obj_t *val, lv_obj_t *parent,
 static void attach_wind_arrow(lv_obj_t *val, int size, int gap, int dy) {
     attach_wind_arrow_in(val, NULL, size, gap, dy, false);
 }
+
+/* Darken/saturate a band colour for the current-hour temperature bar. */
+static uint32_t deepen_color(uint32_t c, int pct) {
+    int r = (int)((c >> 16) & 0xFF) * pct / 100;
+    int g = (int)((c >> 8) & 0xFF) * pct / 100;
+    int b = (int)(c & 0xFF) * pct / 100;
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+#if !CONFIG_NINA_FAMILY_ROUND
+
 
 /**
  * Build the WIND stat column: downwind arrow + compass point + speed, over
@@ -1055,16 +1067,6 @@ static void build_range_row(lv_obj_t *parent) {
                             CLK_SECONDARY, 1, "--");
 }
 
-/* Darken/saturate a band colour for the current-hour temperature bar. */
-static uint32_t deepen_color(uint32_t c, int pct) {
-    int r = (int)((c >> 16) & 0xFF) * pct / 100;
-    int g = (int)((c >> 8) & 0xFF) * pct / 100;
-    int b = (int)(c & 0xFF) * pct / 100;
-    if (r > 255) r = 255;
-    if (g > 255) g = 255;
-    if (b > 255) b = 255;
-    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
-}
 
 /**
  * Build the Classic combined chart: caption + legend + 12 packed columns.
