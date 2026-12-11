@@ -2482,12 +2482,24 @@ static void update_range_row(const weather_data_t *wd, bool red_night) {
     snprintf(b, sizeof(b), "%.0f\xc2\xb0", hi);
     if (range_high) lv_label_set_text(range_high, b);
 
-    float frac = 0.5f;
-    if (hi - lo > 0.5f) frac = (cur - lo) / (hi - lo);
+    float range = hi - lo;
+    if (range < 0.5f) range = 0.5f;
+
+    float frac = (cur - lo) / range;
     if (frac < 0.0f) frac = 0.0f;
     if (frac > 1.0f) frac = 1.0f;
+
+    /* The dot is the current temperature. The gold tint is the next-hour
+     * forecast, so its offset from the dot shows the temperature tendency. */
+    float next = (wd->hourly_valid && COMBO_BARS > 1)
+                     ? wd->hourly_temps[1] : cur;
+    float nfrac = (next - lo) / range;
+    if (nfrac < 0.0f) nfrac = 0.0f;
+    if (nfrac > 1.0f) nfrac = 1.0f;
+
     int centre = 4 + (int)(frac * 88.0f + 0.5f);
-    if (range_pill) lv_obj_set_pos(range_pill, centre - 11, 3);
+    int ncentre = 4 + (int)(nfrac * 88.0f + 0.5f);
+    if (range_pill) lv_obj_set_pos(range_pill, ncentre - 11, 3);
     if (range_dot)  lv_obj_set_pos(range_dot, centre - 4, 4);
 
     /* Chance: max probability among rainy hours in the visible window. */
@@ -2500,7 +2512,9 @@ static void update_range_row(const weather_data_t *wd, bool red_night) {
         }
     }
     if (range_chance) {
-        if (rain && maxp >= 0) {
+        /* Redundant while the nowcast already says RAIN NOW. */
+        bool raining_now = (wd->rain_eta_min == 0);
+        if (rain && maxp >= 0 && !raining_now) {
             char cbuf[24];
             snprintf(cbuf, sizeof(cbuf), "RAIN %d%%", maxp);
             lv_label_set_text(range_chance, cbuf);

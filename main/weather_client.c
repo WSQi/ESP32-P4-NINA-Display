@@ -311,6 +311,7 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
              "&hourly=temperature_2m,uv_index,precipitation,precipitation_probability"
              "&minutely_15=precipitation"
              "&temperature_unit=%s&wind_speed_unit=%s"
+             "&daily=temperature_2m_max,temperature_2m_min"
              "&forecast_days=2&timezone=auto",
              cfg->weather_lat, cfg->weather_lon, temp_unit, wind_unit);
 
@@ -477,6 +478,20 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
             }
         }
 
+    }
+
+    /* ── Today's daily min/max (the header range, not the 12h window) ── */
+    {
+        cJSON *daily = cJSON_GetObjectItem(json, "daily");
+        cJSON *dmax = daily ? cJSON_GetObjectItem(daily, "temperature_2m_max") : NULL;
+        cJSON *dmin = daily ? cJSON_GetObjectItem(daily, "temperature_2m_min") : NULL;
+        cJSON *hi = cJSON_IsArray(dmax) ? cJSON_GetArrayItem(dmax, 0) : NULL;
+        cJSON *lo = cJSON_IsArray(dmin) ? cJSON_GetArrayItem(dmin, 0) : NULL;
+        if (cJSON_IsNumber(hi) && cJSON_IsNumber(lo) &&
+            hi->valuedouble >= lo->valuedouble) {
+            out->temp_high = (float)hi->valuedouble;
+            out->temp_low = (float)lo->valuedouble;
+        }
     }
 
     /* ── 15-minute precipitation nowcast ── */
