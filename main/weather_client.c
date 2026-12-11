@@ -308,7 +308,7 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
              "latitude=%.4f&longitude=%.4f"
              "&current=temperature_2m,relative_humidity_2m,weather_code,"
              "wind_speed_10m,wind_direction_10m,dew_point_2m,precipitation"
-             "&hourly=temperature_2m,uv_index,precipitation"
+             "&hourly=temperature_2m,uv_index,precipitation,precipitation_probability"
              "&minutely_15=precipitation"
              "&temperature_unit=%s&wind_speed_unit=%s"
              "&forecast_days=2&timezone=auto",
@@ -355,6 +355,13 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
         cJSON *h_time = cJSON_GetObjectItem(hourly, "time");
         cJSON *h_temp = cJSON_GetObjectItem(hourly, "temperature_2m");
         cJSON *h_uv   = cJSON_GetObjectItem(hourly, "uv_index");
+        cJSON *h_precip = cJSON_GetObjectItem(hourly, "precipitation");
+        cJSON *h_prob   = cJSON_GetObjectItem(hourly, "precipitation_probability");
+
+        for (int i = 0; i < WEATHER_WINDOW_HOURS; i++) {
+            out->hourly_prob[i] = -1;
+            out->hourly_precip[i] = 0.0f;
+        }
 
         int h_count = h_time ? cJSON_GetArraySize(h_time) : 0;
 
@@ -386,11 +393,13 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
             idx++;
         }
 
-        /* Fill next 10 hourly slots */
+        /* Fill the rolling current-hour + next-11 window */
         if (start_idx >= 0 && h_temp) {
-            cJSON *tv = array_seek(h_temp, start_idx);
-            cJSON *ti = array_seek(h_time, start_idx);
-            for (int i = 0; i < 10 && (start_idx + i) < h_count; i++) {
+            cJSON *tv  = array_seek(h_temp, start_idx);
+            cJSON *ti  = array_seek(h_time, start_idx);
+            cJSON *tp  = h_precip ? array_seek(h_precip, start_idx) : NULL;
+            cJSON *tpr = h_prob ? array_seek(h_prob, start_idx) : NULL;
+            for (int i = 0; i < WEATHER_WINDOW_HOURS && (start_idx + i) < h_count; i++) {
                 if (tv) {
                     out->hourly_temps[i] = (float)tv->valuedouble;
                     tv = tv->next;
@@ -402,7 +411,21 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
                     }
                     ti = ti->next;
                 }
+                if (tp) {
+                    out->hourly_precip[i] = (float)tp->valuedouble;
+                    tp = tp->next;
+                }
+                if (tpr && cJSON_IsNumber(tpr)) {
+                    int p = tpr->valueint;
+                    if (p < 0) p = 0;
+                    if (p > 100) p = 100;
+                    out->hourly_prob[i] = p;
+                    tpr = tpr->next;
+                } else if (tpr) {
+                    tpr = tpr->next;
+                }
             }
+            out->hourly_valid = true;
         }
 
         /* UV index: take max from first UV entry at current hour */
@@ -454,32 +477,6 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
             }
         }
 
-        /* ── Hourly precipitation for each local hour of today (mm/h) ── */
-        cJSON *h_precip = cJSON_GetObjectItem(hourly, "precipitation");
-        if (h_precip) {
-            int day_start = -1;
-            int d_idx = 0;
-            cJSON *d_item = NULL;
-            cJSON_ArrayForEach(d_item, h_time) {
-                if (cJSON_IsString(d_item) && strlen(d_item->valuestring) >= 10) {
-                    int d = (d_item->valuestring[8] - '0') * 10 +
-                            (d_item->valuestring[9] - '0');
-                    if (d == tm_now.tm_mday) {
-                        day_start = d_idx;
-                        break;
-                    }
-                }
-                d_idx++;
-            }
-            if (day_start >= 0) {
-                cJSON *pv = array_seek(h_precip, day_start);
-                for (int i = 0; i < 24 && (day_start + i) < h_count && pv; i++) {
-                    out->precip_today[i] = (float)pv->valuedouble;
-                    pv = pv->next;
-                }
-                out->precip_today_valid = true;
-            }
-        }
     }
 
     /* ── 15-minute precipitation nowcast ── */

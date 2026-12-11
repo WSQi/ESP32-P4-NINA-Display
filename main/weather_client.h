@@ -22,13 +22,19 @@ typedef struct {
     char    wind_dir[4];
     float   uv_index;
     char    condition[32];
-    float   hourly_temps[10];
-    uint8_t hourly_hours[10];
-    /* Precipitation (Open-Meteo): hourly amount for each local hour today
-     * (mm/h) plus a 15-minute nowcast. rain_eta_min is -1 when the next
+
+    /* Rolling 12-hour window starting at the current local hour: current
+     * hour + next 11. Used by the combined clock chart and the header range
+     * bar. hourly_prob is -1 when the provider has no probability field. */
+    #define WEATHER_WINDOW_HOURS 12
+    float   hourly_temps[WEATHER_WINDOW_HOURS];
+    uint8_t hourly_hours[WEATHER_WINDOW_HOURS];
+    float   hourly_precip[WEATHER_WINDOW_HOURS];
+    int     hourly_prob[WEATHER_WINDOW_HOURS];
+    bool    hourly_valid;
+
+    /* 15-minute precipitation nowcast. rain_eta_min is -1 when the next
      * 60 minutes are dry, 0 for rain now, otherwise 15/30/45/60. */
-    float   precip_today[24];
-    bool    precip_today_valid;
     float   precip_now;       /* mm/h in the current 15-minute interval */
     float   precip_next;      /* mm/h in the first wet future slot */
     int     rain_eta_min;
