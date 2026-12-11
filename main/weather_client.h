@@ -41,6 +41,7 @@ typedef struct {
     float   precip_next;      /* mm/h in the first wet future slot */
     int     rain_eta_min;
     bool    precip_valid;     /* nowcast fields available */
+    bool    nowcast_valid;    /* provider has minute-scale data (Open-Meteo) */
     bool    valid;
     int64_t last_update_ts;
 } weather_data_t;

@@ -226,6 +226,11 @@ static bool fetch_owm(const app_config_t *cfg, weather_data_t *out) {
         }
     }
 
+    /* Gauge rain/snow rates when the current payload carries them. */
+    cJSON *rain = cJSON_GetObjectItem(json, "rain");
+    cJSON *snow = cJSON_GetObjectItem(json, "snow");
+    out->precip_now = json_num_or(rain, "1h", 0.0f) + json_num_or(snow, "1h", 0.0f);
+
     /* UV not available in 2.5 free tier */
     out->uv_index = -1.0f;
 
@@ -250,7 +255,9 @@ static bool fetch_owm(const app_config_t *cfg, weather_data_t *out) {
     cJSON *list = cJSON_GetObjectItem(json, "list");
     if (list && cJSON_IsArray(list)) {
         int count = cJSON_GetArraySize(list);
-        if (count > 9) count = 9;  /* Leave slot 0 for current */
+        if (count > WEATHER_WINDOW_HOURS - 1) count = WEATHER_WINDOW_HOURS - 1;
+
+        for (int k = 0; k < WEATHER_WINDOW_HOURS; k++) out->hourly_prob[k] = -1;
 
         /* Slot 0: current conditions (so the bar chart starts at "now") */
         time_t now;
@@ -259,9 +266,12 @@ static bool fetch_owm(const app_config_t *cfg, weather_data_t *out) {
         localtime_r(&now, &tm_now);
         out->hourly_temps[0] = out->temp_current;
         out->hourly_hours[0] = (uint8_t)tm_now.tm_hour;
+        out->hourly_precip[0] = out->precip_now;   /* current mm/h on the bar */
 
-        /* Slots 1..9: 3-hour forecast entries */
+        /* Slots 1..N: 3-hour forecast entries. pop is 0..1 and rain/snow
+         * are 3-hour totals, so divide them down to an hourly rate. */
         int i = -1;
+        int chance = -1;
         cJSON *entry = NULL;
         cJSON_ArrayForEach(entry, list) {
             if (++i >= count) break;
@@ -273,8 +283,25 @@ static bool fetch_owm(const app_config_t *cfg, weather_data_t *out) {
                 struct tm tm_info;
                 localtime_r(&ts, &tm_info);
                 out->hourly_hours[i + 1] = (uint8_t)tm_info.tm_hour;
+
+                cJSON *pop = cJSON_GetObjectItem(entry, "pop");
+                if (cJSON_IsNumber(pop)) {
+                    int p = (int)(pop->valuedouble * 100.0 + 0.5);
+                    if (p < 0) p = 0;
+                    if (p > 100) p = 100;
+                    out->hourly_prob[i + 1] = p;
+                    if (tm_info.tm_mday == tm_now.tm_mday && p > chance) chance = p;
+                }
+                float mm = 0.0f;
+                cJSON *r3 = cJSON_GetObjectItem(entry, "rain");
+                cJSON *s3 = cJSON_GetObjectItem(entry, "snow");
+                mm += json_num_or(r3, "3h", 0.0f);
+                mm += json_num_or(s3, "3h", 0.0f);
+                out->hourly_precip[i + 1] = mm / 3.0f;
             }
         }
+        if (chance >= 0) out->chance_today = chance;
+        out->hourly_valid = true;
     }
 
     cJSON_Delete(json);
@@ -550,6 +577,7 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
         out->rain_eta_min = eta;
         out->precip_next = next_rate;
         out->precip_valid = true;
+        out->nowcast_valid = true;
     }
 
     cJSON_Delete(json);
@@ -639,12 +667,14 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
             cJSON *temps = cJSON_GetObjectItem(json, "temperature");
             if (temps && cJSON_IsArray(temps)) {
                 int count = cJSON_GetArraySize(temps);
-                if (count > 10) count = 10;
+                if (count > WEATHER_WINDOW_HOURS) count = WEATHER_WINDOW_HOURS;
 
                 time_t now;
                 time(&now);
                 struct tm tm_now;
                 localtime_r(&now, &tm_now);
+
+                for (int k = 0; k < WEATHER_WINDOW_HOURS; k++) out->hourly_prob[k] = -1;
 
                 int slot = -1;
                 cJSON *tv = NULL;
@@ -654,11 +684,49 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
                     out->hourly_hours[slot] = (uint8_t)((tm_now.tm_hour + slot) % 24);
                 }
 
+                /* precipChance is already 0..100; qpf is an hourly depth in
+                 * the requested units, converted to mm for the rain overlay. */
+                cJSON *chance_arr = cJSON_GetObjectItem(json, "precipChance");
+                cJSON *qpf_arr    = cJSON_GetObjectItem(json, "qpf");
+                int chance = -1;
+                for (int i = 0; i < count; i++) {
+                    cJSON *pc = cJSON_IsArray(chance_arr)
+                                    ? cJSON_GetArrayItem(chance_arr, i) : NULL;
+                    if (cJSON_IsNumber(pc)) {
+                        int p = pc->valueint;
+                        if (p < 0) p = 0;
+                        if (p > 100) p = 100;
+                        out->hourly_prob[i] = p;
+                        if (p > chance) chance = p;
+                    }
+                    cJSON *q = cJSON_IsArray(qpf_arr)
+                                    ? cJSON_GetArrayItem(qpf_arr, i) : NULL;
+                    if (cJSON_IsNumber(q)) {
+                        float mm = (float)q->valuedouble;
+                        if (cfg->weather_units == 0) mm *= 25.4f;
+                        out->hourly_precip[i] = mm;
+                    }
+                }
+                if (chance >= 0) out->chance_today = chance;
+
+                /* Condition from the hourly phrase when the PWS had none. */
+                if (out->condition[0] == '\0') {
+                    cJSON *phrase = cJSON_GetObjectItem(json, "wxPhraseLong");
+                    cJSON *p0 = cJSON_IsArray(phrase)
+                                    ? cJSON_GetArrayItem(phrase, 0) : phrase;
+                    if (cJSON_IsString(p0) && p0->valuestring[0]) {
+                        snprintf(out->condition, sizeof(out->condition), "%s",
+                                 p0->valuestring);
+                        str_to_upper(out->condition);
+                    }
+                }
+
                 /* Update high/low from forecast */
                 for (int i = 0; i < count; i++) {
                     if (out->hourly_temps[i] > out->temp_high) out->temp_high = out->hourly_temps[i];
                     if (out->hourly_temps[i] < out->temp_low)  out->temp_low  = out->hourly_temps[i];
                 }
+                out->hourly_valid = true;
                 got_forecast = true;
             }
             cJSON_Delete(json);
@@ -673,7 +741,7 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
         snprintf(url, sizeof(url),
                  "https://api.open-meteo.com/v1/forecast?"
                  "latitude=%.4f&longitude=%.4f"
-                 "&hourly=temperature_2m,uv_index"
+                 "&hourly=temperature_2m,uv_index,precipitation,precipitation_probability"
                  "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
                  "&temperature_unit=%s&forecast_days=2&timezone=auto",
                  cfg->weather_lat, cfg->weather_lon, temp_unit);
@@ -688,6 +756,8 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
                     cJSON *h_time = cJSON_GetObjectItem(hourly, "time");
                     cJSON *h_temp = cJSON_GetObjectItem(hourly, "temperature_2m");
                     cJSON *h_uv   = cJSON_GetObjectItem(hourly, "uv_index");
+                    cJSON *h_prec = cJSON_GetObjectItem(hourly, "precipitation");
+                    cJSON *h_prob = cJSON_GetObjectItem(hourly, "precipitation_probability");
                     int h_count = h_time ? cJSON_GetArraySize(h_time) : 0;
 
                     /* Find current hour in the hourly array */
@@ -715,7 +785,10 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
                     if (start_idx >= 0 && h_temp) {
                         cJSON *tv = array_seek(h_temp, start_idx);
                         cJSON *ti = array_seek(h_time, start_idx);
-                        for (int i = 0; i < 10 && (start_idx + i) < h_count; i++) {
+                        cJSON *tp = h_prec ? array_seek(h_prec, start_idx) : NULL;
+                        cJSON *tr = h_prob ? array_seek(h_prob, start_idx) : NULL;
+                        for (int i = 0; i < WEATHER_WINDOW_HOURS &&
+                                        (start_idx + i) < h_count; i++) {
                             if (tv) {
                                 out->hourly_temps[i] = (float)tv->valuedouble;
                                 tv = tv->next;
@@ -728,7 +801,16 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
                                 }
                                 ti = ti->next;
                             }
+                            if (tp) {
+                                out->hourly_precip[i] = (float)tp->valuedouble;
+                                tp = tp->next;
+                            }
+                            if (tr) {
+                                if (cJSON_IsNumber(tr)) out->hourly_prob[i] = tr->valueint;
+                                tr = tr->next;
+                            }
                         }
+                        out->hourly_valid = true;
                         got_forecast = true;
                     }
 
@@ -744,6 +826,7 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
                 if (daily) {
                     cJSON *d_max = cJSON_GetObjectItem(daily, "temperature_2m_max");
                     cJSON *d_min = cJSON_GetObjectItem(daily, "temperature_2m_min");
+                    cJSON *d_pr  = cJSON_GetObjectItem(daily, "precipitation_probability_max");
                     if (d_max && cJSON_IsArray(d_max) && cJSON_GetArraySize(d_max) > 0) {
                         cJSON *v = cJSON_GetArrayItem(d_max, 0);
                         if (v) out->temp_high = (float)v->valuedouble;
@@ -751,6 +834,15 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
                     if (d_min && cJSON_IsArray(d_min) && cJSON_GetArraySize(d_min) > 0) {
                         cJSON *v = cJSON_GetArrayItem(d_min, 0);
                         if (v) out->temp_low = (float)v->valuedouble;
+                    }
+                    if (d_pr && cJSON_IsArray(d_pr) && cJSON_GetArraySize(d_pr) > 0) {
+                        cJSON *v = cJSON_GetArrayItem(d_pr, 0);
+                        if (cJSON_IsNumber(v)) {
+                            int p = v->valueint;
+                            if (p < 0) p = 0;
+                            if (p > 100) p = 100;
+                            out->chance_today = p;
+                        }
                     }
                 }
 
