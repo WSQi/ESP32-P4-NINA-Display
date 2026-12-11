@@ -37,6 +37,7 @@
 #include "ui_round.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 #include <ctype.h>
 #include <time.h>
@@ -130,6 +131,8 @@ lv_obj_t *lbl_ampm = NULL;
 lv_obj_t *lbl_humid_val = NULL;
 lv_obj_t *lbl_dew_val   = NULL;
 lv_obj_t *lbl_wind_val  = NULL;
+static lv_obj_t *wind_arrow = NULL;
+static lv_obj_t *lbl_wind_cap = NULL;
 
 /* Forecast (Classic + Console bars; hour labels shared by all layouts) */
 lv_obj_t *forecast_row  = NULL;
@@ -884,6 +887,71 @@ static void create_clock_timer(void) {
 /* ── Shared sub-builders ─────────────────────────────────────────────── */
 
 #if !CONFIG_NINA_FAMILY_ROUND
+
+/* Draw a small thin arrow pointing at the downwind bearing. The points are
+ * kept inside the object so LVGL cannot clip the head, and the arrow is
+ * redrawn in place on each weather update. */
+static void wind_arrow_points(float from_deg) {
+    if (!wind_arrow) return;
+    const float cx = 7.0f, cy = 7.0f, r = 5.0f, head = 3.4f;
+    float rad = (from_deg + 180.0f) * 3.14159265f / 180.0f;
+    float sx = sinf(rad), sy = -cosf(rad);
+    float tx = cx + sx * r, ty = cy + sy * r;
+    float bx = cx - sx * r, by = cy - sy * r;
+    float h1x = tx + (-sx * cosf(0.55f) - sy * sinf(0.55f)) * head;
+    float h1y = ty + (-sy * cosf(0.55f) + sx * sinf(0.55f)) * head;
+    float h2x = tx + (-sx * cosf(0.55f) + sy * sinf(0.55f)) * head;
+    float h2y = ty + (-sy * cosf(0.55f) - sx * sinf(0.55f)) * head;
+    /* lv_line keeps a pointer to the points, so the buffer must outlive
+     * this call; a stack array would be read after return. */
+    static lv_point_precise_t pts[5];
+    pts[0].x = bx;  pts[0].y = by;
+    pts[1].x = tx;  pts[1].y = ty;
+    pts[2].x = h1x; pts[2].y = h1y;
+    pts[3].x = tx;  pts[3].y = ty;
+    pts[4].x = h2x; pts[4].y = h2y;
+    lv_line_set_points(wind_arrow, pts, 5);
+}
+
+/**
+ * Build the WIND stat column: downwind arrow + compass point + speed, over
+ * a caption that carries the speed unit.
+ */
+static lv_obj_t *make_wind_stat_col(lv_obj_t *parent) {
+    lv_obj_t *col = make_container(parent);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_grow(col, 1);
+    lv_obj_set_height(col, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_row(col, 2, 0);
+
+    lv_obj_t *row = make_container(col);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 5, 0);
+
+    wind_arrow = lv_line_create(row);
+    lv_obj_set_size(wind_arrow, 14, 14);
+    lv_obj_clear_flag(wind_arrow, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(wind_arrow, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_line_width(wind_arrow, 1, 0);
+    lv_obj_set_style_line_color(wind_arrow, lv_color_hex(CLK_SECONDARY), 0);
+    static lv_point_precise_t zero[2] = {{7, 7}, {7, 7}};
+    lv_line_set_points(wind_arrow, zero, 2);
+
+    lbl_wind_val = make_label(row, &lv_font_overpass_27, CLK_SECONDARY, 0,
+                              "--");
+
+    /* The unit lives in the caption; the value row stays arrow + bearing +
+     * speed, which is narrow enough for the stat column. */
+    const char *unit = (app_config_get()->weather_units == 1) ? "WIND km/h"
+                                                              : "WIND mph";
+    lbl_wind_cap = make_label(col, &lv_font_overpass_16, CLK_DIM, 1, unit);
+    return col;
+}
+
 /**
  * Build the 3-column stats strip (HUMID / DEW PT / WIND) with
  * vertical dividers. Used by the Classic layout.
@@ -900,7 +968,7 @@ static void build_stats_strip(lv_obj_t *parent) {
     make_vdivider(stats_strip);
     make_stat_col(stats_strip, "--", "DEW PT", &lbl_dew_val);
     make_vdivider(stats_strip);
-    make_stat_col(stats_strip, "--", "WIND",   &lbl_wind_val);
+    make_wind_stat_col(stats_strip);
 }
 
 /**
@@ -916,10 +984,6 @@ static void build_range_row(lv_obj_t *parent) {
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(range_row, 6, 0);
     lv_obj_add_flag(range_row, LV_OBJ_FLAG_HIDDEN);
-
-    range_chance = make_label(range_row, &lv_font_overpass_16,
-                              CLK_BAR_COLD, 1, "");
-    lv_obj_add_flag(range_chance, LV_OBJ_FLAG_HIDDEN);
 
     range_low = make_label(range_row, &lv_font_overpass_27,
                            CLK_SECONDARY, 1, "--");
@@ -1156,8 +1220,21 @@ static void build_layout_classic(void) {
     lv_obj_set_style_pad_top(lbl_deg, 2, 0);
     lv_obj_add_flag(lbl_deg, LV_OBJ_FLAG_HIDDEN);  /* Hidden until weather data */
 
-    lbl_cond = make_label(weather_stack, &lv_font_overpass_27, CLK_CONDITION, 1, "--");
+    /* Condition + rain chance share one right-aligned line so the range row
+     * below keeps only the low/high scale. */
+    lv_obj_t *cond_row = make_container(weather_stack);
+    lv_obj_set_size(cond_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(cond_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(cond_row, LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(cond_row, 8, 0);
+
+    lbl_cond = make_label(cond_row, &lv_font_overpass_27, CLK_CONDITION, 1, "--");
     lv_obj_set_style_pad_top(lbl_cond, 4, 0);
+
+    range_chance = make_label(cond_row, &lv_font_overpass_16,
+                              CLK_BAR_COLD, 1, "");
+    lv_obj_add_flag(range_chance, LV_OBJ_FLAG_HIDDEN);
     /* Long OWM descriptions (up to 545 px) plus the date stack can overrun
      * the header row; fit_label_scale() shrinks from the right edge. */
     lv_obj_set_style_transform_pivot_x(lbl_cond, LV_PCT(100), 0);
@@ -2502,21 +2579,15 @@ static void update_range_row(const weather_data_t *wd, bool red_night) {
     if (range_pill) lv_obj_set_pos(range_pill, ncentre - 11, 3);
     if (range_dot)  lv_obj_set_pos(range_dot, centre - 4, 4);
 
-    /* Chance: max probability among rainy hours in the visible window. */
-    int maxp = -1;
-    bool rain = false;
-    for (int i = 0; i < COMBO_BARS; i++) {
-        if (wd->hourly_precip[i] >= 0.1f) {
-            rain = true;
-            if (wd->hourly_prob[i] > maxp) maxp = wd->hourly_prob[i];
-        }
-    }
+    /* Chance: today's maximum probability. It can show while the 60-minute
+     * nowcast is dry, which is exactly what "DRY NEXT 60 MIN / RAIN 89%"
+     * means; it is hidden while it is already raining. */
     if (range_chance) {
-        /* Redundant while the nowcast already says RAIN NOW. */
         bool raining_now = (wd->rain_eta_min == 0);
-        if (rain && maxp >= 0 && !raining_now) {
+        int chance = wd->chance_today;
+        if (!raining_now && chance > 0) {
             char cbuf[24];
-            snprintf(cbuf, sizeof(cbuf), "RAIN %d%%", maxp);
+            snprintf(cbuf, sizeof(cbuf), "RAIN %d%%", chance);
             lv_label_set_text(range_chance, cbuf);
             lv_obj_set_style_text_color(range_chance,
                 lv_color_hex(red_night ? 0xB05050 : 0x5A8CB4), 0);
@@ -2722,6 +2793,8 @@ static void reset_widget_ptrs(void) {
     lbl_temp = lbl_deg = lbl_cond = lbl_hilo = NULL;
     lbl_time = lbl_ampm = NULL;
     lbl_humid_val = lbl_dew_val = lbl_wind_val = NULL;
+    wind_arrow = NULL;
+    lbl_wind_cap = NULL;
     forecast_row = NULL;
     range_row = range_chance = range_low = range_high = NULL;
     range_track = range_line = range_pill = range_dot = NULL;
@@ -3148,10 +3221,15 @@ void clock_page_update(void) {
                 fit_label_scale(lbl_cond, root_avail());
             }
             if (s_layout == 0 && lbl_day) {
-                /* Room right of the date stack (lbl_day's parent), less a 16 px gap */
+                /* Room right of the date stack (lbl_day's parent), less a 16 px
+                 * gap and the rain-chance label when it is on the same line. */
                 lv_obj_update_layout(lbl_day);
-                fit_label_scale(lbl_cond, root_avail()
-                                - lv_obj_get_width(lv_obj_get_parent(lbl_day)) - 16);
+                int32_t avail = root_avail()
+                                - lv_obj_get_width(lv_obj_get_parent(lbl_day)) - 16;
+                if (range_chance && !lv_obj_has_flag(range_chance, LV_OBJ_FLAG_HIDDEN)) {
+                    avail -= lv_obj_get_width(range_chance) + 8;
+                }
+                fit_label_scale(lbl_cond, avail);
             }
         }
     }
@@ -3192,15 +3270,34 @@ void clock_page_update(void) {
                  wd.dew_point, wd.wind_dir, wd.wind_speed);
         if (lbl_dew_val) lv_label_set_text(lbl_dew_val, sbuf);
     } else {
-        char buf[16];
+        char buf[48];
         snprintf(buf, sizeof(buf), "%.0f%%", wd.humidity);
         if (lbl_humid_val) lv_label_set_text(lbl_humid_val, buf);
 
-        snprintf(buf, sizeof(buf), "%.0f%s", wd.dew_point, "\xc2\xb0");
+        snprintf(buf, sizeof(buf), "%.0f\xc2\xb0", wd.dew_point);
         if (lbl_dew_val) lv_label_set_text(lbl_dew_val, buf);
 
-        snprintf(buf, sizeof(buf), "%s %.0f", wd.wind_dir, wd.wind_speed);
-        if (lbl_wind_val) lv_label_set_text(lbl_wind_val, buf);
+        if (wd.wind_dir[0] == '-' || wd.wind_speed <= 0.0f) {
+            if (lbl_wind_val) lv_label_set_text(lbl_wind_val, "--");
+            if (lbl_wind_cap) {
+                lv_label_set_text(lbl_wind_cap,
+                    last_is_metric ? "WIND km/h" : "WIND mph");
+            }
+            if (wind_arrow) lv_obj_add_flag(wind_arrow, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            snprintf(buf, sizeof(buf), "%s %.0f", wd.wind_dir, wd.wind_speed);
+            if (lbl_wind_val) lv_label_set_text(lbl_wind_val, buf);
+            if (lbl_wind_cap) {
+                lv_label_set_text(lbl_wind_cap,
+                    last_is_metric ? "WIND km/h" : "WIND mph");
+            }
+            if (wind_arrow) {
+                lv_obj_remove_flag(wind_arrow, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_style_line_color(wind_arrow,
+                    lv_color_hex(red_night ? 0xC08080 : CLK_SECONDARY), 0);
+                wind_arrow_points(wd.wind_dir_deg);
+            }
+        }
     }
 
     /* Round Classic: the condition row and the stats row live on the rim as
@@ -3366,6 +3463,14 @@ void clock_page_apply_theme(void) {
     set_label_color(lbl_humid_val, p.secondary);
     set_label_color(lbl_dew_val,   p.secondary);
     set_label_color(lbl_wind_val,  p.secondary);
+    if (wind_arrow) {
+        lv_obj_set_style_line_color(wind_arrow,
+            lv_color_hex(red_night ? 0xC08080 : CLK_SECONDARY), 0);
+    }
+    if (lbl_wind_cap) {
+        lv_obj_set_style_text_color(lbl_wind_cap,
+            lv_color_hex(red_night ? 0x9A7A7A : CLK_DIM), 0);
+    }
 
     /* Stat caption labels: the sibling children of each value's parent. */
     lv_obj_t *val_labels[3] = {

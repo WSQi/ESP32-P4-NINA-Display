@@ -92,6 +92,12 @@ void weather_client_invalidate(void) {
 // =============================================================================
 
 /** Convert wind direction in degrees to compass string (N, NE, E, ...). */
+static float normalize_deg(float deg) {
+    deg = fmodf(deg, 360.0f);
+    if (deg < 0.0f) deg += 360.0f;
+    return deg;
+}
+
 static void deg_to_compass(float deg, char *out, size_t out_size) {
     static const char *dirs[] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
     /* Normalise to 0-360 */
@@ -203,7 +209,8 @@ static bool fetch_owm(const app_config_t *cfg, weather_data_t *out) {
         cJSON *wd = cJSON_GetObjectItem(wind_obj, "deg");
         out->wind_speed = json_num_or(wind_obj, "speed", 0.0f);
         if (wd) {
-            deg_to_compass((float)wd->valuedouble, out->wind_dir, sizeof(out->wind_dir));
+            out->wind_dir_deg = normalize_deg((float)wd->valuedouble);
+            deg_to_compass(out->wind_dir_deg, out->wind_dir, sizeof(out->wind_dir));
         } else {
             snprintf(out->wind_dir, sizeof(out->wind_dir), "--");
         }
@@ -311,7 +318,7 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
              "&hourly=temperature_2m,uv_index,precipitation,precipitation_probability"
              "&minutely_15=precipitation"
              "&temperature_unit=%s&wind_speed_unit=%s"
-             "&daily=temperature_2m_max,temperature_2m_min"
+             "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
              "&forecast_days=2&timezone=auto",
              cfg->weather_lat, cfg->weather_lon, temp_unit, wind_unit);
 
@@ -342,7 +349,8 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
     out->dew_point    = json_num_or(current, "dew_point_2m", 0.0f);
 
     if (cwd) {
-        deg_to_compass((float)cwd->valuedouble, out->wind_dir, sizeof(out->wind_dir));
+        out->wind_dir_deg = normalize_deg((float)cwd->valuedouble);
+        deg_to_compass(out->wind_dir_deg, out->wind_dir, sizeof(out->wind_dir));
     }
 
     if (cwc) {
@@ -485,12 +493,20 @@ static bool fetch_open_meteo(const app_config_t *cfg, weather_data_t *out) {
         cJSON *daily = cJSON_GetObjectItem(json, "daily");
         cJSON *dmax = daily ? cJSON_GetObjectItem(daily, "temperature_2m_max") : NULL;
         cJSON *dmin = daily ? cJSON_GetObjectItem(daily, "temperature_2m_min") : NULL;
+        cJSON *dprob = daily ? cJSON_GetObjectItem(daily, "precipitation_probability_max") : NULL;
         cJSON *hi = cJSON_IsArray(dmax) ? cJSON_GetArrayItem(dmax, 0) : NULL;
         cJSON *lo = cJSON_IsArray(dmin) ? cJSON_GetArrayItem(dmin, 0) : NULL;
+        cJSON *pr = cJSON_IsArray(dprob) ? cJSON_GetArrayItem(dprob, 0) : NULL;
         if (cJSON_IsNumber(hi) && cJSON_IsNumber(lo) &&
             hi->valuedouble >= lo->valuedouble) {
             out->temp_high = (float)hi->valuedouble;
             out->temp_low = (float)lo->valuedouble;
+        }
+        if (cJSON_IsNumber(pr)) {
+            int p = pr->valueint;
+            if (p < 0) p = 0;
+            if (p > 100) p = 100;
+            out->chance_today = p;
         }
     }
 
@@ -586,7 +602,8 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
 
     cJSON *winddir = cJSON_GetObjectItem(obs0, "winddir");
     if (winddir) {
-        deg_to_compass((float)winddir->valuedouble, out->wind_dir, sizeof(out->wind_dir));
+        out->wind_dir_deg = normalize_deg((float)winddir->valuedouble);
+        deg_to_compass(out->wind_dir_deg, out->wind_dir, sizeof(out->wind_dir));
     }
 
     /* WU current doesn't include condition text — leave blank */
@@ -657,7 +674,7 @@ static bool fetch_wunderground(const app_config_t *cfg, weather_data_t *out) {
                  "https://api.open-meteo.com/v1/forecast?"
                  "latitude=%.4f&longitude=%.4f"
                  "&hourly=temperature_2m,uv_index"
-                 "&daily=temperature_2m_max,temperature_2m_min"
+                 "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
                  "&temperature_unit=%s&forecast_days=2&timezone=auto",
                  cfg->weather_lat, cfg->weather_lon, temp_unit);
 
@@ -785,6 +802,7 @@ static bool weather_poll_once(void *arg) {
     memset(&local, 0, sizeof(local));
     local.uv_index = -1.0f;
     local.rain_eta_min = -1;
+    local.chance_today = -1;
 
     bool ok = false;
     switch (cfg_snap->weather_provider) {

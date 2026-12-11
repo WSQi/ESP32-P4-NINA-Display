@@ -1630,6 +1630,7 @@ esp_err_t weather_get_handler(httpd_req_t *req)
             cJSON_AddNumberToObject(root, "humidity", wx.humidity);
             cJSON_AddNumberToObject(root, "dew_point", wx.dew_point);
             cJSON_AddNumberToObject(root, "wind_speed", wx.wind_speed);
+            cJSON_AddNumberToObject(root, "wind_dir_deg", wx.wind_dir_deg);
             cJSON_AddStringToObject(root, "wind_dir", wx.wind_dir);
             cJSON_AddNumberToObject(root, "uv_index", wx.uv_index);
             cJSON_AddStringToObject(root, "condition", wx.condition);
@@ -1655,6 +1656,7 @@ esp_err_t weather_get_handler(httpd_req_t *req)
                 }
             }
 
+            cJSON_AddNumberToObject(root, "chance_today", wx.chance_today);
             cJSON_AddBoolToObject(root, "precip_valid", wx.precip_valid);
             cJSON_AddNumberToObject(root, "precip_now", wx.precip_now);
             cJSON_AddNumberToObject(root, "precip_next", wx.precip_next);
