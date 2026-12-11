@@ -36,7 +36,7 @@ typedef struct {
 
     /* 15-minute precipitation nowcast. rain_eta_min is -1 when the next
      * 60 minutes are dry, 0 for rain now, otherwise 15/30/45/60. */
-    int     chance_today;     /* today's max precipitation probability, -1 unknown */
+    int     chance_today;     /* max probability from now to 23:59, -1 unknown */
     float   precip_now;       /* mm/h in the current 15-minute interval */
     float   precip_next;      /* mm/h in the first wet future slot */
     int     rain_eta_min;

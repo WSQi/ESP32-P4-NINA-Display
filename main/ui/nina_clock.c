@@ -138,7 +138,8 @@ static int wind_arrow_gap  = 6;
 static int wind_arrow_dy   = 2;
 static uint32_t wind_arrow_day = CLK_SECONDARY;
 static bool wind_arrow_right = false;
-/* Rain-chance ink for the active layout (Red Night overrides the value). */
+/* Rain-chance ink for the active layout (Red Night overrides the value).
+ * chance_today is the remaining-day maximum, not the whole-day maximum. */
 static uint32_t chance_day_color = 0x5A8CB4;
 
 /* Forecast (Classic + Console bars; hour labels shared by all layouts) */
@@ -2653,8 +2654,8 @@ static void restyle_forecast(const weather_data_t *wd, bool red_night) {
 
 /**
  * True when the active provider reports a usable chance and it is not
- * already raining. The chance can be today's daily maximum while the
- * 60-minute nowcast is still dry.
+ * already raining. Providers give the maximum probability from the current
+ * hour through 23:59, so the value falls as the forecast rain hours pass.
  */
 static bool weather_chance(const weather_data_t *wd, int *pct) {
     if (!wd || !wd->valid) return false;
@@ -2774,11 +2775,17 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
     }
     lv_obj_remove_flag(combo_row, LV_OBJ_FLAG_HIDDEN);
 
-    bool any_rain = false;
+    /* A bar is marked wet when either the amount says rain or the hour's
+     * probability is high enough to matter; a probability-only hour gets a
+     * short stub so a 3pm shower is visible even at 0 mm/h. */
+    bool any_amount = false;
+    bool any_rain   = false;
     float pmax = 0.0f;
     for (int i = 0; i < COMBO_BARS; i++) {
         float p = wd->hourly_precip[i];
-        if (p >= 0.1f) any_rain = true;
+        int   pr = wd->hourly_prob[i];
+        if (p >= 0.1f) any_amount = true;
+        if (p >= 0.1f || pr >= 30) any_rain = true;
         if (p > pmax) pmax = p;
     }
 
@@ -2796,11 +2803,17 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
     }
 
     if (combo_caption) {
-        lv_label_set_text(combo_caption,
-            any_rain ? (last_is_metric ? "TEMP \xc2\xb0" "C / PRECIP mm/h"
-                                      : "TEMP \xc2\xb0" "F / PRECIP mm/h")
-                     : (last_is_metric ? "TEMP \xc2\xb0" "C"
-                                      : "TEMP \xc2\xb0" "F"));
+        const char *unit = last_is_metric ? "TEMP \xc2\xb0" "C"
+                                          : "TEMP \xc2\xb0" "F";
+        char cap[40];
+        if (any_amount) {
+            snprintf(cap, sizeof(cap), "%s / PRECIP mm/h", unit);
+        } else if (any_rain) {
+            snprintf(cap, sizeof(cap), "%s / RAIN CHANCE", unit);
+        } else {
+            snprintf(cap, sizeof(cap), "%s", unit);
+        }
+        lv_label_set_text(combo_caption, cap);
         lv_obj_set_style_text_color(combo_caption,
             lv_color_hex(red_night ? 0x9A7A7A : CLK_DIM), 0);
     }
@@ -2867,15 +2880,25 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
             }
         }
 
-        if (any_rain) {
-            float p = wd->hourly_precip[i];
-            int rh = 4;
-            if (p > 0.02f) rh = 4 + (int)((p / pmax) * 48.0f + 0.5f);
-            if (rh < 2) rh = 2;
-            if (rh > 52) rh = 52;
+        float rp = wd->hourly_precip[i];
+        int   rprob = wd->hourly_prob[i];
+        bool  wet = (rp >= 0.1f) || (rprob >= 30);
+        if (wet) {
+            bool chance_only = (rp < 0.1f);
+            int rh;
+            if (!chance_only) {
+                rh = 4 + (int)((rp / pmax) * 48.0f + 0.5f);
+                if (rh < 2) rh = 2;
+                if (rh > 52) rh = 52;
+            } else {
+                /* Stub height carries the probability (3 px at ~0%, 12 px
+                 * at 100%) since the amount is zero for these hours. */
+                rh = 3 + (int)((rprob / 100.0f) * 9.0f + 0.5f);
+            }
             uint32_t rcol = red_night ? (cur ? 0x700000 : 0x500000)
                                       : (cur ? 0x3A80B6 : 0x5A8CB4);
-            lv_opa_t ropa = cur ? LV_OPA_90 : LV_OPA_70;
+            lv_opa_t ropa = chance_only ? LV_OPA_50
+                                        : (cur ? LV_OPA_90 : LV_OPA_70);
             if (combo_rain_top[i]) {
                 lv_obj_set_pos(combo_rain_top[i], 6, 56 - rh);
                 lv_obj_set_height(combo_rain_top[i], rh);
