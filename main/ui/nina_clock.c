@@ -915,7 +915,8 @@ static void wind_arrow_points(float from_deg) {
 
 /**
  * Build the WIND stat column: downwind arrow + compass point + speed, over
- * a caption that carries the speed unit.
+ * a caption that carries the speed unit. The arrow is ignored by the flex
+ * layout so the value/caption rows line up exactly with HUMID and DEW PT.
  */
 static lv_obj_t *make_wind_stat_col(lv_obj_t *parent) {
     lv_obj_t *col = make_container(parent);
@@ -926,13 +927,11 @@ static lv_obj_t *make_wind_stat_col(lv_obj_t *parent) {
     lv_obj_set_height(col, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_row(col, 2, 0);
 
-    lv_obj_t *row = make_container(col);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(row, 5, 0);
+    lbl_wind_val = make_label(col, &lv_font_overpass_27, CLK_SECONDARY, 0,
+                              "--");
 
-    wind_arrow = lv_line_create(row);
+    wind_arrow = lv_line_create(col);
+    lv_obj_add_flag(wind_arrow, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_set_size(wind_arrow, 14, 14);
     lv_obj_clear_flag(wind_arrow, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(wind_arrow, LV_OBJ_FLAG_SCROLLABLE);
@@ -940,9 +939,7 @@ static lv_obj_t *make_wind_stat_col(lv_obj_t *parent) {
     lv_obj_set_style_line_color(wind_arrow, lv_color_hex(CLK_SECONDARY), 0);
     static lv_point_precise_t zero[2] = {{7, 7}, {7, 7}};
     lv_line_set_points(wind_arrow, zero, 2);
-
-    lbl_wind_val = make_label(row, &lv_font_overpass_27, CLK_SECONDARY, 0,
-                              "--");
+    lv_obj_align_to(wind_arrow, lbl_wind_val, LV_ALIGN_OUT_LEFT_MID, -6, 2);
 
     /* The unit lives in the caption; the value row stays arrow + bearing +
      * speed, which is narrow enough for the stat column. */
@@ -1229,12 +1226,12 @@ static void build_layout_classic(void) {
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END);
     lv_obj_set_style_pad_column(cond_row, 8, 0);
 
-    lbl_cond = make_label(cond_row, &lv_font_overpass_27, CLK_CONDITION, 1, "--");
-    lv_obj_set_style_pad_top(lbl_cond, 4, 0);
-
     range_chance = make_label(cond_row, &lv_font_overpass_16,
                               CLK_BAR_COLD, 1, "");
     lv_obj_add_flag(range_chance, LV_OBJ_FLAG_HIDDEN);
+
+    lbl_cond = make_label(cond_row, &lv_font_overpass_27, CLK_CONDITION, 1, "--");
+    lv_obj_set_style_pad_top(lbl_cond, 4, 0);
     /* Long OWM descriptions (up to 545 px) plus the date stack can overrun
      * the header row; fit_label_scale() shrinks from the right edge. */
     lv_obj_set_style_transform_pivot_x(lbl_cond, LV_PCT(100), 0);
@@ -3295,7 +3292,10 @@ void clock_page_update(void) {
                 lv_obj_remove_flag(wind_arrow, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_style_line_color(wind_arrow,
                     lv_color_hex(red_night ? 0xC08080 : CLK_SECONDARY), 0);
+                lv_obj_update_layout(lbl_wind_val);
                 wind_arrow_points(wd.wind_dir_deg);
+                lv_obj_align_to(wind_arrow, lbl_wind_val,
+                                LV_ALIGN_OUT_LEFT_MID, -6, 2);
             }
         }
     }
