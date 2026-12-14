@@ -27,6 +27,7 @@
 #define BSP_PANEL_SQUARE_4B   (0)   /* ST7703, 720x720 square */
 #define BSP_PANEL_ROUND_3_4   (1)   /* JD9365, 800x800 round  */
 #define BSP_PANEL_ROUND_4C    (2)   /* JD9365, 720x720 round  */
+#define BSP_PANEL_SQUARE_4B_JD9365 (3) /* JD9365, 720x720 square (revised 4B) */
 
 #define BSP_LCD_MIPI_DSI_LANE_BITRATE_MBPS (480)
 

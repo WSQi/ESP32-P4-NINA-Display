@@ -149,6 +149,13 @@ void board_profile_init(void)
         ESP_LOGE(TAG, "RDDID %02X %02X %02X not in the table, proceeding on the "
                       "square family: record this id",
                  id[0], id[1], id[2]);
+    } else if (expect == BOARD_CTRL_ST7703 && got == BOARD_CTRL_JD9365) {
+        /* Revised 4B boards carry a JD9365 720x720 panel instead of the
+         * ST7703. Same square UI and geometry, different panel controller. */
+        ESP_LOGW(TAG, "RDDID %02X %02X %02X: 4B board with JD9365 panel, "
+                      "selecting the JD9365 square row",
+                 id[0], id[1], id[2]);
+        bsp_display_set_panel_type(BSP_PANEL_SQUARE_4B_JD9365);
     } else if (got != expect) {
         ESP_LOGE(TAG, "panel controller %s does not match this %s-family binary "
                       "(expected %s)",

@@ -377,7 +377,7 @@ typedef struct {
     uint16_t           h_res;
     uint16_t           v_res;
     uint32_t           lane_rate_mbps;
-    uint32_t           dpi_clock_mhz;
+    float              dpi_clock_mhz;
     uint16_t           hbp, hpw, hfp;
     uint16_t           vbp, vpw, vfp;
     uint8_t            bright_floor_pct;  /* first point of the brightness curve */
@@ -399,6 +399,7 @@ typedef struct {
 #define JD9365_TABLE_NAME s_jd9365_init_3_4
 #define JD9365_REG40      0x00
 #include "jd9365_init_table.h"
+#include "jd9365_4b_init_table.h"
 
 #define JD9365_TABLE_NAME s_jd9365_init_4c
 #define JD9365_REG40      0x04
@@ -412,6 +413,22 @@ static const bsp_panel_row_t s_panel_rows[] = {
         .lane_rate_mbps = 480, .dpi_clock_mhz = 38,
         .hbp = 50, .hpw = 20, .hfp = 50,
         .vbp = 20, .vpw = 4,  .vfp = 20,
+        .bright_floor_pct = 47,
+        .base_rot_180 = 0,
+    },
+    [BSP_PANEL_SQUARE_4B_JD9365] = {
+        /* Revised 4B boards (SKU 31416 rev3.x) ship with an 8904ANT 720x720
+         * JD9365DA panel in place of the ST7703; same 720x720 geometry and
+         * square UI. Init table and timings are Waveshare's factory values
+         * for this variant: 480 Mbps, 240/7 MHz, h 30/24/30, v 16/2/12. */
+        .name = "4B 720x720 JD9365", .panel_new = esp_lcd_new_panel_jd9365,
+        .init_cmds = waveshare_jd9365_720_720_init_cmds,
+        .init_cmds_size = sizeof(waveshare_jd9365_720_720_init_cmds) /
+                          sizeof(waveshare_jd9365_720_720_init_cmds[0]),
+        .h_res = 720, .v_res = 720,
+        .lane_rate_mbps = 480, .dpi_clock_mhz = 240.0f / 7.0f,
+        .hbp = 30, .hpw = 24, .hfp = 30,
+        .vbp = 16, .vpw = 2,  .vfp = 12,
         .bright_floor_pct = 47,
         .base_rot_180 = 0,
     },
