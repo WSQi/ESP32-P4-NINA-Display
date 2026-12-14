@@ -577,7 +577,13 @@ esp_err_t bsp_display_probe_rddid(uint8_t out[3])
     esp_lcd_dsi_bus_config_t bus_config = {
         .bus_id = 0,
         .num_data_lanes = BSP_LCD_MIPI_DSI_LANE_NUM,
+#if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
         .phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT,
+#else
+        /* P4 rev >= 3.0 has a different DSI PHY PLL reference clock set;
+         * the legacy PLL_F20M source is rejected by the LL on that silicon. */
+        .phy_clk_src = MIPI_DSI_PHY_PLLREF_CLK_SRC_DEFAULT,
+#endif
         .lane_bit_rate_mbps = BSP_DSI_PROBE_LANE_MBPS,
     };
     esp_lcd_dsi_bus_handle_t bus = NULL;
@@ -623,7 +629,13 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config, bsp_l
     esp_lcd_dsi_bus_config_t bus_config = {
         .bus_id = 0,
         .num_data_lanes = BSP_LCD_MIPI_DSI_LANE_NUM,
+#if CONFIG_ESP32P4_SELECTS_REV_LESS_V3
         .phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT,
+#else
+        /* P4 rev >= 3.0 has a different DSI PHY PLL reference clock set;
+         * the legacy PLL_F20M source is rejected by the LL on that silicon. */
+        .phy_clk_src = MIPI_DSI_PHY_PLLREF_CLK_SRC_DEFAULT,
+#endif
         .lane_bit_rate_mbps = row->lane_rate_mbps,
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&bus_config, &mipi_dsi_bus), TAG, "New DSI bus init failed");
