@@ -781,6 +781,17 @@ static void wifi_init(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP,  &wifi_config_ap));
     ESP_ERROR_CHECK(esp_wifi_start());
 
+    /* Boot-time station MAC: the router's static-IP reservation must use the
+     * WiFi (C6) MAC, not the ESP32-P4 eFuse base MAC. */
+    uint8_t sta_mac[6] = {0};
+    uint8_t ap_mac[6] = {0};
+    if (esp_wifi_get_mac(WIFI_IF_STA, sta_mac) == ESP_OK &&
+        esp_wifi_get_mac(WIFI_IF_AP, ap_mac) == ESP_OK) {
+        ESP_LOGI(TAG, "WiFi MAC - STA %02X:%02X:%02X:%02X:%02X:%02X  AP %02X:%02X:%02X:%02X:%02X:%02X",
+                 sta_mac[0], sta_mac[1], sta_mac[2], sta_mac[3], sta_mac[4], sta_mac[5],
+                 ap_mac[0], ap_mac[1], ap_mac[2], ap_mac[3], ap_mac[4], ap_mac[5]);
+    }
+
     /* Cap TX power as soon as WiFi is started so AP-only sessions are capped
      * too; the STA got-IP path re-applies it after the link comes up. */
     wifi_apply_tx_power(app_config_get()->wifi_max_tx_dbm);
