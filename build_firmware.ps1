@@ -17,6 +17,8 @@ param(
     [string]$IdfPath = "C:\Espressif\frameworks\esp-idf-v5.5.2",
     [ValidateSet("square", "round")]
     [string]$Family = "square",
+    [ValidateSet("1", "3")]
+    [string]$Revision = "1",
     [switch]$FullClean,
     [switch]$OTA,
     [switch]$Release,
@@ -78,6 +80,7 @@ if ($PSBoundParameters.Count -eq 0) {
     # Show final summary
     $summary = @("Build")
     $summary += "Family=$Family"
+    $summary += "Revision=$Revision"
     if ($FullClean) { $summary += "FullClean" }
     if ($OTA) { $summary += "OTA -> $($Devices -join ', ')" }
     Write-Host ""
@@ -86,9 +89,9 @@ if ($PSBoundParameters.Count -eq 0) {
 }
 
 $ProjectDir = $PSScriptRoot
-$BuildDir = Join-Path $ProjectDir "build_$Family"
+$BuildDir = if ($Revision -eq "3") { Join-Path $ProjectDir "build_$($Family)_rev3" } else { Join-Path $ProjectDir "build_$Family" }
 $SdkConfig = Join-Path $BuildDir "sdkconfig"
-$SdkDefaults = "sdkconfig.defaults;sdkconfig.defaults.$Family"
+$SdkDefaults = "sdkconfig.defaults;sdkconfig.defaults.$Family;sdkconfig.defaults.rev$Revision"
 
 # Verify ESP-IDF path exists
 if (-not (Test-Path (Join-Path $IdfPath "export.ps1"))) {
