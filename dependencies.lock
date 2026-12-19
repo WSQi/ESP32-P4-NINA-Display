@@ -50,36 +50,8 @@ dependencies:
       type: service
     version: 2.0.0-rc1
   espressif/esp_hosted:
-    component_hash: 22b08509494d4465f0e2f91ee16973d76fe90d5a930fa3910b7a43615db001bf
+    component_hash: c88052665d8df3c7185cb5e34327d77674599006bbbbe4bfdb43c44f9a2a73a3
     dependencies:
-    - name: cherry-embedded/cherryusb
-      registry_url: https://components.espressif.com
-      require: private
-      rules:
-      - if: target in [esp32p4]
-      - if: $CONFIG{ESP_HOSTED_HOST_USB_CHERRYUSB_MANIFEST} == 1
-      version: '>=1.6.0'
-    - name: espressif/esp_tinyusb
-      registry_url: https://components.espressif.com
-      require: private
-      rules:
-      - if: target in [esp32s2, esp32s3, esp32s31]
-      - if: $CONFIG{ESP_HOSTED_CP_TINYUSB_MANIFEST} == 1
-      version: '*'
-    - name: espressif/iot_usbh_rndis
-      registry_url: https://components.espressif.com
-      require: private
-      rules:
-      - if: target in [esp32p4]
-      - if: $CONFIG{ESP_HOSTED_HOST_USB_RNDIS_MANIFEST} == 1
-      version: ^0.5.2
-    - name: espressif/usb_host_cdc_acm
-      registry_url: https://components.espressif.com
-      require: private
-      rules:
-      - if: target in [esp32p4]
-      - if: $CONFIG{ESP_HOSTED_HOST_USB_CDC_ACM_MANIFEST} == 1
-      version: '*'
     - name: idf
       require: private
       version: '>=5.5'
@@ -88,10 +60,9 @@ dependencies:
       type: service
     targets:
     - esp32
+    - esp32c2
     - esp32s2
     - esp32s3
-    - esp32s31
-    - esp32c2
     - esp32c3
     - esp32c5
     - esp32c6
@@ -100,7 +71,7 @@ dependencies:
     - esp32h4
     - esp32h21
     - esp32p4
-    version: 3.1.0
+    version: 3.0.10
   espressif/esp_lcd_jd9365:
     component_hash: ca0517ca0aaccac53e1eb572fbfc8262086401875a4823862b8bca475843db1a
     dependencies:
@@ -340,6 +311,6 @@ direct_dependencies:
 - joltwallet/littlefs
 - lvgl/lvgl
 - waveshare/esp_lcd_st7703
-manifest_hash: 394cc9158bd5db906363421c57136f9840aa92232eef7c4c27e0bd93596ba041
+manifest_hash: d6d68f43e2c710211ffb0274ac740c936909e537e42915f12f72d490c3d2e530
 target: esp32p4
 version: 3.0.0

@@ -1,6 +1,9 @@
 ## IDF Component Manager Manifest File
 dependencies:
-  espressif/esp_hosted: "3.1.0"
+  # Keep host ESP-Hosted paired with the on-board C6 co-processor firmware
+  # (3.0.10). 3.1.0 only adds minor transport/USB features we do not use and
+  # logs a version-mismatch warning against the existing C6 image.
+  espressif/esp_hosted: "3.0.10"
   espressif/esp_wifi_remote: "1.6.5"
   espressif/esp_websocket_client: "~1.9.0"
   # ESP-IDF 6 moved the USB host stack, MQTT and cJSON out of core into the registry.
