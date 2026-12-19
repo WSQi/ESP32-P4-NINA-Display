@@ -256,7 +256,6 @@ esp_codec_dev_handle_t bsp_audio_codec_speaker_init(void)
     const audio_codec_gpio_if_t *gpio_if = audio_codec_new_gpio();
 
     audio_codec_i2c_cfg_t i2c_cfg = {
-        .port = BSP_I2C_NUM,
         .addr = ES8311_CODEC_DEFAULT_ADDR,
         .bus_handle = i2c_handle,
     };
@@ -271,15 +270,24 @@ esp_codec_dev_handle_t bsp_audio_codec_speaker_init(void)
     es8311_codec_cfg_t es8311_cfg = {
         .ctrl_if = i2c_ctrl_if,
         .gpio_if = gpio_if,
-        .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
-        .pa_pin = BSP_POWER_AMP_IO,
-        .pa_reverted = false,
-        .master_mode = false,
-        .use_mclk = true,
-        .digital_mic = false,
-        .invert_mclk = false,
-        .invert_sclk = false,
-        .hw_gain = gain,
+        .sys_cfg = {
+            .is_master = false,
+            .no_mclk = false,
+        },
+        .adc_cfg = {
+            .digital_mic = false,
+        },
+        .dac_cfg = {
+            .ref_enable = false,
+            .ref_dac_ch = -1,
+            .real_adc_data_ch = -1,
+            .headphone = AUDIO_HW_HEADPHONE_AUTO,
+        },
+        .pa_cfg = {
+            .pa_pin = BSP_POWER_AMP_IO,
+            .pa_active_low = false,
+            .hw_gain = gain,
+        },
     };
     const audio_codec_if_t *es8311_dev = es8311_codec_new(&es8311_cfg);
     BSP_NULL_CHECK(es8311_dev, NULL);
@@ -303,7 +311,6 @@ esp_codec_dev_handle_t bsp_audio_codec_microphone_init(void)
     assert(i2s_data_if);
 
     audio_codec_i2c_cfg_t i2c_cfg = {
-        .port = BSP_I2C_NUM,
         .addr = BSP_ES7210_CODEC_ADDR,
         .bus_handle = i2c_handle,
     };
@@ -675,9 +682,11 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config, bsp_l
         .dpi_clock_freq_mhz = row->dpi_clock_mhz,
         .virtual_channel = 0,
 #if CONFIG_BSP_LCD_COLOR_FORMAT_RGB888
-        .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB888,
+        .in_color_format = LCD_COLOR_FMT_RGB888,
+        .out_color_format = LCD_COLOR_FMT_RGB888,
 #else
-        .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565,
+        .in_color_format = LCD_COLOR_FMT_RGB565,
+        .out_color_format = LCD_COLOR_FMT_RGB565,
 #endif
         .num_fbs = CONFIG_BSP_LCD_DPI_BUFFER_NUMS,
         .video_timing = {
@@ -690,7 +699,6 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config, bsp_l
             .vsync_pulse_width = row->vpw,
             .vsync_front_porch = row->vfp,
         },
-        .flags.use_dma2d = true,
     };
 
     /* lane_num is forwarded ONLY to the JD9365 constructor: the ST7703 vendor
@@ -719,6 +727,9 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config, bsp_l
     };
     ESP_GOTO_ON_ERROR(row->panel_new(io, &lcd_dev_config, &disp_panel), err, TAG,
                       "New LCD panel failed");
+    /* IDF6 moved the DMA2D frame-buffer copy hook out of the panel config. */
+    ESP_GOTO_ON_ERROR(esp_lcd_dpi_panel_enable_dma2d(disp_panel), err, TAG,
+                      "LCD panel DMA2D hook failed");
     ESP_GOTO_ON_ERROR(esp_lcd_panel_reset(disp_panel), err, TAG, "LCD panel reset failed");
     /* Base 180 orientation requested before init: the driver's mirror()
      * sends MADCTL now (panel still in reset, harmless) and keeps the GS/SS

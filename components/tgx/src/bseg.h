@@ -454,8 +454,8 @@ namespace tgx
 			iVec2 P2{ (int32_t)roundf(Pf2.x), (int32_t)roundf(Pf2.y) };
 			_x = P1.x;
 			_y = P1.y;
-			const int32_t adx = abs(P2.x - P1.x);
-			const int32_t ady = abs(P2.y - P1.y);
+			const int32_t adx = std::abs(P2.x - P1.x);
+			const int32_t ady = std::abs(P2.y - P1.y);
 			const float fdx = (Pf2.x - Pf1.x);
 			const float fdy = (Pf2.y - Pf1.y);
 			_len = (adx > ady) ? adx : ady;

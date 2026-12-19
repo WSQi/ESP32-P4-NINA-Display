@@ -2663,7 +2663,7 @@ namespace tgx
         const int dir = (P.y > Q1.y) ? -1 : 1;
         const int y = P.y;
         const int ytarget = Q1.y + dir * (fill_last ? 1 : 0);
-        const bool swapseg = ((Q1.x - P.x) * abs(Q2.y - P.y) > (Q2.x - P.x) * abs(Q1.y - P.y));
+        const bool swapseg = ((Q1.x - P.x) * std::abs(Q2.y - P.y) > (Q2.x - P.x) * std::abs(Q1.y - P.y));
         if (swapseg)
             _bseg_fill_interior_angle_sub(dir, y, ytarget, seg2, seg1, color, opacity);
         else
@@ -3115,7 +3115,7 @@ namespace tgx
         const float LoAlphaTheshold = 64.0f / 255.0f;
         const float HiAlphaTheshold = 1.0f - LoAlphaTheshold;
 
-        if ((abs(ax - bx) < 0.01f) && (abs(ay - by) < 0.01f)) bx += 0.01f;  // Avoid divide by zero
+        if ((std::abs(ax - bx) < 0.01f) && (std::abs(ay - by) < 0.01f)) bx += 0.01f;  // Avoid divide by zero
 
         ar = ar / 2.0f;
         br = br / 2.0f;

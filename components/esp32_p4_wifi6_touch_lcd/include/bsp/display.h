@@ -20,7 +20,7 @@
 /* LCD display color bits */
 #define BSP_LCD_BITS_PER_PIXEL      (16)
 /* LCD display color space */
-#define BSP_LCD_COLOR_SPACE         (ESP_LCD_COLOR_SPACE_RGB)
+#define BSP_LCD_COLOR_SPACE         (LCD_RGB_ELEMENT_ORDER_RGB)
 
 /* Panel table row ids. Values 1 and 2 are also the accepted values of the NVS
  * board/panel key, so the round rows map onto it directly. */

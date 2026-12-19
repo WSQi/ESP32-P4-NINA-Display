@@ -502,10 +502,10 @@ static const char *wifi_disconnect_reason_str(uint8_t reason)
         case WIFI_REASON_UNSPECIFIED:              return "UNSPECIFIED";
         case WIFI_REASON_AUTH_EXPIRE:              return "AUTH_EXPIRE (AP aged us out / steering)";
         case WIFI_REASON_AUTH_LEAVE:               return "AUTH_LEAVE";
-        case WIFI_REASON_ASSOC_EXPIRE:             return "ASSOC_EXPIRE";
+        case WIFI_REASON_DISASSOC_DUE_TO_INACTIVITY: return "DISASSOC_DUE_TO_INACTIVITY";
         case WIFI_REASON_ASSOC_TOOMANY:            return "ASSOC_TOOMANY (AP client limit)";
-        case WIFI_REASON_NOT_AUTHED:               return "NOT_AUTHED";
-        case WIFI_REASON_NOT_ASSOCED:              return "NOT_ASSOCED";
+        case WIFI_REASON_CLASS2_FRAME_FROM_NONAUTH_STA: return "CLASS2_FRAME_FROM_NONAUTH_STA";
+        case WIFI_REASON_CLASS3_FRAME_FROM_NONASSOC_STA: return "CLASS3_FRAME_FROM_NONASSOC_STA";
         case WIFI_REASON_ASSOC_LEAVE:              return "ASSOC_LEAVE (AP deauthed us / band steering)";
         case WIFI_REASON_ASSOC_NOT_AUTHED:         return "ASSOC_NOT_AUTHED";
         case WIFI_REASON_DISASSOC_PWRCAP_BAD:      return "DISASSOC_PWRCAP_BAD";

@@ -27,6 +27,8 @@
 #include <stdint.h>
 #include <math.h>
 #include <string.h>
+#include <cmath>
+#include <cstdlib>
 
 
 

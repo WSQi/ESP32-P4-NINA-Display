@@ -1,15 +1,18 @@
 ## IDF Component Manager Manifest File
 dependencies:
-  espressif/esp_hosted: "3.0.10"
+  espressif/esp_hosted: "3.1.0"
   espressif/esp_wifi_remote: "1.6.5"
-  espressif/esp_websocket_client: "~1.6.1"
+  espressif/esp_websocket_client: "~1.9.0"
+  # ESP-IDF 6 moved the USB host stack, MQTT and cJSON out of core into the registry.
+  espressif/usb: "~1.7.0"
+  espressif/mqtt: "~1.2.0"
+  espressif/cjson: "~1.7.19"
   # littlefs VFS for the "storage" and "crashlog" data partitions (replaces
   # SPIFFS: no ~70 s first-boot format, power-loss-safe rename).
   joltwallet/littlefs: "~1.22.3"
-  # Explicit pin: 2.9.0 uses on_frame_buf_complete (IDF 6.x API) and breaks
-  # IDF 5.5.2 builds. Guards against a lockless solve picking it via the
-  # BSP's transitive ^2 requirement.
-  espressif/esp_lvgl_port: "~2.8.0"
+  # 2.9.x switches DPI avoid-tearing to on_frame_buf_complete (ESP-IDF 6)
+  # and carries the PPA swap/touch-read fixes; it requires ESP-IDF 5.5.6+.
+  espressif/esp_lvgl_port: "~2.9.0"
   lvgl/lvgl:
     version: "~9.6.1"
     public: true
