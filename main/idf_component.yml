@@ -11,7 +11,7 @@ dependencies:
   # BSP's transitive ^2 requirement.
   espressif/esp_lvgl_port: "~2.8.0"
   lvgl/lvgl:
-    version: "~9.5.0"
+    version: "~9.6.1"
     public: true
   # The board support package is a plain in-tree component at
   # components/esp32_p4_wifi6_touch_lcd/. It is no longer a registry
