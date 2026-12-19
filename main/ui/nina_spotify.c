@@ -688,19 +688,19 @@ static void style_transport_button(lv_obj_t *btn, lv_obj_t *icon,
     lv_opa_t pressed_main, pressed_grad, pressed_rim;
     if (primary) {
         if (red) {
-            main_opa = 235; grad_opa = 175; rim_opa = 210; sheen_opa = 90;
-            pressed_main = 250; pressed_grad = 210; pressed_rim = 255;
+            main_opa = 190; grad_opa = 130; rim_opa = 195; sheen_opa = 85;
+            pressed_main = 230; pressed_grad = 175; pressed_rim = 255;
         } else {
-            main_opa = 244; grad_opa = 214; rim_opa = 235; sheen_opa = 130;
-            pressed_main = 255; pressed_grad = 232; pressed_rim = 255;
+            main_opa = 180; grad_opa = 115; rim_opa = 200; sheen_opa = 100;
+            pressed_main = 225; pressed_grad = 165; pressed_rim = 255;
         }
     } else {
         if (red) {
-            main_opa = 90; grad_opa = 24; rim_opa = 120; sheen_opa = 70;
-            pressed_main = 140; pressed_grad = 50; pressed_rim = 190;
+            main_opa = 66; grad_opa = 18; rim_opa = 105; sheen_opa = 60;
+            pressed_main = 105; pressed_grad = 36; pressed_rim = 170;
         } else {
-            main_opa = 82; grad_opa = 24; rim_opa = 120; sheen_opa = 72;
-            pressed_main = 125; pressed_grad = 48; pressed_rim = 190;
+            main_opa = 58; grad_opa = 15; rim_opa = 105; sheen_opa = 60;
+            pressed_main = 95; pressed_grad = 34; pressed_rim = 170;
         }
     }
 
