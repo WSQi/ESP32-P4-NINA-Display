@@ -727,9 +727,12 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config, bsp_l
     };
     ESP_GOTO_ON_ERROR(row->panel_new(io, &lcd_dev_config, &disp_panel), err, TAG,
                       "New LCD panel failed");
-    /* IDF6 moved the DMA2D frame-buffer copy hook out of the panel config. */
+    /* IDF6 moved the DMA2D frame-buffer copy hook out of the panel config.
+     * Keep it on rev3; rev1 is tested without it first. */
+#if !CONFIG_ESP32P4_SELECTS_REV_LESS_V3
     ESP_GOTO_ON_ERROR(esp_lcd_dpi_panel_enable_dma2d(disp_panel), err, TAG,
                       "LCD panel DMA2D hook failed");
+#endif
     ESP_GOTO_ON_ERROR(esp_lcd_panel_reset(disp_panel), err, TAG, "LCD panel reset failed");
     /* Base 180 orientation requested before init: the driver's mirror()
      * sends MADCTL now (panel still in reset, harmless) and keeps the GS/SS
