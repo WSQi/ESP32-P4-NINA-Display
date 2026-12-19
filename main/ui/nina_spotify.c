@@ -106,16 +106,15 @@ static void spotify_fonts_init(void)
 #define BTN_SIDE_SIZE       68        /* Prev/next frosted-glass discs */
 #define BTN_PLAY_SIZE       96        /* Primary play/pause frosted-glass disc */
 #define BTN_ROW_GAP         36        /* Spacing between transport discs */
-/* Minimal volume slider: a slim vertical rail tucked in the lower-right
- * corner beside the transport discs, so the bottom-center stack (progress,
- * time labels, transport) stays uncluttered. Right edge aligns with the
- * progress bar's right edge and the bottom with the disc row. */
+/* Minimal volume slider: a slim vertical rail floating on the right side above
+ * the bottom controls, so neither the transport stack nor the rail competes
+ * with the other. Its right edge aligns with the progress bar/time labels. */
 #define VOL_COL_WIDTH       36        /* Touch lane; visual is an 18 px knob */
 #define VOL_COL_PAD_V       6
 #define VOL_ICON_GAP        6
 #define VOL_ICON_WIDTH      24
 #define VOL_TRACK_WIDTH     4         /* Matches the progress bar thickness */
-#define VOL_TRACK_HEIGHT    84        /* Vertical travel */
+#define VOL_TRACK_HEIGHT    132       /* Vertical travel */
 #define VOL_KNOB_PAD        7         /* 18 px knob = track + 2 * pad */
 #define VOL_HIT_PAD         11        /* 40 px touch target around the knob */
 #define VOL_SYNC_HOLD_MS    4000      /* Keep a local edit until Spotify confirms */
@@ -913,20 +912,23 @@ static void create_controls(void)
                         BTN_SIDE_SIZE, LV_SYMBOL_NEXT,
                         &s_font_26, false, next_click_cb);
 
-    /* Minimal vertical volume rail — thin line + small glass-matching knob,
-     * tucked beside the transport discs with a speaker glyph below that tracks
-     * mute / mid / max. Kept in controls_zone so it hides with the overlay. */
+    /* Minimal vertical volume rail — floating right-side line + small
+     * glass-matching knob, above the bottom controls with a speaker glyph
+     * below that tracks mute / mid / max. Sibling of controls_zone (rather
+     * than a child) so it can rise above that click zone; set_idle_state
+     * hides it along with the overlay. */
     spotify_playback_t cached;
     spotify_client_get_cached_playback(&cached);
     int initial_volume = cached.has_volume ? cached.volume_percent : 50;
     if (initial_volume < 0) initial_volume = 0;
     if (initial_volume > 100) initial_volume = 100;
 
-    volume_col = lv_obj_create(controls_zone);
+    int vol_bottom = zone_y - 4;
+    volume_col = lv_obj_create(spotify_page);
     lv_obj_remove_style_all(volume_col);
     lv_obj_set_size(volume_col, VOL_COL_WIDTH, LV_SIZE_CONTENT);
     lv_obj_align(volume_col, LV_ALIGN_BOTTOM_RIGHT, -SIDE_MARGIN,
-                 -BTN_BOTTOM_MARGIN);
+                 vol_bottom - screen_size());
     lv_obj_set_style_pad_ver(volume_col, VOL_COL_PAD_V, 0);
     lv_obj_set_style_pad_row(volume_col, VOL_ICON_GAP, 0);
     lv_obj_set_flex_flow(volume_col, LV_FLEX_FLOW_COLUMN);
@@ -1693,6 +1695,14 @@ static void set_idle_state(bool idle)
     lv_anim_start(&a);
 
     /* Show/hide UI elements based on mode */
+    if (volume_col) {
+        if (idle || minimal) {
+            lv_obj_add_flag(volume_col, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(volume_col, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
     if (idle) {
         /* Transport controls always leave with the overlay. */
         lv_obj_add_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
