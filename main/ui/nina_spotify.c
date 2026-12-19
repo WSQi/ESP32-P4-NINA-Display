@@ -106,15 +106,16 @@ static void spotify_fonts_init(void)
 #define BTN_SIDE_SIZE       68        /* Prev/next frosted-glass discs */
 #define BTN_PLAY_SIZE       96        /* Primary play/pause frosted-glass disc */
 #define BTN_ROW_GAP         36        /* Spacing between transport discs */
-/* Minimal volume slider between the time labels and the transport row. Same
- * footprint as the disc row so the stack stays left/right aligned. */
-#define VOL_ROW_Y           57        /* Top edge inside controls_zone */
-#define VOL_ROW_WIDTH       304       /* Matches 68 + 36 + 96 + 36 + 68 */
-#define VOL_ROW_HEIGHT      28
-#define VOL_ROW_PAD_HOR     9         /* Room for the knob's end overhang */
-#define VOL_ICON_SIZE       24
-#define VOL_ICON_GAP        14
-#define VOL_TRACK_HEIGHT    4         /* Matches the progress bar thickness */
+/* Minimal volume slider: a slim vertical rail tucked in the lower-right
+ * corner beside the transport discs, so the bottom-center stack (progress,
+ * time labels, transport) stays uncluttered. Right edge aligns with the
+ * progress bar's right edge and the bottom with the disc row. */
+#define VOL_COL_WIDTH       36        /* Touch lane; visual is an 18 px knob */
+#define VOL_COL_PAD_V       6
+#define VOL_ICON_GAP        6
+#define VOL_ICON_WIDTH      24
+#define VOL_TRACK_WIDTH     4         /* Matches the progress bar thickness */
+#define VOL_TRACK_HEIGHT    84        /* Vertical travel */
 #define VOL_KNOB_PAD        7         /* 18 px knob = track + 2 * pad */
 #define VOL_HIT_PAD         11        /* 40 px touch target around the knob */
 #define VOL_SYNC_HOLD_MS    4000      /* Keep a local edit until Spotify confirms */
@@ -152,7 +153,7 @@ static lv_obj_t *gloss_next = NULL;
 static lv_obj_t *bar_progress = NULL;
 static lv_obj_t *lbl_time_elapsed = NULL;
 static lv_obj_t *lbl_time_total = NULL;
-static lv_obj_t *volume_row = NULL;
+static lv_obj_t *volume_col = NULL;
 static lv_obj_t *lbl_volume_icon = NULL;
 static lv_obj_t *volume_slider = NULL;
 static int volume_pending_value = -1;        /* -1 = no local edit in flight */
@@ -234,7 +235,7 @@ static void play_pause_click_cb(lv_event_t *e);
 static void prev_click_cb(lv_event_t *e);
 static void next_click_cb(lv_event_t *e);
 static void volume_slider_cb(lv_event_t *e);
-static void volume_row_click_cb(lv_event_t *e);
+static void volume_col_click_cb(lv_event_t *e);
 static void device_pill_click_cb(lv_event_t *e);
 static void device_picker_close(void);
 static void device_picker_rebuild(void);
@@ -912,47 +913,42 @@ static void create_controls(void)
                         BTN_SIDE_SIZE, LV_SYMBOL_NEXT,
                         &s_font_26, false, next_click_cb);
 
-    /* Minimal volume slider — thin line + small glass-matching knob, with a
-     * speaker glyph that tracks mute / mid / max. Kept in controls_zone so it
-     * hides with the rest of the overlay. */
+    /* Minimal vertical volume rail — thin line + small glass-matching knob,
+     * tucked beside the transport discs with a speaker glyph below that tracks
+     * mute / mid / max. Kept in controls_zone so it hides with the overlay. */
     spotify_playback_t cached;
     spotify_client_get_cached_playback(&cached);
     int initial_volume = cached.has_volume ? cached.volume_percent : 50;
     if (initial_volume < 0) initial_volume = 0;
     if (initial_volume > 100) initial_volume = 100;
 
-    volume_row = lv_obj_create(controls_zone);
-    lv_obj_remove_style_all(volume_row);
-    lv_obj_set_size(volume_row, VOL_ROW_WIDTH, VOL_ROW_HEIGHT);
-    lv_obj_align(volume_row, LV_ALIGN_TOP_MID, 0, VOL_ROW_Y);
-    lv_obj_set_style_pad_hor(volume_row, VOL_ROW_PAD_HOR, 0);
-    lv_obj_set_style_pad_column(volume_row, VOL_ICON_GAP, 0);
-    lv_obj_set_flex_flow(volume_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(volume_row, LV_FLEX_ALIGN_START,
+    volume_col = lv_obj_create(controls_zone);
+    lv_obj_remove_style_all(volume_col);
+    lv_obj_set_size(volume_col, VOL_COL_WIDTH, LV_SIZE_CONTENT);
+    lv_obj_align(volume_col, LV_ALIGN_BOTTOM_RIGHT, -SIDE_MARGIN,
+                 -BTN_BOTTOM_MARGIN);
+    lv_obj_set_style_pad_ver(volume_col, VOL_COL_PAD_V, 0);
+    lv_obj_set_style_pad_row(volume_col, VOL_ICON_GAP, 0);
+    lv_obj_set_flex_flow(volume_col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(volume_col, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(volume_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(volume_col, LV_OBJ_FLAG_SCROLLABLE);
     /* Clickable so a tap on the bare track (where the LVGL slider's hit test
-     * only accepts the knob) can jump to that position. Keep horizontal drags
+     * only accepts the knob) can jump to that position. Keep vertical drags
      * from turning into page swipes. */
-    lv_obj_remove_flag(volume_row, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_event_cb(volume_row, volume_row_click_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_remove_flag(volume_col, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(volume_col, volume_col_click_cb, LV_EVENT_CLICKED, NULL);
 
-    lbl_volume_icon = lv_label_create(volume_row);
-    lv_obj_set_width(lbl_volume_icon, VOL_ICON_SIZE);
-    lv_obj_set_style_text_align(lbl_volume_icon, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(lbl_volume_icon, &s_font_18, 0);
-    lv_label_set_text(lbl_volume_icon, volume_icon_symbol(initial_volume));
-
-    volume_slider = lv_slider_create(volume_row);
+    volume_slider = lv_slider_create(volume_col);
+    lv_obj_set_width(volume_slider, VOL_TRACK_WIDTH);
     lv_obj_set_height(volume_slider, VOL_TRACK_HEIGHT);
-    lv_obj_set_flex_grow(volume_slider, 1);
     lv_slider_set_range(volume_slider, 0, 100);
     lv_slider_set_value(volume_slider, initial_volume, LV_ANIM_OFF);
-    lv_obj_set_style_radius(volume_slider, VOL_TRACK_HEIGHT / 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(volume_slider, VOL_TRACK_WIDTH / 2, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(volume_slider, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(volume_slider, 0, LV_PART_MAIN);
     lv_obj_set_style_border_width(volume_slider, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(volume_slider, VOL_TRACK_HEIGHT / 2,
+    lv_obj_set_style_radius(volume_slider, VOL_TRACK_WIDTH / 2,
                             LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(volume_slider, LV_OPA_COVER, LV_PART_INDICATOR);
     lv_obj_set_style_radius(volume_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
@@ -969,6 +965,12 @@ static void create_controls(void)
                         LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(volume_slider, volume_slider_cb,
                         LV_EVENT_PRESS_LOST, NULL);
+
+    lbl_volume_icon = lv_label_create(volume_col);
+    lv_obj_set_width(lbl_volume_icon, VOL_ICON_WIDTH);
+    lv_obj_set_style_text_align(lbl_volume_icon, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(lbl_volume_icon, &s_font_18, 0);
+    lv_label_set_text(lbl_volume_icon, volume_icon_symbol(initial_volume));
 
     style_volume_control();
 }
@@ -1871,7 +1873,7 @@ static void volume_slider_cb(lv_event_t *e)
     }
 }
 
-static void volume_row_click_cb(lv_event_t *e)
+static void volume_col_click_cb(lv_event_t *e)
 {
     lv_event_stop_bubbling(e);
     if (!volume_slider) return;
@@ -1883,12 +1885,13 @@ static void volume_row_click_cb(lv_event_t *e)
 
     lv_area_t a;
     lv_obj_get_coords(volume_slider, &a);
-    /* Ignore taps on the speaker glyph / gutters; only the track sets a level. */
-    if (p.x < a.x1 || p.x > a.x2) return;
+    /* Ignore taps on the speaker glyph; only the rail sets a level. */
+    if (p.y < a.y1 || p.y > a.y2) return;
 
-    int32_t w = a.x2 - a.x1 + 1;
-    if (w <= 0) return;
-    int v = (int)(((p.x - a.x1) * 100 + w / 2) / w);
+    int32_t h = a.y2 - a.y1 + 1;
+    if (h <= 0) return;
+    /* Non-reversed vertical slider: top is 100%, bottom is 0%. */
+    int v = (int)(((a.y2 - p.y) * 100 + h / 2) / h);
     if (v < 0) v = 0;
     if (v > 100) v = 100;
 
