@@ -9,8 +9,8 @@
 
 <p align="center">
   <a href="https://github.com/WSQi/ESP32-P4-NINA-Display/releases/latest"><img src="https://img.shields.io/github/v/release/WSQi/ESP32-P4-NINA-Display?label=version&logo=semver&logoColor=white" alt="Version"></a>
-  <a href="https://github.com/espressif/esp-idf/tree/v5.5.6"><img src="https://img.shields.io/badge/ESP--IDF-v5.5.6-blue?logo=espressif" alt="ESP-IDF"></a>
-  <a href="https://lvgl.io/"><img src="https://img.shields.io/badge/LVGL-v9.5.0-red?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyczQuNDggMTAgMTAgMTAgMTAtNC40OCAxMC0xMFMxNy41MiAyIDEyIDJ6bTAgMThjLTQuNDEgMC04LTMuNTktOC04czMuNTktOCA4LTggOCAzLjU5IDggOC0zLjU5IDgtOCA4eiIvPjwvc3ZnPg==" alt="LVGL"></a>
+  <a href="https://github.com/espressif/esp-idf/tree/v6.1.1"><img src="https://img.shields.io/badge/ESP--IDF-v6.1.1-blue?logo=espressif" alt="ESP-IDF"></a>
+  <a href="https://lvgl.io/"><img src="https://img.shields.io/badge/LVGL-v9.6.1-red?logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTEyIDJDNi40OCAyIDIgNi40OCAyIDEyczQuNDggMTAgMTAgMTAgMTAtNC40OCAxMC0xMFMxNy41MiAyIDEyIDJ6bTAgMThjLTQuNDEgMC04LTMuNTktOC04czMuNTktOCA4LTggOCAzLjU5IDggOC0zLjU5IDgtOCA4eiIvPjwvc3ZnPg==" alt="LVGL"></a>
 </p>
 
 <p align="center">
@@ -610,7 +610,7 @@ curl -H "X-Auth-Password: <password>" -o screenshot.jpg http://<device-ip>/api/s
 
 ## Building from Source
 
-Standard ESP-IDF **5.5.6** project, with `esp_hosted` **3.0.10** and `esp_wifi_remote` **1.6.5**. Panel shape and ESP32-P4 silicon revision are separate build targets. On Windows, `build_firmware.ps1 -Family square|round -Revision 1|3` builds the matching target and can push an OTA update. With plain ESP-IDF:
+Standard ESP-IDF **6.1.1** project, with `esp_hosted` **3.0.10** and `esp_wifi_remote` **1.6.5**. Panel shape and ESP32-P4 silicon revision are separate build targets. On Windows, `build_firmware.ps1 -Family square|round -Revision 1|3` builds the matching target and can push an OTA update. With plain ESP-IDF:
 
 ```
 # ESP32-P4 rev < 3.0 (original 4B / round boards)
@@ -622,7 +622,7 @@ idf.py -B build_square_v3 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.def
 idf.py -B build_round_v3  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.round;sdkconfig.defaults.rev3"  -DSDKCONFIG=build_round_v3/sdkconfig  build
 ```
 
-IDF 5.5.6 defaults to the rev3 silicon unless `sdkconfig.defaults.rev1` is included, so always pass the revision fragment. The 4B ST7703 (rev1) and 4B JD9365 (rev3) panels are detected at runtime, but their images are not interchangeable because the bootloader and app revision windows differ.
+IDF 6.1.1 defaults to the rev3 silicon unless `sdkconfig.defaults.rev1` is included, so always pass the revision fragment. The 4B ST7703 (rev1) and 4B JD9365 (rev3) panels are detected at runtime, but their images are not interchangeable because the bootloader and app revision windows differ.
 
 The C6 Wi-Fi co-processor and the P4 host form one pair. The shared host stack is `esp_hosted` 3.0.10; the clean pairing is C6 firmware 3.0.10 on both boards. Host 3.0.10 falls back to V2 RPC on an older C6, so Wi-Fi can still associate, but the version query may report `mismatch` until the C6 is updated.
  See `CLAUDE.md` for the architecture, task layout and configuration conventions.

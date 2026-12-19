@@ -8,7 +8,7 @@ name: Build Fork Firmware
 # assets. A branch push or manual run only uploads workflow artifacts, so
 # ordinary development does not create release noise.
 #
-# Requires a self-hosted runner with ESP-IDF v5.5.2 at ~/esp/esp-idf and tools
+# Requires a self-hosted runner with ESP-IDF v6.1.1 at ~/esp/esp-idf and tools
 # at ~/esp/tools, matching the other build workflows in this repository.
 
 on:
@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
 
 env:
-  IDF_VERSION: v5.5.2
+  IDF_VERSION: v6.1.1
   IDF_TARGET: esp32p4
   CCACHE_DIR: /opt/actions-runner-esp32/.ccache
   CCACHE_MAXSIZE: 1G
