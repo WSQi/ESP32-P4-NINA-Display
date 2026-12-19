@@ -7,7 +7,7 @@
  *   2. lv_obj:   Dim overlay (semi-transparent black, animated opacity 0..190)
  *   3. lv_obj:   Track info container (title, artist, album — center-upper)
  *   4. lv_bar:   Progress bar + time labels (lower area)
- *   5. lv_obj:   Button row (prev/play-pause/next — bottom, no card)
+ *   5. lv_obj:   Button row (prev/play-pause/next — frosted-glass discs)
  *
  * Idle timer hides the overlay after 5s of inactivity; tap anywhere to show.
  * Normal mode keeps the track title and artist readable on a lightly dimmed
@@ -103,6 +103,9 @@ static void spotify_fonts_init(void)
  * only chord-width content on this page. */
 #define SIDE_MARGIN         (60 + screen_safe_inset())
 #define BTN_BOTTOM_MARGIN   48        /* Bottom margin for button row */
+#define BTN_SIDE_SIZE       68        /* Prev/next frosted-glass discs */
+#define BTN_PLAY_SIZE       96        /* Primary play/pause frosted-glass disc */
+#define BTN_ROW_GAP         36        /* Spacing between transport discs */
 /* Y of the progress bar, and through it the whole control stack: the
  * click-absorbing zone starts 16 px above and is 236 px tall, and the button
  * row is aligned to that zone's bottom. 500 on square; on round the stack
@@ -128,6 +131,12 @@ static lv_obj_t *btn_row = NULL;
 static lv_obj_t *btn_prev = NULL;
 static lv_obj_t *btn_play_pause = NULL;
 static lv_obj_t *btn_next = NULL;
+static lv_obj_t *lbl_prev = NULL;
+static lv_obj_t *lbl_play_pause = NULL;
+static lv_obj_t *lbl_next = NULL;
+static lv_obj_t *gloss_prev = NULL;
+static lv_obj_t *gloss_play_pause = NULL;
+static lv_obj_t *gloss_next = NULL;
 static lv_obj_t *bar_progress = NULL;
 static lv_obj_t *lbl_time_elapsed = NULL;
 static lv_obj_t *lbl_time_total = NULL;
@@ -635,6 +644,143 @@ static void create_track_info_container(void)
 
 /* ── Progress bar + time labels + buttons ────────────────────────────── */
 
+/* Frosted-glass transport styling. Every colour here is restricted to white
+ * shades on standard themes (Spotify-branded chrome) and red shades on Red
+ * Night; the glass is built from an alpha-gradient fill, a 1 px rim, and a
+ * soft top sheen layer — no drop shadow, since LVGL renders blurred shadows
+ * for circular widgets with visible square corners. */
+static lv_style_transition_dsc_t s_btn_transition;
+static bool s_btn_transition_ready = false;
+
+static void glass_transition_init(void)
+{
+    if (s_btn_transition_ready) return;
+    static const lv_style_prop_t props[] = {
+        LV_STYLE_BG_MAIN_OPA, LV_STYLE_BG_GRAD_OPA, LV_STYLE_BORDER_OPA,
+        LV_STYLE_TEXT_OPA, LV_STYLE_PROP_INV
+    };
+    lv_style_transition_dsc_init(&s_btn_transition, props,
+                                 lv_anim_path_ease_out, 140, 0, NULL);
+    s_btn_transition_ready = true;
+}
+
+static void style_transport_button(lv_obj_t *btn, lv_obj_t *icon,
+                                   lv_obj_t *gloss, bool primary)
+{
+    if (!btn) return;
+
+    bool red = theme_is_red_night(current_theme);
+    lv_color_t fill = red ? lv_color_hex(current_theme->bento_border)
+                          : lv_color_white();
+    lv_color_t fill_end = red ? fill
+                              : (primary ? lv_color_hex(0xE4EAF7)
+                                         : lv_color_white());
+    lv_color_t rim = red ? lv_color_hex(current_theme->text_color)
+                         : lv_color_white();
+    lv_color_t icon_c = primary
+        ? (red ? lv_color_hex(current_theme->text_color)
+               : lv_color_hex(0x15171C))
+        : (red ? lv_color_hex(current_theme->text_color) : lv_color_white());
+    lv_color_t sheen_c = red ? lv_color_hex(current_theme->text_color)
+                             : lv_color_white();
+
+    lv_opa_t main_opa, grad_opa, rim_opa, sheen_opa;
+    lv_opa_t pressed_main, pressed_grad, pressed_rim;
+    if (primary) {
+        if (red) {
+            main_opa = 235; grad_opa = 175; rim_opa = 210; sheen_opa = 90;
+            pressed_main = 250; pressed_grad = 210; pressed_rim = 255;
+        } else {
+            main_opa = 244; grad_opa = 214; rim_opa = 235; sheen_opa = 130;
+            pressed_main = 255; pressed_grad = 232; pressed_rim = 255;
+        }
+    } else {
+        if (red) {
+            main_opa = 90; grad_opa = 24; rim_opa = 120; sheen_opa = 70;
+            pressed_main = 140; pressed_grad = 50; pressed_rim = 190;
+        } else {
+            main_opa = 82; grad_opa = 24; rim_opa = 120; sheen_opa = 72;
+            pressed_main = 125; pressed_grad = 48; pressed_rim = 190;
+        }
+    }
+
+    lv_obj_set_style_pad_all(btn, 0, 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(btn, fill, 0);
+    lv_obj_set_style_bg_main_opa(btn, main_opa, 0);
+    lv_obj_set_style_bg_grad_dir(btn, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_grad_color(btn, fill_end, 0);
+    lv_obj_set_style_bg_grad_opa(btn, grad_opa, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, rim, 0);
+    lv_obj_set_style_border_opa(btn, rim_opa, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_style_outline_width(btn, 0, 0);
+    lv_obj_set_style_bg_main_opa(btn, pressed_main, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_grad_opa(btn, pressed_grad, LV_STATE_PRESSED);
+    lv_obj_set_style_border_opa(btn, pressed_rim, LV_STATE_PRESSED);
+
+    glass_transition_init();
+    lv_obj_set_style_transition(btn, &s_btn_transition, 0);
+
+    if (gloss) {
+        lv_obj_set_style_bg_color(gloss, sheen_c, 0);
+        lv_obj_set_style_bg_grad_color(gloss, sheen_c, 0);
+        lv_obj_set_style_bg_main_opa(gloss, sheen_opa, 0);
+        lv_obj_set_style_bg_grad_opa(gloss, LV_OPA_TRANSP, 0);
+    }
+    if (icon) {
+        lv_obj_set_style_text_color(icon, icon_c, 0);
+    }
+}
+
+/* Soft specular sheen across the upper half of a glass disc. Created before
+ * the icon so the glyph stays crisp above the highlight; non-clickable so
+ * taps fall through to the button. */
+static lv_obj_t *create_glass_sheen(lv_obj_t *parent, int size, bool primary)
+{
+    lv_obj_t *gloss = lv_obj_create(parent);
+    lv_obj_remove_style_all(gloss);
+    lv_obj_remove_flag(gloss, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(gloss, size * 76 / 100,
+                    size * (primary ? 42 : 46) / 100);
+    lv_obj_align(gloss, LV_ALIGN_TOP_MID, 0, primary ? 6 : 4);
+    lv_obj_set_style_radius(gloss, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(gloss, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(gloss, lv_color_white(), 0);
+    lv_obj_set_style_bg_grad_dir(gloss, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_grad_color(gloss, lv_color_white(), 0);
+    lv_obj_set_style_bg_main_opa(gloss, 72, 0);
+    lv_obj_set_style_bg_grad_opa(gloss, LV_OPA_TRANSP, 0);
+    return gloss;
+}
+
+static void create_glass_button(lv_obj_t *parent, lv_obj_t **btn_out,
+                                lv_obj_t **lbl_out, lv_obj_t **gloss_out,
+                                int size, const char *symbol,
+                                const lv_font_t *font, bool primary,
+                                lv_event_cb_t cb)
+{
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_size(btn, size, size);
+    lv_obj_set_style_radius(btn, size / 2, 0);
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *gloss = create_glass_sheen(btn, size, primary);
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, symbol);
+    lv_obj_set_style_text_font(lbl, font, 0);
+    lv_obj_center(lbl);
+
+    style_transport_button(btn, lbl, gloss, primary);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+
+    *btn_out = btn;
+    *lbl_out = lbl;
+    *gloss_out = gloss;
+}
+
 static void create_controls(void)
 {
     /* Transparent click-absorbing zone covering the bottom controls area.
@@ -675,54 +821,29 @@ static void create_controls(void)
     lv_label_set_text(lbl_time_total, "0:00");
     lv_obj_align_to(lbl_time_total, bar_progress, LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 6);
 
-    /* Button row — centered at bottom of zone, no background card */
+    /* Button row — floating frosted-glass transport, no background card */
     btn_row = lv_obj_create(controls_zone);
     lv_obj_set_size(btn_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_align(btn_row, LV_ALIGN_BOTTOM_MID, 0, -BTN_BOTTOM_MARGIN);
     lv_obj_set_flex_flow(btn_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(btn_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(btn_row, 32, 0);
+    lv_obj_set_style_pad_column(btn_row, BTN_ROW_GAP, 0);
     lv_obj_set_style_bg_opa(btn_row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(btn_row, 0, 0);
     lv_obj_set_style_pad_all(btn_row, 0, 0);
     lv_obj_remove_flag(btn_row, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* Previous button */
-    btn_prev = lv_button_create(btn_row);
-    lv_obj_set_size(btn_prev, 64, 64);
-    lv_obj_set_style_radius(btn_prev, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(btn_prev, lv_color_make(0x33, 0x33, 0x33), 0);
-    lv_obj_set_style_bg_opa(btn_prev, LV_OPA_70, 0);
-    lv_obj_t *lbl_prev = lv_label_create(btn_prev);
-    lv_label_set_text(lbl_prev, LV_SYMBOL_PREV);
-    lv_obj_set_style_text_color(lbl_prev, lv_color_white(), 0);
-    lv_obj_center(lbl_prev);
-    lv_obj_add_event_cb(btn_prev, prev_click_cb, LV_EVENT_CLICKED, NULL);
-
-    /* Play/Pause button (larger, white circle) */
-    btn_play_pause = lv_button_create(btn_row);
-    lv_obj_set_size(btn_play_pause, 88, 88);
-    lv_obj_set_style_radius(btn_play_pause, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(btn_play_pause, lv_color_white(), 0);
-    lv_obj_t *lbl_pp = lv_label_create(btn_play_pause);
-    lv_label_set_text(lbl_pp, LV_SYMBOL_PLAY);
-    lv_obj_set_style_text_color(lbl_pp, lv_color_black(), 0);
-    lv_obj_set_style_text_font(lbl_pp, &s_font_22, 0);
-    lv_obj_center(lbl_pp);
-    lv_obj_add_event_cb(btn_play_pause, play_pause_click_cb, LV_EVENT_CLICKED, NULL);
-
-    /* Next button */
-    btn_next = lv_button_create(btn_row);
-    lv_obj_set_size(btn_next, 64, 64);
-    lv_obj_set_style_radius(btn_next, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(btn_next, lv_color_make(0x33, 0x33, 0x33), 0);
-    lv_obj_set_style_bg_opa(btn_next, LV_OPA_70, 0);
-    lv_obj_t *lbl_nxt = lv_label_create(btn_next);
-    lv_label_set_text(lbl_nxt, LV_SYMBOL_NEXT);
-    lv_obj_set_style_text_color(lbl_nxt, lv_color_white(), 0);
-    lv_obj_center(lbl_nxt);
-    lv_obj_add_event_cb(btn_next, next_click_cb, LV_EVENT_CLICKED, NULL);
+    /* Previous / Play-Pause / Next — translucent glass discs, primary larger */
+    create_glass_button(btn_row, &btn_prev, &lbl_prev, &gloss_prev,
+                        BTN_SIDE_SIZE, LV_SYMBOL_PREV,
+                        &s_font_26, false, prev_click_cb);
+    create_glass_button(btn_row, &btn_play_pause, &lbl_play_pause,
+                        &gloss_play_pause, BTN_PLAY_SIZE, LV_SYMBOL_PLAY,
+                        &s_font_36, true, play_pause_click_cb);
+    create_glass_button(btn_row, &btn_next, &lbl_next, &gloss_next,
+                        BTN_SIDE_SIZE, LV_SYMBOL_NEXT,
+                        &s_font_26, false, next_click_cb);
 }
 
 /* ── Connect device selector (small pill + compact picker) ───────────── */
@@ -1560,9 +1681,9 @@ static void play_pause_click_cb(lv_event_t *e)
 
     /* Toggle local state immediately for responsive UI */
     is_playing = !is_playing;
-    lv_obj_t *pp_label = lv_obj_get_child(btn_play_pause, 0);
-    if (pp_label) {
-        lv_label_set_text(pp_label, is_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    if (lbl_play_pause) {
+        lv_label_set_text(lbl_play_pause,
+                          is_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     }
 }
 
@@ -1685,9 +1806,9 @@ void nina_spotify_update(const spotify_playback_t *data)
         label_set_text_if_changed(lbl_artist_name, data->artist_name);
 
         /* Update play/pause icon */
-        lv_obj_t *pp_label = lv_obj_get_child(btn_play_pause, 0);
-        if (pp_label) {
-            lv_label_set_text(pp_label, data->is_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+        if (lbl_play_pause) {
+            lv_label_set_text(lbl_play_pause,
+                              data->is_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
         }
 
         /* Update progress bar and time labels */
@@ -1820,9 +1941,8 @@ void nina_spotify_set_idle(void)
 
     /* Update play button to show play icon */
     is_playing = false;
-    lv_obj_t *pp_label = lv_obj_get_child(btn_play_pause, 0);
-    if (pp_label) {
-        lv_label_set_text(pp_label, LV_SYMBOL_PLAY);
+    if (lbl_play_pause) {
+        lv_label_set_text(lbl_play_pause, LV_SYMBOL_PLAY);
     }
 
     /* Hide album art */
@@ -1859,8 +1979,6 @@ void spotify_page_apply_theme(void)
         lv_color_t label_c  = lv_color_hex(current_theme->label_color);  /* dim red */
         lv_color_t track_c  = lv_color_hex(current_theme->bento_border); /* dark red */
         lv_color_t prog_c   = lv_color_hex(current_theme->progress_color);
-        lv_color_t btn_bg_c = lv_color_hex(current_theme->bento_bg);     /* dark red */
-        lv_color_t icon_c   = lv_color_hex(current_theme->text_color);   /* bright red */
 
         /* Titles -> bright red */
         if (lbl_track_title) {
@@ -1906,31 +2024,6 @@ void spotify_page_apply_theme(void)
         if (minimal_progress) {
             lv_obj_set_style_bg_color(minimal_progress, track_c, LV_PART_MAIN);
             lv_obj_set_style_bg_color(minimal_progress, prog_c, LV_PART_INDICATOR);
-        }
-
-        /* Buttons: dark red backgrounds (full opacity), bright red icons */
-        if (btn_prev) {
-            lv_obj_set_style_bg_color(btn_prev, btn_bg_c, 0);
-            lv_obj_set_style_bg_opa(btn_prev, LV_OPA_COVER, 0);
-            lv_obj_t *icon = lv_obj_get_child(btn_prev, 0);
-            if (icon) {
-                lv_obj_set_style_text_color(icon, icon_c, 0);
-            }
-        }
-        if (btn_next) {
-            lv_obj_set_style_bg_color(btn_next, btn_bg_c, 0);
-            lv_obj_set_style_bg_opa(btn_next, LV_OPA_COVER, 0);
-            lv_obj_t *icon = lv_obj_get_child(btn_next, 0);
-            if (icon) {
-                lv_obj_set_style_text_color(icon, icon_c, 0);
-            }
-        }
-        if (btn_play_pause) {
-            lv_obj_set_style_bg_color(btn_play_pause, track_c, 0);
-            lv_obj_t *icon = lv_obj_get_child(btn_play_pause, 0);
-            if (icon) {
-                lv_obj_set_style_text_color(icon, icon_c, 0);
-            }
         }
 
         /* Status panel + empty state still use theme colors (handled below). */
@@ -1988,30 +2081,14 @@ void spotify_page_apply_theme(void)
             /* Indicator is set to progress_color by the shared code below,
              * matching original non-red behavior. */
         }
-        if (btn_prev) {
-            lv_obj_set_style_bg_color(btn_prev, lv_color_make(0x33, 0x33, 0x33), 0);
-            lv_obj_set_style_bg_opa(btn_prev, LV_OPA_70, 0);
-            lv_obj_t *icon = lv_obj_get_child(btn_prev, 0);
-            if (icon) {
-                lv_obj_set_style_text_color(icon, lv_color_white(), 0);
-            }
-        }
-        if (btn_next) {
-            lv_obj_set_style_bg_color(btn_next, lv_color_make(0x33, 0x33, 0x33), 0);
-            lv_obj_set_style_bg_opa(btn_next, LV_OPA_70, 0);
-            lv_obj_t *icon = lv_obj_get_child(btn_next, 0);
-            if (icon) {
-                lv_obj_set_style_text_color(icon, lv_color_white(), 0);
-            }
-        }
-        if (btn_play_pause) {
-            lv_obj_set_style_bg_color(btn_play_pause, lv_color_white(), 0);
-            lv_obj_t *icon = lv_obj_get_child(btn_play_pause, 0);
-            if (icon) {
-                lv_obj_set_style_text_color(icon, lv_color_black(), 0);
-            }
-        }
     }
+
+    /* Transport buttons: rebuild the frosted-glass palette for the current
+     * theme (neutral white glass normally, translucent red glass in Red Night). */
+    style_transport_button(btn_prev, lbl_prev, gloss_prev, false);
+    style_transport_button(btn_play_pause, lbl_play_pause,
+                           gloss_play_pause, true);
+    style_transport_button(btn_next, lbl_next, gloss_next, false);
 
     /* The Spotify page uses mostly fixed dark colors (white text on album art),
      * so theme application is minimal. Apply theme accent to progress bar. */
