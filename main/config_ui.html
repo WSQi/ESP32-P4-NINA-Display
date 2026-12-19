@@ -4668,9 +4668,11 @@
         var controls=document.createElement('div');
         controls.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center';
         var ent=document.createElement('input');
-        ent.type='text'; ent.className='input sm'; ent.placeholder='person.alex or binary_sensor.alex_home';
+        ent.type='text'; ent.className='input sm';
+        ent.placeholder='Search name or entity_id (e.g. alex, binary_sensor.front_door)';
         ent.value=a.presence_entity||'';
-        ent.setAttribute('list','spotifyEntityList');
+        ent.setAttribute('autocomplete','off');
+        ent.setAttribute('data-role','entity');
         ent.style.cssText='flex:2;min-width:210px';
         var st=document.createElement('input');
         st.type='text'; st.className='input sm'; st.placeholder='Auto';
@@ -4682,8 +4684,14 @@
         controls.appendChild(ent); controls.appendChild(st); controls.appendChild(save);
         row.appendChild(controls);
 
+        var sug=document.createElement('div');
+        sug.className='spotify-entity-suggestions';
+        sug.style.cssText='display:none;margin-top:6px;border:1px solid rgba(255,255,255,0.12);border-radius:8px;background:#11151b;max-height:240px;overflow-y:auto';
+        row.appendChild(sug);
+
         var hint=document.createElement('div');
         hint.className='field-hint';
+        hint.setAttribute('data-role','hint');
         hint.style.marginTop='6px';
         if(!a.authorized){
           hint.textContent='Link this Spotify account before binding presence.';
@@ -4694,8 +4702,21 @@
             '. Accounts bound to an away/unknown person are paused.';
         }
         row.appendChild(hint);
+        ent.addEventListener('focus',function(){ spotifyShowEntitySuggestions(a.slot,true); });
+        ent.addEventListener('input',function(){ spotifyShowEntitySuggestions(a.slot,false); });
+        ent.addEventListener('keydown',function(ev){ if(ev.key==='Escape'){ sug.style.display='none'; }});
+        ent.addEventListener('blur',function(ev){
+          /* Keep the list open while the user changes the shared domain
+             filter so onchange can re-filter it without a re-focus. */
+          if(ev.relatedTarget && ev.relatedTarget.id==='spotifyEntityDomain') return;
+          sug.style.display='none';
+        });
         host.appendChild(row);
       });
+      if(d.ha_configured && !_spotifyHaLoaded && !_spotifyHaLoading && !_spotifyHaError){
+        spotifyLoadHaEntities(false);
+      }
+      spotifyUpdateEntityStatus();
     }
     var _spotifyAccountsTimer=null;
     function spotifyStartAccountsTimer(){
@@ -4740,7 +4761,7 @@
     function spotifySavePresence(slot){
       var row=document.querySelector('#spotifyPresenceRows [data-slot="'+slot+'"]');
       if(!row) return;
-      var ent=row.querySelector('input[list="spotifyEntityList"]');
+      var ent=row.querySelector('input[data-role="entity"]');
       var st=row.querySelectorAll('input')[1];
       if(!ent) return;
       spotifyApi('/api/spotify/presence',{slot:slot,entity:ent.value.trim(),state:st?st.value.trim():''})
@@ -4758,24 +4779,184 @@
         setTimeout(spotifyRefreshAccounts,5000);
       }).catch(function(e){showToast('Refresh failed: '+e.message,'error');});
     }
-    function spotifyLoadHaEntities(){
-      fetch('/api/ha-entities').then(function(r){
-        if(!r.ok) throw new Error('HTTP '+r.status);
-        return r.json();
-      }).then(function(d){
-        var allowed={person:1,device_tracker:1,binary_sensor:1,input_boolean:1,sensor:1};
-        var dl=$('spotifyEntityList'); if(!dl) return;
-        dl.innerHTML='';
-        var n=0;
-        ((d&&d.entities)||[]).forEach(function(e){
-          if(!e||!allowed[e.domain]) return;
-          var o=document.createElement('option');
-          o.value=e.entity_id;
-          o.label=(e.name||e.entity_id)+' ('+(e.state||'?')+')';
-          dl.appendChild(o); n++;
+    var _spotifyHaEntities=[];
+    var _spotifyHaLoaded=false;
+    var _spotifyHaLoading=false;
+    var _spotifyHaError='';
+    var _spotifyHaTruncated=false;
+    var _spotifyHaTotal=0;
+    var _spotifyPresenceDomains={person:1,device_tracker:1,binary_sensor:1,input_boolean:1,sensor:1};
+
+    function spotifyUpdateEntityStatus(){
+      var el=$('spotifyEntityStatus');
+      if(!el) return;
+      if(_spotifyHaLoading){
+        el.textContent='Loading Home Assistant entities...';
+        el.style.color='var(--text-hint)';
+      }else if(!_spotifyHaLoaded && _spotifyHaError){
+        el.textContent='Could not load HA entities: '+_spotifyHaError;
+        el.style.color='#ef4444';
+      }else if(!_spotifyHaLoaded){
+        el.textContent='Entity list not loaded — focus an entity field or press Load HA entities';
+        el.style.color='var(--text-hint)';
+      }else if(_spotifyHaTruncated){
+        el.textContent='Showing first '+_spotifyHaEntities.length+' of '+_spotifyHaTotal+' presence entities — narrow the search';
+        el.style.color='#f59e0b';
+      }else{
+        el.textContent=_spotifyHaEntities.length+' Home Assistant entities loaded — search by name or entity_id';
+        el.style.color='var(--text-hint)';
+      }
+    }
+
+    function spotifyEntityMatches(e,q,domain){
+      if(!e||!_spotifyPresenceDomains[e.domain]) return false;
+      if(domain && e.domain!==domain) return false;
+      if(!q) return true;
+      q=q.toLowerCase();
+      var id=(e.entity_id||'').toLowerCase();
+      var nm=(e.name||'').toLowerCase();
+      return id.indexOf(q)>=0 || nm.indexOf(q)>=0;
+    }
+
+    function spotifyEntityRank(e,q,domain){
+      var rank=4;
+      if(e.domain==='person') rank=0;
+      else if(e.domain==='device_tracker') rank=1;
+      else if(e.domain==='binary_sensor') rank=2;
+      else if(e.domain==='input_boolean') rank=3;
+      if(q){
+        var ql=q.toLowerCase();
+        var id=(e.entity_id||'').toLowerCase();
+        var nm=(e.name||'').toLowerCase();
+        if(id.indexOf(ql)===0) rank-=30;
+        else if(nm.indexOf(ql)===0) rank-=20;
+        else if(id.indexOf(ql)>=0) rank-=10;
+        else if(nm.indexOf(ql)>=0) rank-=5;
+      }
+      return rank;
+    }
+
+    function spotifyShowEntitySuggestions(slot,allowLoad){
+      var row=document.querySelector('#spotifyPresenceRows [data-slot="'+slot+'"]');
+      if(!row) return;
+      var ent=row.querySelector('input[data-role="entity"]');
+      var box=row.querySelector('.spotify-entity-suggestions');
+      if(!ent||!box) return;
+      if(allowLoad && !_spotifyHaLoaded && !_spotifyHaLoading){
+        spotifyLoadHaEntities(false);
+      }
+      box.innerHTML='';
+      if(!_spotifyHaLoaded){
+        var msg=document.createElement('div');
+        msg.style.cssText='padding:10px;color:var(--text-hint);font-size:0.82rem';
+        if(_spotifyHaLoading) msg.textContent='Loading Home Assistant entities...';
+        else if(_spotifyHaError) msg.textContent='Could not load HA entities: '+_spotifyHaError+'. Press "Load HA entities" to retry.';
+        else msg.textContent='Press "Load HA entities" to search Home Assistant.';
+        box.appendChild(msg);
+        box.style.display='block';
+        return;
+      }
+      var q=(ent.value||'').trim();
+      var domain=$('spotifyEntityDomain')?$('spotifyEntityDomain').value:'';
+      var matches=_spotifyHaEntities.filter(function(e){ return spotifyEntityMatches(e,q,domain); });
+      matches.sort(function(a,b){
+        var ra=spotifyEntityRank(a,q,domain), rb=spotifyEntityRank(b,q,domain);
+        if(ra!==rb) return ra-rb;
+        return ((a.name||a.entity_id)||'').localeCompare((b.name||b.entity_id)||'');
+      });
+      if(!matches.length){
+        var empty=document.createElement('div');
+        empty.style.cssText='padding:10px;color:var(--text-hint);font-size:0.82rem';
+        empty.textContent=q
+          ?'No matching entities. Try a shorter search, change the domain filter, or type the full entity_id and press Save.'
+          :'No entities for this domain filter.';
+        box.appendChild(empty);
+        box.style.display='block';
+        return;
+      }
+      var limit=30;
+      matches.slice(0,limit).forEach(function(e){
+        var b=document.createElement('button');
+        b.type='button';
+        b.style.cssText='display:block;width:100%;text-align:left;padding:8px 10px;border:0;border-bottom:1px solid rgba(255,255,255,0.06);background:transparent;color:var(--text);cursor:pointer;font:inherit';
+        var nm=document.createElement('div');
+        nm.style.cssText='font-size:0.85rem;color:var(--text)';
+        nm.textContent=(e.name||e.entity_id)+(e.state?'  ·  '+e.state:'');
+        var id=document.createElement('div');
+        id.style.cssText='font-size:0.74rem;color:var(--text-hint);margin-top:2px';
+        id.textContent=e.entity_id;
+        b.appendChild(nm); b.appendChild(id);
+        b.addEventListener('mousedown',function(ev){ ev.preventDefault(); });
+        b.addEventListener('click',function(){
+          ent.value=e.entity_id;
+          box.style.display='none';
+          var hint=row.querySelector('[data-role="hint"]');
+          if(hint) hint.textContent='Selected '+e.entity_id+' — press Save to bind.';
         });
-        showToast(n+' Home Assistant entities loaded','success');
-      }).catch(function(e){showToast('Could not load HA entities: '+e.message,'error');});
+        box.appendChild(b);
+      });
+      if(matches.length>limit){
+        var more=document.createElement('div');
+        more.style.cssText='padding:8px 10px;color:var(--text-hint);font-size:0.75rem';
+        more.textContent='Showing '+limit+' of '+matches.length+' matches — type more to narrow the search.';
+        box.appendChild(more);
+      }
+      box.style.display='block';
+    }
+
+    function spotifyRefreshEntitySuggestions(){
+      var boxes=document.querySelectorAll('#spotifyPresenceRows .spotify-entity-suggestions');
+      for(var i=0;i<boxes.length;i++){
+        if(boxes[i].style.display!=='none'){
+          var row=boxes[i].closest('[data-slot]');
+          if(row) spotifyShowEntitySuggestions(row.dataset.slot,false);
+        }
+      }
+    }
+
+    function spotifyEntityFilterChanged(){
+      spotifyRefreshEntitySuggestions();
+    }
+
+    function spotifyLoadHaEntities(showToastOnDone){
+      if(showToastOnDone===undefined) showToastOnDone=true;
+      if(_spotifyHaLoading) return;
+      _spotifyHaLoading=true;
+      _spotifyHaError='';
+      spotifyUpdateEntityStatus();
+      fetch('/api/ha-entities?domains=person,device_tracker,binary_sensor,input_boolean,sensor',{cache:'no-store'})
+        .then(function(r){
+          if(!r.ok){
+            return r.text().then(function(txt){
+              var msg='HTTP '+r.status;
+              try{var j=JSON.parse(txt); if(j&&j.error) msg=j.error;}catch(e){}
+              throw new Error(msg);
+            });
+          }
+          return r.json();
+        })
+        .then(function(d){
+          _spotifyHaEntities=((d&&d.entities)||[]).filter(function(e){
+            return e&&e.entity_id&&_spotifyPresenceDomains[e.domain];
+          });
+          _spotifyHaLoaded=true;
+          _spotifyHaLoading=false;
+          _spotifyHaTruncated=!!(d&&d.truncated);
+          _spotifyHaTotal=(d&&d.total)||_spotifyHaEntities.length;
+          spotifyUpdateEntityStatus();
+          spotifyRefreshEntitySuggestions();
+          if(showToastOnDone){
+            showToast(_spotifyHaEntities.length+' Home Assistant entities loaded'+
+              (_spotifyHaTruncated?' (first '+_spotifyHaEntities.length+' of '+_spotifyHaTotal+')':''),'success');
+          }
+        })
+        .catch(function(e){
+          _spotifyHaLoading=false;
+          _spotifyHaError=e.message||'request failed';
+          spotifyUpdateEntityStatus();
+          spotifyRefreshEntitySuggestions();
+          if(showToastOnDone) showToast('Could not load HA entities: '+_spotifyHaError,'error');
+        });
     }
     function spotifySwitchAccount(slot){
       spotifyApi('/api/spotify/account',{slot:slot}).then(function(){
@@ -4854,7 +5035,7 @@
       if($('spotifyPresenceCard')) $('spotifyPresenceCard').style.display=on?'block':'none';
       if($('spotifyPlayerCard')) $('spotifyPlayerCard').style.display=on?'block':'none';
       pgSetRowsAvail(6,on); /* Spotify page rows in all three lists */
-      if(on){ updateSpotifyStatus(); spotifyRefreshAccounts(); }
+      if(on){ updateSpotifyStatus(); spotifyRefreshAccounts(); if(!_spotifyHaLoaded && !_spotifyHaLoading && !_spotifyHaError) spotifyLoadHaEntities(false); }
     }
 
     /* Spotify OAuth callback is now handled via popup polling in spotifyLogin() —

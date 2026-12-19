@@ -410,14 +410,57 @@ esp_err_t ha_test_get_handler(httpd_req_t *req)
     return send_json_response(req, root);
 }
 
+/* Raw entity-id domain prefix (text before the first dot). Kept independent of
+ * ha_domain_t: the dashboard tile enum only covers tile-capable domains, while
+ * presence bindings also need person/device_tracker and the entity picker
+ * shows every domain. */
+static void ha_entity_domain_raw(const char *entity_id, char *out, size_t out_len)
+{
+    if (!out || out_len == 0) return;
+    out[0] = '\0';
+    if (!entity_id) return;
+    const char *dot = strchr(entity_id, '.');
+    if (!dot || dot == entity_id) return;
+    size_t n = (size_t)(dot - entity_id);
+    if (n >= out_len) n = out_len - 1;
+    memcpy(out, entity_id, n);
+    out[n] = '\0';
+}
+
+/* True when domains_csv is empty (no filter) or contains the entity's domain.
+ * Case-insensitive comma-separated match, e.g. "person,device_tracker". */
+static bool ha_entity_domain_allowed(const char *entity_id, const char *domains_csv)
+{
+    if (!domains_csv || domains_csv[0] == '\0') return true;
+    const char *dot = strchr(entity_id, '.');
+    if (!dot || dot == entity_id) return false;
+    size_t dlen = (size_t)(dot - entity_id);
+    const char *p = domains_csv;
+    while (*p) {
+        while (*p == ',' || *p == ' ') p++;
+        const char *start = p;
+        while (*p && *p != ',') p++;
+        const char *end = p;
+        while (end > start && end[-1] == ' ') end--;
+        if ((size_t)(end - start) == dlen &&
+            strncasecmp(start, entity_id, dlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * @brief GET /api/ha-entities -- the entity list for the dashboard builder.
  *
  * Fetches GET {base}/api/states through the device (so the token never reaches
  * the browser) and returns a compact array:
- *   {"entities":[{"entity_id","name","domain","state"}, ...]}
- * Honours X-HA-BASE / X-HA-TOKEN like Probe/Test so the builder can load the
- * list before Save. Capped so a huge install cannot exhaust memory.
+ *   {"entities":[{"entity_id","name","domain","state"}, ...],
+ *    "total":N,"truncated":bool}
+ * Optional ?domains=person,device_tracker,binary_sensor filters before the cap,
+ * so large installs can still retrieve every presence-relevant entity. Honours
+ * X-HA-BASE / X-HA-TOKEN like Probe/Test so the builder can load the list before
+ * Save. Capped so a huge install cannot exhaust memory.
  */
 esp_err_t ha_entities_get_handler(httpd_req_t *req)
 {
@@ -434,6 +477,16 @@ esp_err_t ha_entities_get_handler(httpd_req_t *req)
         httpd_resp_send(req, "{\"error\":\"Home Assistant base URL not configured\"}", HTTPD_RESP_USE_STRLEN);
         return ESP_OK;
     }
+
+    char qbuf[160] = {0};
+    char domain_filter[128] = {0};
+    if (httpd_req_get_url_query_str(req, qbuf, sizeof(qbuf)) == ESP_OK) {
+        if (httpd_query_key_value(qbuf, "domains", domain_filter,
+                                  sizeof(domain_filter)) != ESP_OK) {
+            domain_filter[0] = '\0';
+        }
+    }
+    bool filtered = domain_filter[0] != '\0';
 
     cJSON *states = ha_client_fetch_states(base, token);
     if (!states) {
@@ -457,34 +510,51 @@ esp_err_t ha_entities_get_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    const int max_entities = 600;
+    /* A domain-filtered presence/picker request gets a higher cap because the
+     * filtered set is much smaller and must not silently drop binary sensors
+     * or people behind unrelated dashboard entities. */
+    const int max_entities = filtered ? 1500 : 600;
     int n = 0;
+    int total = 0;
+    bool truncated = false;
     cJSON *e = NULL;
     cJSON_ArrayForEach(e, states) {
-        if (n >= max_entities) break;
         if (!cJSON_IsObject(e)) continue;
         cJSON *eid = cJSON_GetObjectItem(e, "entity_id");
         if (!cJSON_IsString(eid) || !eid->valuestring || !strchr(eid->valuestring, '.')) {
             continue;
         }
+        if (!ha_entity_domain_allowed(eid->valuestring, domain_filter)) continue;
+        total++;
+        if (n >= max_entities) {
+            truncated = true;
+            continue;
+        }
         cJSON *attrs = cJSON_GetObjectItem(e, "attributes");
         cJSON *fn = attrs ? cJSON_GetObjectItem(attrs, "friendly_name") : NULL;
         cJSON *st = cJSON_GetObjectItem(e, "state");
+        char domain[32];
+        ha_entity_domain_raw(eid->valuestring, domain, sizeof(domain));
 
         cJSON *item = cJSON_CreateObject();
-        if (!item) break;
+        if (!item) {
+            truncated = true;
+            break;
+        }
         cJSON_AddStringToObject(item, "entity_id", eid->valuestring);
         cJSON_AddStringToObject(item, "name",
                                 (cJSON_IsString(fn) && fn->valuestring && fn->valuestring[0])
                                     ? fn->valuestring : eid->valuestring);
-        cJSON_AddStringToObject(item, "domain",
-                                ha_domain_name(ha_domain_from_entity(eid->valuestring)));
+        cJSON_AddStringToObject(item, "domain", domain);
         cJSON_AddStringToObject(item, "state",
                                 (cJSON_IsString(st) && st->valuestring) ? st->valuestring : "");
         cJSON_AddItemToArray(arr, item);
         n++;
     }
     cJSON_Delete(states);
+
+    cJSON_AddNumberToObject(root, "total", total);
+    cJSON_AddBoolToObject(root, "truncated", truncated);
 
     return send_json_response(req, root);
 }

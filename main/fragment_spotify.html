@@ -54,15 +54,25 @@
 
       <div class="card" id="spotifyPresenceCard">
         <div class="card-title"><span class="card-title-label">Home Presence <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
-        <div class="help-popover"><div class="help-popover-title">Home Presence</div><p>Bind each Spotify account to a Home Assistant person or device tracker. A bound account is only active while that person is home. If the active account's person leaves, the device switches to another account whose person is home; if none are eligible, Spotify pauses until someone returns.</p><p>Leave an account unbound to keep the original behavior: it stays active everywhere, with no presence detection. "Expected state" is optional; leave it empty to use "home" for person/device_tracker entities and "on" for binary_sensor/input_boolean entities.</p></div>
+        <div class="help-popover"><div class="help-popover-title">Home Presence</div><p>Bind each Spotify account to a Home Assistant person, device tracker, or presence binary sensor. A bound account is only active while that person or sensor is home. If the active account's entity leaves, the device switches to another account whose entity is home; if none are eligible, Spotify pauses until someone returns.</p><p>Leave an account unbound to keep the original behavior: it stays active everywhere, with no presence detection. Search each account's entity box by friendly name or entity_id; person, device_tracker, binary_sensor, input_boolean and sensor are supported. You can also type a full entity_id such as binary_sensor.front_door and press Save. "Expected state" is optional; leave it empty to use "home" for person/device_tracker entities and "on" for binary_sensor/input_boolean entities.</p></div>
         <div id="spotifyPresenceSummary" class="field-hint" style="margin-bottom:10px">Checking presence...</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+          <select class="input sm" id="spotifyEntityDomain" onchange="spotifyEntityFilterChanged()" style="flex:1;min-width:170px">
+            <option value="">All presence domains</option>
+            <option value="person">person</option>
+            <option value="device_tracker">device_tracker</option>
+            <option value="binary_sensor">binary_sensor</option>
+            <option value="input_boolean">input_boolean</option>
+            <option value="sensor">sensor</option>
+          </select>
+          <span id="spotifyEntityStatus" class="field-hint" style="margin:0">Entity list not loaded</span>
+        </div>
         <div id="spotifyPresenceRows"></div>
-        <datalist id="spotifyEntityList"></datalist>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
           <button type="button" class="btn btn-outline sm" onclick="spotifyLoadHaEntities()">Load HA entities</button>
           <button type="button" class="btn btn-outline sm" onclick="spotifyRefreshPresence()">Refresh presence</button>
         </div>
-        <div class="field-hint" style="margin-top:8px">Reload the entity list from Home Assistant, then pick the person or presence helper for each account. Bound accounts fail closed: if Home Assistant cannot confirm the person is home, the account is paused.</div>
+        <div class="field-hint" style="margin-top:8px">Focus or type in an account's entity box to search by friendly name or entity_id. Load HA entities reloads person, device_tracker, binary_sensor, input_boolean and sensor entities from Home Assistant. Bound accounts fail closed: if Home Assistant cannot confirm the entity is home, the account is paused.</div>
       </div>
 
       <div class="card" id="spotifyPlayerCard">
