@@ -1089,6 +1089,8 @@ void spotify_poll_task(void *arg)
             art_retries = 0;
             last_active_slot = active_slot;
             if (spotify_action_queue) xQueueReset(spotify_action_queue);
+            int stale_vol;
+            spotify_client_take_staged_volume(&stale_vol);
             if (page_active && bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
                 nina_spotify_set_idle();
                 bsp_display_unlock();
@@ -1101,6 +1103,8 @@ void spotify_poll_task(void *arg)
              * person at home. Keep the account tokens loaded but do not call
              * Spotify, do not run auto-home, and drop stale control actions. */
             if (spotify_action_queue) xQueueReset(spotify_action_queue);
+            int stale_vol;
+            spotify_client_take_staged_volume(&stale_vol);
             spotify_client_destroy_connection();
             spotify_client_clear_cached_playback();
             prev_track_id[0] = '\0';
@@ -1156,7 +1160,20 @@ void spotify_poll_task(void *arg)
                             bsp_display_unlock();
                         }
                         break;
+                    case SPOTIFY_ACTION_VOLUME: {
+                        int vol;
+                        if (spotify_client_take_staged_volume(&vol)) {
+                            spotify_client_set_volume(vol);
+                        }
+                        break;
+                    }
                 }
+            }
+            /* Also pick up a staged volume if its wake-up action could not fit
+             * in a momentarily full action queue. */
+            int staged_vol;
+            if (spotify_client_take_staged_volume(&staged_vol)) {
+                spotify_client_set_volume(staged_vol);
             }
         }
 

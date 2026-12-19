@@ -40,6 +40,8 @@ typedef struct {
     char device_name[SPOTIFY_MAX_DEVICE_NAME_LEN];
     int progress_ms;                             // Current playback position
     int duration_ms;                             // Track duration
+    int volume_percent;                          // Active device volume (0-100)
+    bool has_volume;                             // volume_percent came from API
     int64_t fetched_at_ms;                       // esp_timer_get_time()/1000 when fetched
 } spotify_playback_t;
 
@@ -62,6 +64,8 @@ typedef enum {
     /* Fetch the Connect-device list and update the cache; the poll task also
      * refreshes the on-device picker when the fetch completes. */
     SPOTIFY_ACTION_REFRESH_DEVICES,
+    /* Apply the staged device volume (see spotify_client_stage_volume). */
+    SPOTIFY_ACTION_VOLUME,
 } spotify_action_t;
 
 /** Action queue — poll task or web handler can enqueue, poll task dequeues */
@@ -100,6 +104,8 @@ esp_err_t spotify_client_play(void);
 esp_err_t spotify_client_pause(void);
 esp_err_t spotify_client_next(void);
 esp_err_t spotify_client_previous(void);
+/** Set the active/target device volume (0-100). */
+esp_err_t spotify_client_set_volume(int volume_percent);
 
 /**
  * Fetch GET /me/player/devices and copy the raw JSON body into a PSRAM buffer.
@@ -128,6 +134,15 @@ void spotify_client_stage_transfer(const char *device_id);
 /** Take (and clear) the staged transfer target, if one was staged.
  *  @return true if a staged target was consumed (may be an empty string). */
 bool spotify_client_take_staged_transfer(char *buf, size_t buf_size);
+
+/** Stage a volume for the next SPOTIFY_ACTION_VOLUME. The poll task consumes
+ *  the latest staged value, so queueing the action per drag tick never sends
+ *  stale intermediate percentages. */
+void spotify_client_stage_volume(int volume_percent);
+
+/** Take (and clear) the staged volume value (0-100).
+ *  @return true if a value was staged. */
+bool spotify_client_take_staged_volume(int *volume_out);
 
 /** Fetch GET /me/player/devices on the poll task and update the cached list.
  *  Bumps the revision counter on every successful refresh. */

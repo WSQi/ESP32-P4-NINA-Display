@@ -79,6 +79,10 @@ static char s_staged_device[SPOTIFY_MAX_DEVICE_ID_LEN];
 static bool s_staged_valid;
 static portMUX_TYPE s_staged_mux = portMUX_INITIALIZER_UNLOCKED;
 
+/* Staged volume for SPOTIFY_ACTION_VOLUME (-1 = nothing staged). */
+static int s_staged_volume = -1;
+static portMUX_TYPE s_staged_volume_mux = portMUX_INITIALIZER_UNLOCKED;
+
 /* Cached Connect-device list + revision, guarded by s_mutex. */
 static spotify_device_info_t s_devices[SPOTIFY_MAX_DEVICES];
 static int s_device_count;
@@ -156,6 +160,28 @@ bool spotify_client_take_staged_transfer(char *buf, size_t buf_size)
     return valid;
 }
 
+void spotify_client_stage_volume(int volume_percent)
+{
+    if (volume_percent < 0) volume_percent = 0;
+    if (volume_percent > 100) volume_percent = 100;
+    portENTER_CRITICAL(&s_staged_volume_mux);
+    s_staged_volume = volume_percent;
+    portEXIT_CRITICAL(&s_staged_volume_mux);
+}
+
+bool spotify_client_take_staged_volume(int *volume_out)
+{
+    bool valid = false;
+    portENTER_CRITICAL(&s_staged_volume_mux);
+    if (s_staged_volume >= 0) {
+        if (volume_out) *volume_out = s_staged_volume;
+        s_staged_volume = -1;
+        valid = true;
+    }
+    portEXIT_CRITICAL(&s_staged_volume_mux);
+    return valid;
+}
+
 int spotify_client_get_devices(spotify_device_info_t *out, int max_count)
 {
     if (!out || max_count <= 0) return 0;
@@ -221,8 +247,10 @@ static esp_err_t send_control_request(const char *path, int method,
     char target[sizeof(s_target_device)];
     spotify_client_get_target_device(target, sizeof(target));
     if (use_target && target[0]) {
-        n = snprintf(url, sizeof(url), "%s%s?device_id=%s",
-                     SPOTIFY_API_BASE, path ? path : "", target);
+        /* Paths with a query (e.g. /volume?volume_percent=50) need '&'. */
+        const char *sep = (path && strchr(path, '?')) ? "&" : "?";
+        n = snprintf(url, sizeof(url), "%s%s%sdevice_id=%s",
+                     SPOTIFY_API_BASE, path ? path : "", sep, target);
     } else {
         n = snprintf(url, sizeof(url), "%s%s", SPOTIFY_API_BASE, path ? path : "");
     }
@@ -510,6 +538,14 @@ esp_err_t spotify_client_get_currently_playing(spotify_playback_t *out)
         if (cJSON_IsString(dname) && dname->valuestring) {
             snprintf(pb.device_name, sizeof(pb.device_name), "%s", dname->valuestring);
         }
+        cJSON *vol = cJSON_GetObjectItem(device, "volume_percent");
+        if (cJSON_IsNumber(vol)) {
+            int v = (int)vol->valuedouble;
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            pb.volume_percent = v;
+            pb.has_volume = true;
+        }
     }
 
     cJSON_Delete(json);
@@ -608,6 +644,15 @@ esp_err_t spotify_client_next(void)
 esp_err_t spotify_client_previous(void)
 {
     return send_control_request("/previous", HTTP_METHOD_POST, NULL, true);
+}
+
+esp_err_t spotify_client_set_volume(int volume_percent)
+{
+    if (volume_percent < 0) volume_percent = 0;
+    if (volume_percent > 100) volume_percent = 100;
+    char path[48];
+    snprintf(path, sizeof(path), "/volume?volume_percent=%d", volume_percent);
+    return send_control_request(path, HTTP_METHOD_PUT, NULL, true);
 }
 
 esp_err_t spotify_client_transfer(const char *device_id)

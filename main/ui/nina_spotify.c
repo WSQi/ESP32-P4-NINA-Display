@@ -106,6 +106,18 @@ static void spotify_fonts_init(void)
 #define BTN_SIDE_SIZE       68        /* Prev/next frosted-glass discs */
 #define BTN_PLAY_SIZE       96        /* Primary play/pause frosted-glass disc */
 #define BTN_ROW_GAP         36        /* Spacing between transport discs */
+/* Minimal volume slider between the time labels and the transport row. Same
+ * footprint as the disc row so the stack stays left/right aligned. */
+#define VOL_ROW_Y           57        /* Top edge inside controls_zone */
+#define VOL_ROW_WIDTH       304       /* Matches 68 + 36 + 96 + 36 + 68 */
+#define VOL_ROW_HEIGHT      28
+#define VOL_ROW_PAD_HOR     9         /* Room for the knob's end overhang */
+#define VOL_ICON_SIZE       24
+#define VOL_ICON_GAP        14
+#define VOL_TRACK_HEIGHT    4         /* Matches the progress bar thickness */
+#define VOL_KNOB_PAD        7         /* 18 px knob = track + 2 * pad */
+#define VOL_HIT_PAD         11        /* 40 px touch target around the knob */
+#define VOL_SYNC_HOLD_MS    4000      /* Keep a local edit until Spotify confirms */
 /* Y of the progress bar, and through it the whole control stack: the
  * click-absorbing zone starts 16 px above and is 236 px tall, and the button
  * row is aligned to that zone's bottom. 500 on square; on round the stack
@@ -140,6 +152,11 @@ static lv_obj_t *gloss_next = NULL;
 static lv_obj_t *bar_progress = NULL;
 static lv_obj_t *lbl_time_elapsed = NULL;
 static lv_obj_t *lbl_time_total = NULL;
+static lv_obj_t *volume_row = NULL;
+static lv_obj_t *lbl_volume_icon = NULL;
+static lv_obj_t *volume_slider = NULL;
+static int volume_pending_value = -1;        /* -1 = no local edit in flight */
+static int64_t volume_pending_until_ms = 0;  /* release hold for stale polls */
 
 /* Minimal mode widgets (overlay content shown instead of controls when tapped) */
 static lv_obj_t *minimal_info_cont = NULL;     /* Centered flex container */
@@ -216,6 +233,8 @@ static void page_touch_cb(lv_event_t *e);
 static void play_pause_click_cb(lv_event_t *e);
 static void prev_click_cb(lv_event_t *e);
 static void next_click_cb(lv_event_t *e);
+static void volume_slider_cb(lv_event_t *e);
+static void volume_row_click_cb(lv_event_t *e);
 static void device_pill_click_cb(lv_event_t *e);
 static void device_picker_close(void);
 static void device_picker_rebuild(void);
@@ -734,6 +753,54 @@ static void style_transport_button(lv_obj_t *btn, lv_obj_t *icon,
     }
 }
 
+/* Volume slider palette: matches the progress line (white/gray in standard
+ * themes, red chrome in Red Night) so it reads as part of the same control
+ * stack instead of a separate card. */
+static void style_volume_control(void)
+{
+    if (!volume_slider) return;
+
+    bool red = theme_is_red_night(current_theme);
+    lv_color_t track_c = red ? lv_color_hex(current_theme->bento_border)
+                             : lv_color_hex(0x444444);
+    lv_color_t fill_c  = red ? lv_color_hex(current_theme->progress_color)
+                             : lv_color_white();
+    lv_color_t knob_c  = red ? lv_color_hex(current_theme->text_color)
+                             : lv_color_white();
+    lv_color_t icon_c  = red ? lv_color_hex(current_theme->label_color)
+                             : lv_color_hex(0xAAAAAA);
+
+    lv_obj_set_style_bg_color(volume_slider, track_c, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(volume_slider, fill_c, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(volume_slider, knob_c, LV_PART_KNOB);
+    if (lbl_volume_icon) {
+        lv_obj_set_style_text_color(lbl_volume_icon, icon_c, 0);
+    }
+}
+
+static const char *volume_icon_symbol(int volume)
+{
+    if (volume <= 0) return LV_SYMBOL_MUTE;
+    if (volume < 50) return LV_SYMBOL_VOLUME_MID;
+    return LV_SYMBOL_VOLUME_MAX;
+}
+
+static void volume_update_icon(int volume)
+{
+    if (!lbl_volume_icon) return;
+    label_set_text_if_changed(lbl_volume_icon, volume_icon_symbol(volume));
+}
+
+static void restart_idle_timer(void)
+{
+    if (is_idle || !idle_timer) return;
+    uint8_t timeout_s = app_config_get()->spotify_overlay_timeout_s;
+    if (timeout_s == 0) return;
+    lv_timer_set_period(idle_timer, (uint32_t)timeout_s * 1000);
+    lv_timer_reset(idle_timer);
+    lv_timer_resume(idle_timer);
+}
+
 /* Soft specular sheen across the upper half of a glass disc. Created before
  * the icon so the glyph stays crisp above the highlight; non-clickable so
  * taps fall through to the button. */
@@ -844,6 +911,66 @@ static void create_controls(void)
     create_glass_button(btn_row, &btn_next, &lbl_next, &gloss_next,
                         BTN_SIDE_SIZE, LV_SYMBOL_NEXT,
                         &s_font_26, false, next_click_cb);
+
+    /* Minimal volume slider — thin line + small glass-matching knob, with a
+     * speaker glyph that tracks mute / mid / max. Kept in controls_zone so it
+     * hides with the rest of the overlay. */
+    spotify_playback_t cached;
+    spotify_client_get_cached_playback(&cached);
+    int initial_volume = cached.has_volume ? cached.volume_percent : 50;
+    if (initial_volume < 0) initial_volume = 0;
+    if (initial_volume > 100) initial_volume = 100;
+
+    volume_row = lv_obj_create(controls_zone);
+    lv_obj_remove_style_all(volume_row);
+    lv_obj_set_size(volume_row, VOL_ROW_WIDTH, VOL_ROW_HEIGHT);
+    lv_obj_align(volume_row, LV_ALIGN_TOP_MID, 0, VOL_ROW_Y);
+    lv_obj_set_style_pad_hor(volume_row, VOL_ROW_PAD_HOR, 0);
+    lv_obj_set_style_pad_column(volume_row, VOL_ICON_GAP, 0);
+    lv_obj_set_flex_flow(volume_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(volume_row, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(volume_row, LV_OBJ_FLAG_SCROLLABLE);
+    /* Clickable so a tap on the bare track (where the LVGL slider's hit test
+     * only accepts the knob) can jump to that position. Keep horizontal drags
+     * from turning into page swipes. */
+    lv_obj_remove_flag(volume_row, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(volume_row, volume_row_click_cb, LV_EVENT_CLICKED, NULL);
+
+    lbl_volume_icon = lv_label_create(volume_row);
+    lv_obj_set_width(lbl_volume_icon, VOL_ICON_SIZE);
+    lv_obj_set_style_text_align(lbl_volume_icon, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(lbl_volume_icon, &s_font_18, 0);
+    lv_label_set_text(lbl_volume_icon, volume_icon_symbol(initial_volume));
+
+    volume_slider = lv_slider_create(volume_row);
+    lv_obj_set_height(volume_slider, VOL_TRACK_HEIGHT);
+    lv_obj_set_flex_grow(volume_slider, 1);
+    lv_slider_set_range(volume_slider, 0, 100);
+    lv_slider_set_value(volume_slider, initial_volume, LV_ANIM_OFF);
+    lv_obj_set_style_radius(volume_slider, VOL_TRACK_HEIGHT / 2, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(volume_slider, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(volume_slider, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(volume_slider, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(volume_slider, VOL_TRACK_HEIGHT / 2,
+                            LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(volume_slider, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(volume_slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(volume_slider, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_border_width(volume_slider, 0, LV_PART_KNOB);
+    lv_obj_set_style_shadow_width(volume_slider, 0, LV_PART_KNOB);
+    lv_obj_set_style_outline_width(volume_slider, 0, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(volume_slider, VOL_KNOB_PAD, LV_PART_KNOB);
+    lv_obj_set_ext_click_area(volume_slider, VOL_HIT_PAD);
+    lv_obj_remove_flag(volume_slider, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(volume_slider, volume_slider_cb,
+                        LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(volume_slider, volume_slider_cb,
+                        LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(volume_slider, volume_slider_cb,
+                        LV_EVENT_PRESS_LOST, NULL);
+
+    style_volume_control();
 }
 
 /* ── Connect device selector (small pill + compact picker) ───────────── */
@@ -1705,6 +1832,72 @@ static void next_click_cb(lv_event_t *e)
     spotify_kick_poll();
 }
 
+static void volume_commit(int v)
+{
+    /* Hold the locally shown value until Spotify confirms it, so the next
+     * poll cannot snap the knob backward while the PUT is still in flight. */
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    volume_pending_value = v;
+    volume_pending_until_ms = now_ms + VOL_SYNC_HOLD_MS;
+    if (!spotify_presence_account_active()) return;
+    spotify_client_stage_volume(v);
+    if (spotify_action_queue) {
+        spotify_action_t action = SPOTIFY_ACTION_VOLUME;
+        xQueueSend(spotify_action_queue, &action, 0);
+    }
+    spotify_kick_poll();
+}
+
+static void volume_slider_cb(lv_event_t *e)
+{
+    if (!volume_slider) return;
+    lv_event_code_t code = lv_event_get_code(e);
+    int v = (int)lv_slider_get_value(volume_slider);
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+
+    volume_update_icon(v);
+    restart_idle_timer();
+
+    if (code == LV_EVENT_VALUE_CHANGED) {
+        /* Dragging: update only the local preview; commit once on release so
+         * one drag sends one request with the final percentage. */
+        volume_pending_value = v;
+        volume_pending_until_ms = esp_timer_get_time() / 1000 + VOL_SYNC_HOLD_MS;
+        return;
+    }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        volume_commit(v);
+    }
+}
+
+static void volume_row_click_cb(lv_event_t *e)
+{
+    lv_event_stop_bubbling(e);
+    if (!volume_slider) return;
+
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    lv_area_t a;
+    lv_obj_get_coords(volume_slider, &a);
+    /* Ignore taps on the speaker glyph / gutters; only the track sets a level. */
+    if (p.x < a.x1 || p.x > a.x2) return;
+
+    int32_t w = a.x2 - a.x1 + 1;
+    if (w <= 0) return;
+    int v = (int)(((p.x - a.x1) * 100 + w / 2) / w);
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+
+    lv_slider_set_value(volume_slider, v, LV_ANIM_OFF);
+    volume_update_icon(v);
+    restart_idle_timer();
+    volume_commit(v);
+}
+
 /* ── Public API: update ──────────────────────────────────────────────── */
 
 void nina_spotify_update(const spotify_playback_t *data)
@@ -1837,6 +2030,23 @@ void nina_spotify_update(const spotify_playback_t *data)
         }
     }
 
+    /* Volume slider — mirror the active device while no local edit is in
+     * flight; keep the user's value during drag / until Spotify confirms. */
+    if (volume_slider && data->has_volume) {
+        int vol = data->volume_percent;
+        if (vol < 0) vol = 0;
+        if (vol > 100) vol = 100;
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        if (volume_pending_value >= 0 &&
+            (vol == volume_pending_value || now_ms >= volume_pending_until_ms)) {
+            volume_pending_value = -1;
+        }
+        if (volume_pending_value < 0 && !lv_slider_is_dragged(volume_slider)) {
+            lv_slider_set_value(volume_slider, vol, LV_ANIM_OFF);
+            volume_update_icon(vol);
+        }
+    }
+
     /* Keep the Connect pill in sync with the active/target device. */
     device_pill_update();
 
@@ -1938,6 +2148,7 @@ void nina_spotify_set_idle(void)
     lv_bar_set_value(bar_progress, 0, LV_ANIM_OFF);
     lv_label_set_text(lbl_time_elapsed, "0:00");
     lv_label_set_text(lbl_time_total, "0:00");
+    volume_pending_value = -1;
 
     /* Update play button to show play icon */
     is_playing = false;
@@ -2089,6 +2300,7 @@ void spotify_page_apply_theme(void)
     style_transport_button(btn_play_pause, lbl_play_pause,
                            gloss_play_pause, true);
     style_transport_button(btn_next, lbl_next, gloss_next, false);
+    style_volume_control();
 
     /* The Spotify page uses mostly fixed dark colors (white text on album art),
      * so theme application is minimal. Apply theme accent to progress bar. */
