@@ -67,7 +67,9 @@ LV_FONT_DECLARE(lv_font_cjk_22);
 LV_FONT_DECLARE(lv_font_cjk_rest_22);
 static lv_font_t s_cjk22;            /* cjk22 + 22 px rare-glyph fallback */
 static lv_font_t s_media_title_font; /* Montserrat 24 -> cjk22 */
+static lv_font_t s_media_title_sm;   /* Montserrat 22 -> cjk22 (2x2 media) */
 static lv_font_t s_media_artist_font;/* Montserrat 20 -> cjk22 */
+static lv_font_t s_media_artist_sm;  /* Montserrat 14 -> cjk22 (2x2 media) */
 static lv_font_t s_media_title_lg;   /* Montserrat 32 -> cjk22 (4x2 hero) */
 static lv_font_t s_media_artist_lg;  /* Montserrat 22 -> cjk22 (4x2 hero) */
 static bool      s_media_font_ready;
@@ -82,8 +84,14 @@ static void media_fonts_init(void)
     s_media_title_font = lv_font_montserrat_24;
     s_media_title_font.fallback = &s_cjk22;
 
+    s_media_title_sm = lv_font_montserrat_22;
+    s_media_title_sm.fallback = &s_cjk22;
+
     s_media_artist_font = lv_font_montserrat_20;
     s_media_artist_font.fallback = &s_cjk22;
+
+    s_media_artist_sm = lv_font_montserrat_14;
+    s_media_artist_sm.fallback = &s_cjk22;
 
     s_media_title_lg = lv_font_montserrat_32;
     s_media_title_lg.fallback = &s_cjk22;
@@ -98,26 +106,26 @@ static void media_fonts_init(void)
  * explicit colour. Matches the design's coloured chips on a dark bento. */
 static uint32_t domain_accent(ha_domain_t domain) {
     switch (domain) {
-    case HA_DOMAIN_LIGHT:        return 0xf59e0b;  /* amber   */
+    case HA_DOMAIN_LIGHT:        return 0xf3a34f;  /* amber   */
     case HA_DOMAIN_SWITCH:
-    case HA_DOMAIN_INPUT_BOOLEAN:return 0x10b981;  /* emerald */
-    case HA_DOMAIN_BUTTON:       return 0x22c55e;  /* green   */
+    case HA_DOMAIN_INPUT_BOOLEAN:return 0x7ecca0;  /* green   */
+    case HA_DOMAIN_BUTTON:       return 0xe8786a;  /* coral   */
     case HA_DOMAIN_CLIMATE:
-    case HA_DOMAIN_WATER_HEATER: return 0xf97316;  /* orange  */
-    case HA_DOMAIN_FAN:          return 0x06b6d4;  /* cyan    */
-    case HA_DOMAIN_HUMIDIFIER:   return 0x38bdf8;  /* sky     */
-    case HA_DOMAIN_COVER:        return 0x8b5cf6;  /* violet  */
-    case HA_DOMAIN_ALARM:        return 0xef4444;  /* red     */
-    case HA_DOMAIN_MEDIA_PLAYER: return 0xec4899;  /* pink    */
+    case HA_DOMAIN_WATER_HEATER: return 0xe18a5f;  /* coral-orange */
+    case HA_DOMAIN_FAN:          return 0x6bbecf;  /* cyan/teal */
+    case HA_DOMAIN_HUMIDIFIER:   return 0x65bebe;  /* teal    */
+    case HA_DOMAIN_COVER:        return 0x7ecca0;  /* green   */
+    case HA_DOMAIN_ALARM:        return 0x7ecca0;  /* green when disarmed */
+    case HA_DOMAIN_MEDIA_PLAYER: return 0x71a9f4;  /* blue    */
     case HA_DOMAIN_VACUUM:
-    case HA_DOMAIN_LAWN_MOWER:   return 0x14b8a6;  /* teal    */
-    case HA_DOMAIN_WEATHER:      return 0x60a5fa;  /* blue    */
+    case HA_DOMAIN_LAWN_MOWER:   return 0x8fd18a;  /* soft green */
+    case HA_DOMAIN_WEATHER:      return 0x65bebe;  /* teal    */
     case HA_DOMAIN_CAMERA:
-    case HA_DOMAIN_IMAGE:        return 0x3b82f6;  /* blue    */
-    case HA_DOMAIN_BINARY_SENSOR:return 0xa78bfa;  /* lilac   */
+    case HA_DOMAIN_IMAGE:        return 0x60a5fa;  /* blue    */
+    case HA_DOMAIN_BINARY_SENSOR:return 0x74ccb5;  /* mint    */
     case HA_DOMAIN_SENSOR:
     case HA_DOMAIN_UNKNOWN:
-    default:                     return 0x94a3b8;  /* slate   */
+    default:                     return 0x65bebe;  /* teal    */
     }
 }
 
@@ -170,16 +178,47 @@ static uint32_t mix_color(uint32_t a, uint32_t b, int pct_b)
 }
 
 /* A card background that separates a tile from the global background: lift the
- * theme base, then tint it with the tile accent. Red Night is luminance-mapped
- * so the panel stays monochrome red. */
+ * theme base, then tint it strongly with the tile accent (V3 reference style).
+ * Red Night is luminance-mapped so the panel stays monochrome red. */
 static uint32_t tile_card_bg(uint32_t accent)
 {
     uint32_t base = current_theme ? current_theme->bg_main : 0x050505;
-    uint32_t card = mix_color(lift_color(base, 12), accent, 16);
+    uint32_t card = mix_color(lift_color(base, 6), accent, 32);
     if (current_theme && theme_is_red_night(current_theme)) {
         card = theme_red_luma(card);
     }
     return card;
+}
+
+static uint32_t theme_accent(uint32_t accent)
+{
+    if (current_theme && theme_is_red_night(current_theme)) {
+        return theme_red_luma(accent);
+    }
+    return accent;
+}
+
+static uint32_t tile_title_color(int gb)
+{
+    if (current_theme && theme_is_red_night(current_theme)) {
+        return theme_text(gb);
+    }
+    return app_config_apply_brightness(0xffffff, gb);
+}
+
+static uint32_t tile_sub_color(int gb)
+{
+    if (current_theme && theme_is_red_night(current_theme)) {
+        return theme_label(gb);
+    }
+    return app_config_apply_brightness(0xc7d0dc, gb);
+}
+
+static uint32_t ink_for_accent(uint32_t c)
+{
+    int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+    int lum = (r * 299 + g * 587 + b * 114) / 1000;
+    return lum >= 135 ? 0x111b29 : 0xf7f9fd;
 }
 
 static inline void set_text_if_changed(lv_obj_t *lbl, const char *text) {
@@ -348,6 +387,7 @@ static void queue_service_media_app(const char *entity_id, const char *type,
 
 static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
                         bool valid, int gb);
+static void tile_update_fill(ha_tile_w_t *tw, int pct);
 
 /* Optimistic feedback: after queuing a control, update the cached view so the
  * tile reflects the action immediately instead of waiting for the next poll.
@@ -630,7 +670,7 @@ static void light_pressing_cb(lv_event_t *e) {
     if (np < 0) np = 0;
     if (np > 100) np = 100;
     tw->view.percent = np;
-    if (tw->fill) lv_obj_set_width(tw->fill, (w * np) / 100);
+    tile_update_fill(tw, np);
 }
 
 static void light_released_cb(lv_event_t *e) {
@@ -660,6 +700,105 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
     return l;
 }
 
+/* Full-height accent fill strip across the left edge of a tile (V3 style). */
+static void tile_add_fill(ha_tile_w_t *tw, uint32_t accent, int w, int h, int pad)
+{
+    lv_obj_t *fill = lv_obj_create(tw->tile);
+    lv_obj_remove_style_all(fill);
+    lv_obj_add_flag(fill, LV_OBJ_FLAG_FLOATING);
+    lv_obj_clear_flag(fill, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(fill, -pad, -pad);
+    lv_obj_set_size(fill, 0, h);
+    lv_obj_set_style_bg_color(fill, lv_color_hex(accent), 0);
+    lv_obj_set_style_bg_opa(fill, 54, 0);
+    lv_obj_set_style_border_width(fill, 0, 0);
+    lv_obj_set_style_radius(fill, 0, 0);
+    lv_obj_set_style_clip_corner(tw->tile, true, 0);
+    tw->fill = fill;
+}
+
+static void tile_update_fill(ha_tile_w_t *tw, int pct)
+{
+    if (!tw || !tw->fill) return;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    int tw_w = lv_obj_get_width(tw->tile);
+    int tw_h = lv_obj_get_height(tw->tile);
+    if (tw_w <= 0) return;
+    int fw = (tw_w * pct + 50) / 100;
+    lv_obj_set_size(tw->fill, fw, tw_h > 0 ? tw_h : 0);
+}
+
+/* Solid pastel icon tile with a dark or white glyph depending on luminance. */
+static lv_obj_t *make_chip(lv_obj_t *parent, const char *symbol, uint32_t accent,
+                           int size, lv_obj_t **icon_out)
+{
+    lv_obj_t *chip = lv_obj_create(parent);
+    lv_obj_remove_style_all(chip);
+    lv_obj_clear_flag(chip, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(chip, size, size);
+    lv_obj_set_style_radius(chip, (size * 36) / 100, 0);
+    lv_obj_set_style_bg_color(chip, lv_color_hex(accent), 0);
+    lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(chip, 1, 0);
+    lv_obj_set_style_border_color(chip, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(chip, 48, 0);
+    lv_obj_set_style_shadow_width(chip, 0, 0);
+
+    const lv_font_t *ifont = size >= 38 ? &lv_font_montserrat_20 : &lv_font_montserrat_18;
+    lv_obj_t *icon = make_label(chip, symbol ? symbol : "", ifont,
+                                ink_for_accent(accent));
+    lv_obj_center(icon);
+    if (icon_out) *icon_out = icon;
+    return chip;
+}
+
+/* V3 header: solid icon tile + stacked title / subtitle. */
+static lv_obj_t *build_header(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
+                              uint32_t accent, int gb, int chip_size,
+                              bool large_title)
+{
+    lv_obj_t *header = lv_obj_create(tw->tile);
+    lv_obj_remove_style_all(header);
+    lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_width(header, LV_PCT(100));
+    lv_obj_set_height(header, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(header, 0, 0);
+    bool tiny = (tw->cfg.w == 1);
+    lv_obj_set_style_pad_column(header, tiny ? 7 : 9, 0);
+
+    tw->chip = make_chip(header, symbol_for_icon(cfg->icon, cfg->domain),
+                         accent, chip_size, &tw->icon);
+
+    lv_obj_t *htxt = lv_obj_create(header);
+    lv_obj_remove_style_all(htxt);
+    lv_obj_clear_flag(htxt, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_width(htxt, 10);
+    lv_obj_set_flex_grow(htxt, 1);
+    lv_obj_set_height(htxt, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(htxt, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(htxt, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(htxt, 0, 0);
+    lv_obj_set_style_pad_row(htxt, 1, 0);
+
+    const lv_font_t *tf = large_title ? &lv_font_montserrat_16 : &lv_font_montserrat_14;
+    tw->label = make_label(htxt, cfg->label, tf, tile_title_color(gb));
+    lv_obj_set_width(tw->label, LV_PCT(100));
+    lv_obj_set_height(tw->label, lv_font_get_line_height(tf));
+    lv_label_set_long_mode(tw->label, LV_LABEL_LONG_DOT);
+
+    tw->pill = make_label(htxt, "", &lv_font_montserrat_12, tile_sub_color(gb));
+    lv_obj_set_width(tw->pill, LV_PCT(100));
+    lv_obj_set_height(tw->pill, lv_font_get_line_height(&lv_font_montserrat_12));
+    lv_label_set_long_mode(tw->pill, LV_LABEL_LONG_DOT);
+
+    return header;
+}
+
 /* Round tinted action button with a centred symbol. LVGL gives every child
  * the GESTURE_BUBBLE flag by default (lv_obj.c), so a horizontal drag on a
  * control bubbles up to the screen and flips the page. Clearing it here keeps
@@ -667,22 +806,66 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
 static lv_obj_t *make_round_btn(lv_obj_t *parent, const char *symbol,
                                 uint32_t accent, lv_event_cb_t cb, ha_tile_w_t *tw) {
     lv_obj_t *btn = lv_button_create(parent);
-    lv_obj_set_size(btn, 40, 40);
-    lv_obj_set_style_radius(btn, 12, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(accent), 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_20, 0);
+    lv_obj_set_size(btn, 44, 44);
+    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_style_pad_all(btn, 0, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x08101d), 0);
+    lv_obj_set_style_bg_opa(btn, 90, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(btn, 38, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(accent), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, 150, LV_STATE_PRESSED);
     lv_obj_clear_flag(btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
     if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, tw);
-    lv_obj_t *l = make_label(btn, symbol, &lv_font_montserrat_20, accent);
+    lv_obj_t *l = make_label(btn, symbol, &lv_font_montserrat_18,
+                             tile_title_color(app_config_get()->color_brightness));
     lv_obj_center(l);
+    return btn;
+}
+
+static lv_obj_t *make_wide_btn(lv_obj_t *parent, const char *symbol,
+                               const char *text, uint32_t accent,
+                               lv_event_cb_t cb, ha_tile_w_t *tw)
+{
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_width(btn, LV_PCT(100));
+    lv_obj_set_height(btn, 44);
+    lv_obj_set_style_radius(btn, 14, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_style_pad_all(btn, 0, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x08101d), 0);
+    lv_obj_set_style_bg_opa(btn, 84, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(btn, 34, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(accent), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, 150, LV_STATE_PRESSED);
+    lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(btn, 8, 0);
+    lv_obj_clear_flag(btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, tw);
+    uint32_t ink = tile_title_color(app_config_get()->color_brightness);
+    lv_obj_t *il = make_label(btn, symbol, &lv_font_montserrat_16, ink);
+    lv_obj_t *tl = make_label(btn, text, &lv_font_montserrat_14, ink);
+    lv_obj_clear_flag(il, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(tl, LV_OBJ_FLAG_CLICKABLE);
     return btn;
 }
 
 static const lv_font_t *value_font_for(const ha_tile_cfg_t *cfg) {
     int area = cfg->w * cfg->h;
-    if (area >= 4) return &lv_font_montserrat_40;
-    if (area >= 2) return &lv_font_montserrat_32;
+    if (area >= 4) {
+        if (cfg->domain == HA_DOMAIN_CLIMATE || cfg->domain == HA_DOMAIN_WATER_HEATER) {
+            return &lv_font_montserrat_48;
+        }
+        if (cfg->domain == HA_DOMAIN_ALARM) return &lv_font_montserrat_32;
+        return &lv_font_montserrat_40;
+    }
+    if (area >= 2) return &lv_font_montserrat_28;
     return &lv_font_montserrat_24;
 }
 
@@ -737,15 +920,16 @@ static lv_obj_t *make_media_btn(lv_obj_t *parent, const char *symbol, int size,
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(btn, 0, 0);
+    lv_obj_set_style_bg_color(btn,
+        primary ? lv_color_hex(0xf7f9fd) : lv_color_hex(0x08101d), 0);
+    lv_obj_set_style_bg_opa(btn, primary ? LV_OPA_COVER : 92, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(btn, primary ? 130 : 42, 0);
     lv_obj_set_style_bg_color(btn, lv_color_white(), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(btn, primary ? LV_OPA_20 : LV_OPA_10, LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(btn, 1, LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(btn, lv_color_white(), LV_STATE_PRESSED);
-    lv_obj_set_style_border_opa(btn, LV_OPA_30, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, primary ? LV_OPA_COVER : LV_OPA_20, LV_STATE_PRESSED);
     lv_obj_t *lbl = make_label(btn, symbol, media_symbol_font(size),
-                               primary ? 0xfaf6f1 : 0xe6ddd3);
+                               primary ? 0x101b2b : 0xf7f9fd);
     lv_obj_center(lbl);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, tw);
     if (out_lbl) *out_lbl = lbl;
@@ -766,6 +950,52 @@ static lv_obj_t *media_text_label(lv_obj_t *parent, uint32_t color,
 static void media_fmt_time(int seconds, char *out, size_t out_len) {
     if (seconds < 0) seconds = 0;
     snprintf(out, out_len, "%d:%02d", seconds / 60, seconds % 60);
+}
+
+static lv_obj_t *media_make_text_label(lv_obj_t *parent, const lv_font_t *font,
+                                       uint32_t color, int lines)
+{
+    lv_obj_t *l = make_label(parent, "", font, color);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_coord_t lh = lv_font_get_line_height(font);
+    if (lines <= 1) {
+        lv_obj_set_height(l, lh);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    } else {
+        lv_obj_set_height(l, lh * lines);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    }
+    return l;
+}
+
+static void media_build_art_in(lv_obj_t *parent, ha_tile_w_t *tw,
+                               uint32_t accent, int w, int h)
+{
+    tw->media_art = lv_obj_create(parent);
+    lv_obj_remove_style_all(tw->media_art);
+    lv_obj_set_size(tw->media_art, w, h);
+    lv_obj_clear_flag(tw->media_art, LV_OBJ_FLAG_SCROLLABLE |
+                                       LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(tw->media_art, lv_color_hex(tile_card_bg(accent)), 0);
+    lv_obj_set_style_bg_opa(tw->media_art, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(tw->media_art, 22, 0);
+    lv_obj_set_style_border_width(tw->media_art, 1, 0);
+    lv_obj_set_style_border_color(tw->media_art, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(tw->media_art, 38, 0);
+    lv_obj_set_style_clip_corner(tw->media_art, true, 0);
+    tw->media_art_px = (w < h) ? w : h;
+
+    tw->img = lv_image_create(tw->media_art);
+    lv_obj_set_size(tw->img, LV_PCT(100), LV_PCT(100));
+    lv_obj_center(tw->img);
+    lv_image_set_inner_align(tw->img, LV_IMAGE_ALIGN_COVER);
+    lv_obj_clear_flag(tw->img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(tw->img, LV_OBJ_FLAG_HIDDEN);
+
+    tw->media_ph = make_label(tw->media_art, LV_SYMBOL_AUDIO,
+                              &lv_font_montserrat_28, ink_for_accent(accent));
+    lv_obj_center(tw->media_ph);
+    lv_obj_set_style_text_opa(tw->media_ph, LV_OPA_50, 0);
 }
 
 /* Text block shared by every size: source/“now playing”, title, artist.
@@ -1209,19 +1439,21 @@ static void media_build_picker(ha_tile_w_t *tw, lv_obj_t *row, int btn_size,
     }
 
     lv_obj_t *btn = lv_button_create(row ? row : tw->tile);
-    if (!row) lv_obj_set_pos(btn, x, y);
+    if (!row) {
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_FLOATING);
+        lv_obj_set_pos(btn, x, y);
+    }
     lv_obj_set_size(btn, btn_size, btn_size);
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
-    /* No resting chrome, like the transport glyphs: the glass ring appears on
-     * press only, so the card keeps its quiet surface. */
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x08101d), 0);
+    lv_obj_set_style_bg_opa(btn, 92, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(btn, 42, 0);
     lv_obj_set_style_bg_color(btn, lv_color_white(), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_10, LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(btn, 1, LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(btn, lv_color_white(), LV_STATE_PRESSED);
-    lv_obj_set_style_border_opa(btn, LV_OPA_30, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_20, LV_STATE_PRESSED);
     lv_obj_add_event_cb(btn, media_picker_cb, LV_EVENT_CLICKED, tw);
     media_build_connect_glyph(btn, btn_size);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
@@ -1229,9 +1461,11 @@ static void media_build_picker(ha_tile_w_t *tw, lv_obj_t *row, int btn_size,
 
     lv_obj_t *sheet = lv_obj_create(tw->tile);
     lv_obj_remove_style_all(sheet);
+    lv_obj_add_flag(sheet, LV_OBJ_FLAG_FLOATING);
+    lv_obj_set_pos(sheet, 0, 0);
     lv_obj_set_size(sheet, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_radius(sheet, lv_obj_get_style_radius(tw->tile, 0), 0);
-    lv_obj_set_style_bg_color(sheet, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(sheet, lv_color_hex(0x08101d), 0);
     lv_obj_set_style_bg_opa(sheet, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(sheet, pad, 0);
     lv_obj_set_style_pad_row(sheet, 10, 0);
@@ -1281,110 +1515,262 @@ static void media_build_picker(ha_tile_w_t *tw, lv_obj_t *row, int btn_size,
     tw->media_sheet_list = list;
 }
 
-/* 1 px outline above the artwork, matching the accent rim the generic cards
- * get from the tile style. Drawn last so the cover cannot hide it. */
-static void media_build_rim(ha_tile_w_t *tw, uint32_t accent) {
-    lv_obj_t *rim = lv_obj_create(tw->tile);
-    lv_obj_remove_style_all(rim);
-    lv_obj_clear_flag(rim, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(rim, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(rim, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_radius(rim, lv_obj_get_style_radius(tw->tile, 0), 0);
-    lv_obj_set_style_bg_opa(rim, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(rim, 1, 0);
-    lv_obj_set_style_border_color(rim, lv_color_hex(accent), 0);
-    lv_obj_set_style_border_opa(rim, LV_OPA_40, 0);
-    tw->media_rim = rim;
-}
-
 static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
                              uint32_t accent, int tile_w, int tile_h) {
     media_fonts_init();
-    (void)cfg;
+    int gb = app_config_get()->color_brightness;
+    uint32_t title_c = tile_title_color(gb);
+    uint32_t sub_c = tile_sub_color(gb);
 
-    /* Media layouts position their layers against the full tile box, so drop
-     * the generic card padding: otherwise the full-bleed artwork starts at the
-     * content origin but keeps its full width, spilling past the right/bottom
-     * edge where the parent clips it square. */
-    lv_obj_set_style_pad_all(tw->tile, 0, 0);
-    lv_obj_set_style_pad_row(tw->tile, 0, 0);
-    lv_obj_set_style_border_width(tw->tile, 0, 0);
+    lv_obj_set_style_radius(tw->tile, 24, 0);
+    lv_obj_set_style_border_width(tw->tile, 1, 0);
+    lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(tw->tile, 70, 0);
     lv_obj_set_style_clip_corner(tw->tile, true, 0);
     lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
 
-    int variant_area = cfg->w * cfg->h;
     if (cfg->w == 4 && cfg->h == 2) {
-        /* 4x2 hero: the cover fills the whole card and a dimming layer keeps
-         * the overlaid type readable while the artwork stays visible (the
-         * design's wide "now playing" card). Metadata sits top-left, transport
-         * bottom-left, progress hugs the bottom edge. */
-        media_build_art(tw, accent, 0, 0, tile_w, tile_h);
-        media_build_dim(tw, LV_OPA_50);
+        /* 4x2 hero: colored card, 184 px album thumb, text middle, controls
+         * right, fill-strip progress behind the whole card. */
+        const int pad = 24;
+        lv_obj_set_style_pad_all(tw->tile, pad, 0);
+        lv_obj_set_style_pad_column(tw->tile, 22, 0);
+        lv_obj_set_style_pad_row(tw->tile, 0, 0);
+        lv_obj_set_flex_flow(tw->tile, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        tile_add_fill(tw, accent, tile_w, tile_h, pad);
 
-        lv_obj_t *panel = lv_obj_create(tw->tile);
-        lv_obj_remove_style_all(panel);
-        lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(panel, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(panel, LV_PCT(100), LV_PCT(100));
-        lv_obj_set_style_pad_all(panel, 26, 0);
-        lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_SPACE_BETWEEN,
+        media_build_art_in(tw->tile, tw, accent, 184, 184);
+
+        lv_obj_t *info = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(info);
+        lv_obj_clear_flag(info, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(info, 10);
+        lv_obj_set_flex_grow(info, 1);
+        lv_obj_set_height(info, tile_h - 2 * pad);
+        lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(info, LV_FLEX_ALIGN_CENTER,
                               LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_all(info, 0, 0);
+        lv_obj_set_style_pad_row(info, 0, 0);
 
-        lv_obj_t *info = media_build_info(tw, panel, true, true);
-        /* Keep the text inside the darker left half so it stays legible over
-         * the brighter artwork on the right. */
-        lv_obj_set_width(info, LV_PCT(64));
-        lv_obj_set_style_text_font(tw->media_overline, &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_letter_space(tw->media_overline, 3, 0);
-        media_build_controls(tw, panel, 56, 44);
+        lv_obj_t *ovrow = lv_obj_create(info);
+        lv_obj_remove_style_all(ovrow);
+        lv_obj_clear_flag(ovrow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(ovrow, LV_PCT(100));
+        lv_obj_set_height(ovrow, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(ovrow, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(ovrow, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(ovrow, 9, 0);
+        tw->chip = make_chip(ovrow, symbol_for_icon(cfg->icon, cfg->domain),
+                             accent, 38, &tw->icon);
+        tw->media_overline = make_label(ovrow, "NOW PLAYING",
+                                        &lv_font_montserrat_12, sub_c);
+        lv_obj_set_style_text_letter_space(tw->media_overline, 2, 0);
+
+        tw->media_title = media_make_text_label(info, &s_media_title_lg, title_c, 2);
+        lv_obj_set_style_margin_top(tw->media_title, 10, 0);
+        tw->media_artist = media_make_text_label(info, &s_media_artist_lg, sub_c, 1);
+        lv_obj_set_style_margin_top(tw->media_artist, 6, 0);
+        media_build_progress(tw, info, accent, true);
+        lv_obj_set_style_margin_top(tw->media_progress, 10, 0);
+
+        lv_obj_t *right = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(right);
+        lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(right, 164);
+        lv_obj_set_height(right, tile_h - 2 * pad);
+        lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(right, LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_all(right, 0, 0);
+        media_build_controls(tw, right, 56, 46);
+        media_build_picker(tw, NULL, 44, 12, tile_w - pad - 44, pad);
+    } else if (cfg->w == 2 && cfg->h == 2) {
+        /* 2x2: colored card, header icon + label/status, album thumb left,
+         * track info and transport right. */
+        const int pad = 14;
+        lv_obj_set_style_pad_all(tw->tile, pad, 0);
+        lv_obj_set_style_pad_row(tw->tile, 0, 0);
+        lv_obj_set_flex_flow(tw->tile, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        tile_add_fill(tw, accent, tile_w, tile_h, pad);
+        build_header(tw, cfg, accent, gb, 38, true);
+
+        lv_obj_t *body = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(body);
+        lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(body, LV_PCT(100));
+        lv_obj_set_height(body, 0);
+        lv_obj_set_flex_grow(body, 1);
+        lv_obj_set_style_margin_top(body, 10, 0);
+        lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_all(body, 0, 0);
+        lv_obj_set_style_pad_column(body, 14, 0);
+
+        media_build_art_in(body, tw, accent, 126, 126);
+
+        lv_obj_t *info = lv_obj_create(body);
+        lv_obj_remove_style_all(info);
+        lv_obj_clear_flag(info, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(info, 10);
+        lv_obj_set_flex_grow(info, 1);
+        lv_obj_set_height(info, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(info, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_all(info, 0, 0);
+        lv_obj_set_style_pad_row(info, 0, 0);
+
+        tw->media_title = media_make_text_label(info, &s_media_title_sm, title_c, 2);
+        tw->media_artist = media_make_text_label(info, &s_media_artist_sm, sub_c, 1);
+        lv_obj_set_style_margin_top(tw->media_artist, 4, 0);
+        media_build_progress(tw, info, accent, true);
+        lv_obj_set_style_margin_top(tw->media_progress, 6, 0);
+        media_build_controls(tw, info, 48, 40);
+        lv_obj_set_style_margin_top(tw->media_controls, 8, 0);
         lv_obj_set_flex_align(tw->media_controls, LV_FLEX_ALIGN_START,
                               LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        /* Device picker rides on the transport row, flush with the card's right
-         * padding, so it lines up with the progress bar and the side buttons. */
-        media_build_picker(tw, tw->media_controls, 44, 20, 0, 0);
-        media_build_progress(tw, panel, accent, false);
-        lv_obj_set_height(tw->media_bar, 6);
-    } else if (variant_area >= 4 && cfg->w == 2 && cfg->h == 2) {
-        /* 2x2: full-bleed cover, even dim, now-playing panel at the bottom. */
-        media_build_art(tw, accent, 0, 0, tile_w, tile_h);
-        media_build_dim(tw, LV_OPA_50);
-        lv_obj_t *panel = media_build_panel(tw, 0, tile_h - 184, tile_w, 184);
-        lv_obj_set_style_pad_all(panel, 16, 0);
-        media_build_info(tw, panel, true, false);
-        media_build_progress(tw, panel, accent, true);
-        media_build_controls(tw, panel, 60, 46);
-        /* The square card keeps its centred transport; the picker floats in the
-         * top-right corner, inset by the panel padding. */
-        media_build_picker(tw, NULL, 46, 14, tile_w - 46 - 16, 16);
+        media_build_picker(tw, NULL, 36, 12, tile_w - pad - 36, pad);
     } else if (cfg->w == 2 && cfg->h == 1) {
-        /* 2x1: square cover on the left, text and transport on the right. */
-        int art = tile_h;
-        media_build_art(tw, accent, 0, 0, art, tile_h);
-        lv_obj_t *panel = media_build_panel(tw, art, 0, tile_w - art, tile_h);
-        media_build_info(tw, panel, true, false);
-        media_build_progress(tw, panel, accent, true);
-        media_build_controls(tw, panel, 42, 32);
-    } else if (cfg->w == 1 && cfg->h == 2) {
-        /* 1x2: cover on top, stacked info and transport below. */
-        int art = tile_w;
-        media_build_art(tw, accent, 0, 0, art, art);
-        lv_obj_t *panel = media_build_panel(tw, 0, art, tile_w, tile_h - art);
-        media_build_info(tw, panel, true, false);
-        media_build_progress(tw, panel, accent, true);
-        media_build_controls(tw, panel, 42, 32);
-    } else {
-        /* 1x1: cover as the whole card, even dim, compact info and transport. */
-        media_build_art(tw, accent, 0, 0, tile_w, tile_h);
-        media_build_dim(tw, LV_OPA_50);
-        lv_obj_t *panel = media_build_panel(tw, 0, 0, tile_w, tile_h);
-        lv_obj_set_style_pad_all(panel, 9, 0);
-        media_build_info(tw, panel, false, false);
-        media_build_controls(tw, panel, 30, 26);
-    }
+        /* 2x1: colored card, header, art left, text/transport right. */
+        const int pad = 14;
+        lv_obj_set_style_pad_all(tw->tile, pad, 0);
+        lv_obj_set_style_pad_row(tw->tile, 0, 0);
+        lv_obj_set_flex_flow(tw->tile, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        tile_add_fill(tw, accent, tile_w, tile_h, pad);
+        build_header(tw, cfg, accent, gb, 34, false);
 
-    media_build_rim(tw, accent);
+        lv_obj_t *body = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(body);
+        lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(body, LV_PCT(100));
+        lv_obj_set_height(body, 0);
+        lv_obj_set_flex_grow(body, 1);
+        lv_obj_set_style_margin_top(body, 4, 0);
+        lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_all(body, 0, 0);
+        lv_obj_set_style_pad_column(body, 10, 0);
+
+        media_build_art_in(body, tw, accent, 76, 76);
+        lv_obj_t *info = lv_obj_create(body);
+        lv_obj_remove_style_all(info);
+        lv_obj_clear_flag(info, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(info, 10);
+        lv_obj_set_flex_grow(info, 1);
+        lv_obj_set_height(info, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(info, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_all(info, 0, 0);
+        lv_obj_set_style_pad_row(info, 0, 0);
+        tw->media_title = media_make_text_label(info, &s_media_artist_font, title_c, 1);
+        tw->media_artist = media_make_text_label(info, &s_media_artist_sm, sub_c, 1);
+        lv_obj_set_style_margin_top(tw->media_artist, 3, 0);
+        media_build_controls(tw, info, 36, 30);
+        lv_obj_set_style_margin_top(tw->media_controls, 5, 0);
+        lv_obj_set_flex_align(tw->media_controls, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        media_build_picker(tw, tw->media_controls, 26, 8, 0, 0);
+    } else if (cfg->w == 1 && cfg->h == 2) {
+        /* 1x2: colored card, header, square art, text and transport below. */
+        const int pad = 14;
+        lv_obj_set_style_pad_all(tw->tile, pad, 0);
+        lv_obj_set_style_pad_row(tw->tile, 0, 0);
+        lv_obj_set_flex_flow(tw->tile, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        tile_add_fill(tw, accent, tile_w, tile_h, pad);
+        build_header(tw, cfg, accent, gb, 32, false);
+
+        lv_obj_t *artwrap = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(artwrap);
+        lv_obj_clear_flag(artwrap, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(artwrap, LV_PCT(100));
+        lv_obj_set_height(artwrap, tile_w - 2 * pad);
+        lv_obj_set_style_margin_top(artwrap, 8, 0);
+        media_build_art_in(artwrap, tw, accent, tile_w - 2 * pad, tile_w - 2 * pad);
+
+        lv_obj_t *info = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(info);
+        lv_obj_clear_flag(info, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(info, LV_PCT(100));
+        lv_obj_set_height(info, 0);
+        lv_obj_set_flex_grow(info, 1);
+        lv_obj_set_style_margin_top(info, 6, 0);
+        lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(info, LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_all(info, 0, 0);
+        lv_obj_set_style_pad_row(info, 0, 0);
+        tw->media_title = media_make_text_label(info, &s_media_artist_font, title_c, 1);
+        tw->media_artist = media_make_text_label(info, &s_media_artist_sm, sub_c, 1);
+        lv_obj_set_style_margin_top(tw->media_artist, 2, 0);
+        media_build_controls(tw, info, 36, 30);
+        lv_obj_set_style_margin_top(tw->media_controls, 5, 0);
+        lv_obj_set_flex_align(tw->media_controls, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    } else {
+        /* 1x1: compact reference-style speaker tile with fill progress and
+         * transport; track title/artist occupy the header lines. */
+        const int pad = 10;
+        lv_obj_set_style_pad_all(tw->tile, pad, 0);
+        lv_obj_set_style_pad_row(tw->tile, 0, 0);
+        lv_obj_set_flex_flow(tw->tile, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_START,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        tile_add_fill(tw, accent, tile_w, tile_h, pad);
+        build_header(tw, cfg, accent, gb, 32, false);
+
+        lv_obj_t *body = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(body);
+        lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(body, LV_PCT(100));
+        lv_obj_set_height(body, 0);
+        lv_obj_set_flex_grow(body, 1);
+        lv_obj_set_style_margin_top(body, 2, 0);
+        lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(body, LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_all(body, 0, 0);
+        media_build_controls(tw, body, 30, 26);
+        lv_obj_set_flex_align(tw->media_controls, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    }
+}
+
+static void button_caption(const char *raw, char *out, size_t out_len)
+{
+    out[0] = '\0';
+    if (raw && raw[0]) {
+        const char *t = strchr(raw, 'T');
+        if (!t) t = strchr(raw, 't');
+        if (!t) t = strchr(raw, ' ');
+        if (!t) t = strrchr(raw, ' ');
+        if (t && t[1] && t[2] && t[3] == ':' && t[4] && t[5]) {
+            snprintf(out, out_len, "Last used %.5s", t + 1);
+            return;
+        }
+        const char *colon = strchr(raw, ':');
+        if (colon && colon >= raw + 2) {
+            const char *hh = colon - 2;
+            if (isdigit((unsigned char)hh[0]) && isdigit((unsigned char)hh[1])) {
+                snprintf(out, out_len, "Last used %.5s", hh);
+                return;
+            }
+        }
+    }
+    snprintf(out, out_len, "Tap to run");
 }
 
 static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
@@ -1403,59 +1789,79 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     int h = cfg->h * ch + (cfg->h - 1) * HA_GAP;
 
     int gb = app_config_get()->color_brightness;
-    uint32_t accent = cfg->has_accent ? app_config_apply_brightness(cfg->accent, gb)
-                                      : app_config_apply_brightness(domain_accent(cfg->domain), gb);
+    uint32_t base_accent = cfg->has_accent
+                               ? app_config_apply_brightness(cfg->accent, gb)
+                               : app_config_apply_brightness(domain_accent(cfg->domain), gb);
+    uint32_t accent = theme_accent(base_accent);
+    bool rnight = current_theme && theme_is_red_night(current_theme);
 
     tw->tile = create_bento_box(s_grids[cfg->page < HA_DASH_MAX_PAGES ? cfg->page : 0]);
     lv_obj_set_pos(tw->tile, x, y);
     lv_obj_set_size(tw->tile, w, h);
     lv_obj_clear_flag(tw->tile, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_pad_all(tw->tile, HA_TILE_PAD, 0);
-    lv_obj_set_style_pad_row(tw->tile, 4, 0);
+    lv_obj_set_style_radius(tw->tile, 24, 0);
+
+    int pad = (cfg->w >= 2 && cfg->h >= 2) ? 18 :
+              (cfg->w >= 2) ? 16 : 12;
+    lv_obj_set_style_pad_all(tw->tile, pad, 0);
+    lv_obj_set_style_pad_row(tw->tile, 0, 0);
     lv_obj_set_flex_flow(tw->tile, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_SPACE_BETWEEN,
+    lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
-    /* Card contrast: a custom background overrides, otherwise an accent-tinted
-     * card is lifted off the global background so tiles read as distinct
-     * panels instead of blending into it. */
     uint32_t card = cfg->has_bg ? app_config_apply_brightness(cfg->bg, gb)
                                 : tile_card_bg(accent);
+    if (rnight) card = theme_red_luma(card);
     lv_obj_set_style_bg_color(tw->tile, lv_color_hex(card), 0);
     lv_obj_set_style_bg_opa(tw->tile, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(tw->tile, 1, 0);
     lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
-    lv_obj_set_style_border_opa(tw->tile, LV_OPA_30, 0);
+    lv_obj_set_style_border_opa(tw->tile, 64, 0);
 
-    /* Light tiles: a full-bleed accent fill behind the card shows brightness;
-     * the card is dragged to dim/brighten (light_*_cb) and tapped to toggle. */
-    if (cfg->domain == HA_DOMAIN_LIGHT) {
-        lv_obj_set_style_clip_corner(tw->tile, true, 0);
-        tw->fill = lv_obj_create(tw->tile);
-        lv_obj_remove_style_all(tw->fill);
-        lv_obj_add_flag(tw->fill, LV_OBJ_FLAG_FLOATING);
-        lv_obj_clear_flag(tw->fill, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_clear_flag(tw->fill, LV_OBJ_FLAG_SCROLLABLE);
-        /* Children sit inside the tile padding; shift by the pad so the fill
-         * spans the whole card instead of an inset block. */
-        lv_obj_set_pos(tw->fill, -HA_TILE_PAD, -HA_TILE_PAD);
-        lv_obj_set_size(tw->fill, w, h);
-        lv_obj_set_style_radius(tw->fill, lv_obj_get_style_radius(tw->tile, 0), 0);
-        lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
-        lv_obj_set_style_bg_opa(tw->fill, LV_OPA_40, 0);
-    }
-
-    /* Rich media player: artwork-led card with its own layout; the generic
-     * header/value/slider tree does not apply. */
+    /* Rich media player has its own card layout. */
     if (cfg->domain == HA_DOMAIN_MEDIA_PLAYER) {
-        lv_obj_set_layout(tw->tile, LV_LAYOUT_NONE);
-        lv_obj_set_style_pad_all(tw->tile, 0, 0);
-        lv_obj_set_style_pad_row(tw->tile, 0, 0);
         build_media_tile(tw, cfg, accent, w, h);
         return;
     }
 
     bool camera = (cfg->domain == HA_DOMAIN_CAMERA || cfg->domain == HA_DOMAIN_IMAGE);
+    if (camera) {
+        lv_obj_set_style_pad_all(tw->tile, 14, 0);
+        build_header(tw, cfg, accent, gb, (cfg->w >= 2 && cfg->h >= 2) ? 38 : 32,
+                     cfg->w >= 2);
+
+        lv_obj_t *shot = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(shot);
+        lv_obj_clear_flag(shot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(shot, LV_PCT(100));
+        lv_obj_set_height(shot, 0);
+        lv_obj_set_flex_grow(shot, 1);
+        lv_obj_set_style_margin_top(shot, 10, 0);
+        lv_obj_set_style_radius(shot, 18, 0);
+        lv_obj_set_style_clip_corner(shot, true, 0);
+        lv_obj_set_style_bg_color(shot, lv_color_hex(0x0a1220), 0);
+        lv_obj_set_style_bg_opa(shot, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(shot, 1, 0);
+        lv_obj_set_style_border_color(shot, lv_color_white(), 0);
+        lv_obj_set_style_border_opa(shot, 32, 0);
+
+        tw->img = lv_image_create(shot);
+        lv_obj_set_size(tw->img, LV_PCT(100), LV_PCT(100));
+        lv_obj_center(tw->img);
+        lv_image_set_inner_align(tw->img, LV_IMAGE_ALIGN_COVER);
+        lv_obj_clear_flag(tw->img, LV_OBJ_FLAG_CLICKABLE);
+
+        tw->cam_hint = make_label(shot, "No snapshot", &lv_font_montserrat_14,
+                                  tile_sub_color(gb));
+        lv_obj_center(tw->cam_hint);
+        return;
+    }
+
+    int area = cfg->w * cfg->h;
+    int chip_size = (cfg->w >= 2 && cfg->h >= 2) ? 38 :
+                    (cfg->w >= 2 ? 34 : 32);
+    bool large_title = (cfg->w >= 2);
+    bool room = area >= 2;
     bool actionable = (cfg->domain == HA_DOMAIN_LIGHT ||
                        cfg->domain == HA_DOMAIN_SWITCH ||
                        cfg->domain == HA_DOMAIN_INPUT_BOOLEAN ||
@@ -1469,254 +1875,326 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
                        cfg->domain == HA_DOMAIN_VACUUM ||
                        cfg->domain == HA_DOMAIN_LAWN_MOWER);
 
-    if (camera) {
-        tw->img = lv_image_create(tw->tile);
-        lv_obj_set_size(tw->img, LV_PCT(100), LV_PCT(100));
-        lv_obj_center(tw->img);
-        lv_image_set_inner_align(tw->img, LV_IMAGE_ALIGN_CONTAIN);
-        lv_obj_set_style_radius(tw->img, 16, 0);
-        lv_obj_clear_flag(tw->img, LV_OBJ_FLAG_CLICKABLE);
+    /* Action / button tiles have a dedicated hierarchy: icon top-left, large
+     * action title, short "last used" caption + action badge. */
+    if (cfg->domain == HA_DOMAIN_BUTTON) {
+        lv_obj_t *header = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(header);
+        lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(header, LV_PCT(100));
+        lv_obj_set_height(header, LV_SIZE_CONTENT);
+        tw->chip = make_chip(header, symbol_for_icon(cfg->icon, cfg->domain),
+                             accent, chip_size, &tw->icon);
 
-        tw->label = make_label(tw->tile, cfg->label, &lv_font_montserrat_14,
-                               theme_label(gb));
-        lv_obj_set_style_text_letter_space(tw->label, 1, 0);
+        lv_obj_t *body = lv_obj_create(tw->tile);
+        lv_obj_remove_style_all(body);
+        lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(body, LV_PCT(100));
+        lv_obj_set_height(body, 0);
+        lv_obj_set_flex_grow(body, 1);
+        lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(body, LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_all(body, 0, 0);
+        lv_obj_set_style_pad_row(body, 0, 0);
+
+        const lv_font_t *af = large_title ? &lv_font_montserrat_18
+                                          : &lv_font_montserrat_16;
+        tw->label = make_label(body, cfg->label, af, tile_title_color(gb));
         lv_obj_set_width(tw->label, LV_PCT(100));
-        lv_label_set_long_mode(tw->label, LV_LABEL_LONG_DOT);
-        lv_obj_add_flag(tw->label, LV_OBJ_FLAG_FLOATING);
-        lv_obj_align(tw->label, LV_ALIGN_TOP_LEFT, 2, 0);
+        lv_obj_set_height(tw->label, lv_font_get_line_height(af) * 2);
+        lv_label_set_long_mode(tw->label, LV_LABEL_LONG_WRAP);
 
-        tw->cam_hint = make_label(tw->tile, "No snapshot", &lv_font_montserrat_14,
-                                  theme_label(gb));
-        lv_obj_add_flag(tw->cam_hint, LV_OBJ_FLAG_FLOATING);
-        lv_obj_center(tw->cam_hint);
+        lv_obj_t *brow = lv_obj_create(body);
+        lv_obj_remove_style_all(brow);
+        lv_obj_clear_flag(brow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_width(brow, LV_PCT(100));
+        lv_obj_set_height(brow, LV_SIZE_CONTENT);
+        lv_obj_set_style_margin_top(brow, 6, 0);
+        lv_obj_set_flex_flow(brow, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(brow, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(brow, 8, 0);
+
+        tw->secondary = make_label(brow, "Tap to run", &lv_font_montserrat_12,
+                                   tile_sub_color(gb));
+        lv_obj_set_width(tw->secondary, 10);
+        lv_obj_set_flex_grow(tw->secondary, 1);
+        lv_obj_set_height(tw->secondary, lv_font_get_line_height(&lv_font_montserrat_12));
+        lv_label_set_long_mode(tw->secondary, LV_LABEL_LONG_DOT);
+
+        int badge = area >= 4 ? 42 : 34;
+        lv_obj_t *b = lv_obj_create(brow);
+        lv_obj_remove_style_all(b);
+        lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(b, badge, badge);
+        lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x08101d), 0);
+        lv_obj_set_style_bg_opa(b, 92, 0);
+        lv_obj_set_style_border_width(b, 1, 0);
+        lv_obj_set_style_border_color(b, lv_color_white(), 0);
+        lv_obj_set_style_border_opa(b, 36, 0);
+        lv_obj_t *bi = make_label(b, LV_SYMBOL_PLAY,
+                                  &lv_font_montserrat_16, tile_title_color(gb));
+        lv_obj_center(bi);
+
+        lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
         return;
     }
 
-    /* Header: icon chip + label + state pill. */
-    lv_obj_t *header = lv_obj_create(tw->tile);
-    lv_obj_remove_style_all(header);
-    lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
-    /* Pure layout: let taps fall through to the tile so tile_clicked_cb runs
-     * wherever the user presses inside the card. */
-    lv_obj_clear_flag(header, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_width(header, LV_PCT(100));
-    lv_obj_set_height(header, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(header, 8, 0);
+    /* Accent fill strip for brightness / position / speed domains. */
+    if (cfg->domain == HA_DOMAIN_LIGHT || cfg->domain == HA_DOMAIN_COVER ||
+        cfg->domain == HA_DOMAIN_FAN || cfg->domain == HA_DOMAIN_HUMIDIFIER) {
+        tile_add_fill(tw, accent, w, h, pad);
+    }
 
-    tw->chip = lv_obj_create(header);
-    lv_obj_remove_style_all(tw->chip);
-    lv_obj_clear_flag(tw->chip, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(tw->chip, HA_CHIP_SIZE, HA_CHIP_SIZE);
-    lv_obj_set_style_radius(tw->chip, 10, 0);
-    lv_obj_set_style_bg_color(tw->chip, lv_color_hex(accent), 0);
-    lv_obj_set_style_bg_opa(tw->chip, LV_OPA_20, 0);
-    lv_obj_set_style_border_width(tw->chip, 0, 0);
-    lv_obj_clear_flag(tw->chip, LV_OBJ_FLAG_SCROLLABLE);
+    build_header(tw, cfg, accent, gb, chip_size, large_title);
 
-    tw->icon = make_label(tw->chip, symbol_for_icon(cfg->icon, cfg->domain),
-                          &lv_font_montserrat_16, accent);
-    lv_obj_center(tw->icon);
-
-    tw->label = make_label(header, cfg->label, &lv_font_montserrat_14, theme_label(gb));
-    lv_obj_set_style_text_letter_space(tw->label, 1, 0);
-    lv_obj_set_flex_grow(tw->label, 1);
-    lv_obj_set_width(tw->label, LV_PCT(100));
-    lv_label_set_long_mode(tw->label, LV_LABEL_LONG_DOT);
-
-    tw->pill = make_label(header, "", &lv_font_montserrat_14, theme_label(gb));
-    lv_obj_set_style_text_letter_space(tw->pill, 1, 0);
-
-    bool room = (cfg->w * cfg->h) >= 2;
-    bool is_cover = (cfg->domain == HA_DOMAIN_COVER);
-    lv_obj_t *body = NULL;
-
-    if (is_cover) {
-        /* Bottom block: state + position on the left, open/stop/close on the
-         * right for wide tiles or beneath for narrow (1x2) tiles. ASCII only:
-         * the device font has no "·" glyph, so no dot separators here. */
+    if (cfg->domain == HA_DOMAIN_COVER) {
         lv_obj_t *crow = lv_obj_create(tw->tile);
         lv_obj_remove_style_all(crow);
-        lv_obj_clear_flag(crow, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(crow, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(crow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_width(crow, LV_PCT(100));
         lv_obj_set_height(crow, 0);
         lv_obj_set_flex_grow(crow, 1);
+        lv_obj_set_style_margin_top(crow, 6, 0);
         lv_obj_set_flex_flow(crow, (cfg->w >= 2) ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(crow,
-                              (cfg->w >= 2) ? LV_FLEX_ALIGN_SPACE_BETWEEN : LV_FLEX_ALIGN_END,
-                              LV_FLEX_ALIGN_CENTER,
-                              (cfg->w >= 2) ? LV_FLEX_ALIGN_END : LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(crow, 8, 0);
-        lv_obj_set_style_pad_row(crow, 6, 0);
+        if (cfg->w >= 2) {
+            lv_obj_set_flex_align(crow, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                                  LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+            lv_obj_set_style_pad_column(crow, 8, 0);
+        } else {
+            lv_obj_set_flex_align(crow, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                                  LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+            lv_obj_set_style_pad_row(crow, 8, 0);
+        }
 
         lv_obj_t *text = lv_obj_create(crow);
         lv_obj_remove_style_all(text);
-        lv_obj_clear_flag(text, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_flex_grow(text, 1);
+        lv_obj_clear_flag(text, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         if (cfg->w >= 2) {
-            /* Row flow: shrink-to-grow horizontally, content height. */
+            lv_obj_set_flex_grow(text, 1);
             lv_obj_set_width(text, 0);
             lv_obj_set_height(text, LV_SIZE_CONTENT);
         } else {
-            /* Column flow: full width, grow vertically. */
             lv_obj_set_width(text, LV_PCT(100));
-            lv_obj_set_height(text, 0);
+            lv_obj_set_height(text, LV_SIZE_CONTENT);
         }
         lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(text, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START,
                               LV_FLEX_ALIGN_START);
         lv_obj_set_style_pad_row(text, 2, 0);
 
-        tw->value = make_label(text, "--", &lv_font_montserrat_20, theme_text(gb));
+        tw->value = make_label(text, "--", &lv_font_montserrat_28, tile_title_color(gb));
         lv_obj_set_width(tw->value, LV_PCT(100));
+        lv_obj_set_height(tw->value, lv_font_get_line_height(&lv_font_montserrat_28));
         lv_label_set_long_mode(tw->value, LV_LABEL_LONG_DOT);
 
-        tw->secondary = make_label(text, "", &lv_font_montserrat_14, theme_label(gb));
+        tw->secondary = make_label(text, "", &lv_font_montserrat_12, tile_sub_color(gb));
         lv_obj_set_width(tw->secondary, LV_PCT(100));
+        lv_obj_set_height(tw->secondary, lv_font_get_line_height(&lv_font_montserrat_12));
         lv_label_set_long_mode(tw->secondary, LV_LABEL_LONG_DOT);
 
         if (room) {
             lv_obj_t *btns = lv_obj_create(crow);
             lv_obj_remove_style_all(btns);
-            lv_obj_clear_flag(btns, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_clear_flag(btns, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_size(btns, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
-            lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER,
-                                  LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_set_style_pad_column(btns, 8, 0);
-
-            tw->cover_open  = make_round_btn(btns, LV_SYMBOL_UP,   accent, cover_open_cb,  tw);
-            tw->cover_stop  = make_round_btn(btns, LV_SYMBOL_STOP, accent, cover_stop_cb,  tw);
-            tw->cover_close = make_round_btn(btns, LV_SYMBOL_DOWN, accent, cover_close_cb, tw);
+            lv_obj_clear_flag(btns, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            if (cfg->w >= 2) {
+                lv_obj_set_size(btns, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+                lv_obj_set_style_bg_color(btns, lv_color_hex(0x08101d), 0);
+                lv_obj_set_style_bg_opa(btns, 76, 0);
+                lv_obj_set_style_border_width(btns, 1, 0);
+                lv_obj_set_style_border_color(btns, lv_color_white(), 0);
+                lv_obj_set_style_border_opa(btns, 30, 0);
+                lv_obj_set_style_radius(btns, LV_RADIUS_CIRCLE, 0);
+                lv_obj_set_style_pad_all(btns, 4, 0);
+                lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
+                lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER,
+                                      LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+                lv_obj_set_style_pad_column(btns, 4, 0);
+                tw->cover_open  = make_round_btn(btns, LV_SYMBOL_UP,   accent, cover_open_cb,  tw);
+                tw->cover_stop  = make_round_btn(btns, LV_SYMBOL_STOP, accent, cover_stop_cb,  tw);
+                tw->cover_close = make_round_btn(btns, LV_SYMBOL_DOWN, accent, cover_close_cb, tw);
+            } else {
+                lv_obj_set_width(btns, LV_PCT(100));
+                lv_obj_set_height(btns, LV_SIZE_CONTENT);
+                lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_COLUMN);
+                lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_START,
+                                      LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+                lv_obj_set_style_pad_row(btns, 8, 0);
+                tw->cover_open  = make_wide_btn(btns, LV_SYMBOL_UP,   "Open",  accent, cover_open_cb,  tw);
+                tw->cover_stop  = make_wide_btn(btns, LV_SYMBOL_STOP, "Stop",  accent, cover_stop_cb,  tw);
+                tw->cover_close = make_wide_btn(btns, LV_SYMBOL_DOWN, "Close", accent, cover_close_cb, tw);
+            }
         }
         tw->cover_row = crow;
     } else {
-        /* Body pins value/secondary/slider to the bottom so every size aligns
-         * the same way; the header stays anchored at the top. */
-        body = lv_obj_create(tw->tile);
+        lv_obj_t *body = lv_obj_create(tw->tile);
         lv_obj_remove_style_all(body);
-        lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(body, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_width(body, LV_PCT(100));
         lv_obj_set_height(body, 0);
         lv_obj_set_flex_grow(body, 1);
+        lv_obj_set_style_margin_top(body, 4, 0);
         lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(body, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START,
-                              LV_FLEX_ALIGN_START);
-        lv_obj_set_style_pad_row(body, 4, 0);
+        lv_obj_set_flex_align(body, LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_all(body, 0, 0);
+        lv_obj_set_style_pad_row(body, 0, 0);
 
-        /* Value row. */
         lv_obj_t *vrow = lv_obj_create(body);
         lv_obj_remove_style_all(vrow);
-        lv_obj_clear_flag(vrow, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(vrow, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(vrow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_width(vrow, LV_PCT(100));
         lv_obj_set_height(vrow, LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(vrow, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(vrow, LV_FLEX_ALIGN_START,
+        lv_obj_set_flex_align(vrow, LV_FLEX_ALIGN_SPACE_BETWEEN,
                               LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-        lv_obj_set_style_pad_column(vrow, 4, 0);
+        lv_obj_set_style_pad_all(vrow, 0, 0);
+        lv_obj_set_style_pad_column(vrow, 8, 0);
 
-        tw->value = make_label(vrow, "--", value_font_for(cfg), theme_text(gb));
-        lv_obj_set_style_text_letter_space(tw->value, 0, 0);
-        lv_obj_set_width(tw->value, LV_PCT(100));
-        lv_label_set_long_mode(tw->value, LV_LABEL_LONG_DOT);
-        lv_obj_set_flex_grow(tw->value, 1);
-
-        tw->unit = make_label(vrow, "", &lv_font_montserrat_16, theme_label(gb));
-        lv_label_set_long_mode(tw->unit, LV_LABEL_LONG_DOT);
-
-        tw->secondary = make_label(body, "", &lv_font_montserrat_14, theme_label(gb));
-        lv_obj_set_width(tw->secondary, LV_PCT(100));
+        tw->secondary = make_label(vrow, "", &lv_font_montserrat_12, tile_sub_color(gb));
+        lv_obj_set_width(tw->secondary, 10);
+        lv_obj_set_flex_grow(tw->secondary, 1);
+        lv_obj_set_height(tw->secondary, lv_font_get_line_height(&lv_font_montserrat_12));
         lv_label_set_long_mode(tw->secondary, LV_LABEL_LONG_DOT);
+
+        lv_obj_t *valwrap = lv_obj_create(vrow);
+        lv_obj_remove_style_all(valwrap);
+        lv_obj_clear_flag(valwrap, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(valwrap, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(valwrap, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(valwrap, LV_FLEX_ALIGN_END,
+                              LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+        lv_obj_set_style_pad_all(valwrap, 0, 0);
+        lv_obj_set_style_pad_column(valwrap, 2, 0);
+
+        const lv_font_t *vf = value_font_for(cfg);
+        tw->value = make_label(valwrap, "--", vf, tile_title_color(gb));
+        lv_obj_set_width(tw->value, LV_SIZE_CONTENT);
+        lv_obj_set_height(tw->value, lv_font_get_line_height(vf));
+        lv_label_set_long_mode(tw->value, LV_LABEL_LONG_CLIP);
+
+        tw->unit = make_label(valwrap, "", &lv_font_montserrat_16, tile_sub_color(gb));
+        lv_obj_set_width(tw->unit, LV_SIZE_CONTENT);
+        lv_obj_set_height(tw->unit, lv_font_get_line_height(&lv_font_montserrat_16));
+        lv_label_set_long_mode(tw->unit, LV_LABEL_LONG_CLIP);
+
+        bool slider_domain = (cfg->domain == HA_DOMAIN_LIGHT ||
+                              cfg->domain == HA_DOMAIN_FAN ||
+                              cfg->domain == HA_DOMAIN_HUMIDIFIER);
+        if (room && slider_domain) {
+            tw->slider = lv_slider_create(body);
+            lv_obj_set_width(tw->slider, LV_PCT(100));
+            lv_obj_set_height(tw->slider, 8);
+            lv_obj_set_style_margin_top(tw->slider, 10, 0);
+            lv_slider_set_range(tw->slider, 0, 100);
+            lv_slider_set_value(tw->slider, 0, LV_ANIM_OFF);
+            lv_obj_set_style_radius(tw->slider, 4, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(tw->slider, lv_color_hex(0x08101d), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(tw->slider, 120, LV_PART_MAIN);
+            lv_obj_set_style_radius(tw->slider, 4, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_color(tw->slider, lv_color_hex(accent), LV_PART_INDICATOR);
+            lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, LV_PART_INDICATOR);
+            lv_obj_set_style_radius(tw->slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+            lv_obj_set_style_bg_color(tw->slider, lv_color_white(), LV_PART_KNOB);
+            lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, LV_PART_KNOB);
+            lv_obj_set_style_border_width(tw->slider, 0, LV_PART_KNOB);
+            lv_obj_set_style_shadow_width(tw->slider, 0, LV_PART_KNOB);
+            lv_obj_set_style_pad_all(tw->slider, 5, LV_PART_KNOB);
+            lv_obj_clear_flag(tw->slider, LV_OBJ_FLAG_GESTURE_BUBBLE);
+            lv_obj_add_event_cb(tw->slider, slider_released_cb, LV_EVENT_RELEASED, tw);
+        }
+
+        if ((cfg->domain == HA_DOMAIN_CLIMATE || cfg->domain == HA_DOMAIN_WATER_HEATER) &&
+            cfg->w == 2 && cfg->h == 2) {
+            tw->temp_row = lv_obj_create(body);
+            lv_obj_remove_style_all(tw->temp_row);
+            lv_obj_clear_flag(tw->temp_row, LV_OBJ_FLAG_SCROLLABLE |
+                                             LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_width(tw->temp_row, LV_PCT(100));
+            lv_obj_set_height(tw->temp_row, 54);
+            lv_obj_set_style_margin_top(tw->temp_row, 10, 0);
+            lv_obj_set_style_radius(tw->temp_row, 27, 0);
+            lv_obj_set_style_bg_color(tw->temp_row, lv_color_hex(0x08101d), 0);
+            lv_obj_set_style_bg_opa(tw->temp_row, 84, 0);
+            lv_obj_set_style_border_width(tw->temp_row, 1, 0);
+            lv_obj_set_style_border_color(tw->temp_row, lv_color_white(), 0);
+            lv_obj_set_style_border_opa(tw->temp_row, 32, 0);
+            lv_obj_set_style_pad_hor(tw->temp_row, 5, 0);
+            lv_obj_set_flex_flow(tw->temp_row, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(tw->temp_row, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                                  LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_column(tw->temp_row, 8, 0);
+
+            (void)make_round_btn(tw->temp_row, LV_SYMBOL_MINUS, accent, temp_down_cb, tw);
+            tw->temp_value = make_label(tw->temp_row, "--", &lv_font_montserrat_24,
+                                        tile_title_color(gb));
+            lv_obj_set_flex_grow(tw->temp_value, 1);
+            lv_obj_set_style_text_align(tw->temp_value, LV_TEXT_ALIGN_CENTER, 0);
+            (void)make_round_btn(tw->temp_row, LV_SYMBOL_PLUS, accent, temp_up_cb, tw);
+        }
     }
 
-    /* Alarm: explicit arm/disarm button (see alarm_btn_cb). */
     if (cfg->domain == HA_DOMAIN_ALARM) {
         tw->alarm_btn = lv_button_create(tw->tile);
         lv_obj_set_width(tw->alarm_btn, LV_PCT(100));
-        lv_obj_set_height(tw->alarm_btn, 34);
-        lv_obj_set_style_radius(tw->alarm_btn, 10, 0);
-        lv_obj_set_style_bg_color(tw->alarm_btn, lv_color_hex(accent), 0);
-        lv_obj_set_style_bg_opa(tw->alarm_btn, LV_OPA_20, 0);
+        lv_obj_set_height(tw->alarm_btn, 48);
+        lv_obj_set_style_margin_top(tw->alarm_btn, 8, 0);
+        lv_obj_set_style_radius(tw->alarm_btn, 16, 0);
+        lv_obj_set_style_bg_color(tw->alarm_btn, lv_color_hex(0x08101d), 0);
+        lv_obj_set_style_bg_opa(tw->alarm_btn, 86, 0);
+        lv_obj_set_style_border_width(tw->alarm_btn, 1, 0);
+        lv_obj_set_style_border_color(tw->alarm_btn, lv_color_white(), 0);
+        lv_obj_set_style_border_opa(tw->alarm_btn, 36, 0);
         lv_obj_set_style_shadow_width(tw->alarm_btn, 0, 0);
         lv_obj_add_event_cb(tw->alarm_btn, alarm_btn_cb, LV_EVENT_CLICKED, tw);
-        tw->alarm_lbl = make_label(tw->alarm_btn, "ARM", &lv_font_montserrat_16, accent);
+        tw->alarm_lbl = make_label(tw->alarm_btn, "ARM AWAY", &lv_font_montserrat_16,
+                                   tile_title_color(gb));
         lv_obj_center(tw->alarm_lbl);
         lv_obj_clear_flag(tw->alarm_btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
     }
 
-    /* Optional slider (room permitting). Covers are excluded: they use the
-     * button row above, and a slider drag reads like a scrollbar and fights
-     * the page-swipe gesture. */
-    bool slider_domain = (cfg->domain == HA_DOMAIN_FAN ||
-                          cfg->domain == HA_DOMAIN_HUMIDIFIER);
-    if (room && slider_domain) {
-        tw->slider = lv_slider_create(body ? body : tw->tile);
-        lv_obj_set_width(tw->slider, LV_PCT(100));
-        lv_obj_set_height(tw->slider, 10);
-        lv_slider_set_range(tw->slider, 0, 100);
-        lv_slider_set_value(tw->slider, 0, LV_ANIM_OFF);
-        lv_obj_set_style_bg_color(tw->slider, lv_color_hex(accent), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, LV_PART_INDICATOR);
-        /* Keep a horizontal drag inside the slider instead of flipping the
-         * page (children inherit GESTURE_BUBBLE by default). */
-        lv_obj_clear_flag(tw->slider, LV_OBJ_FLAG_GESTURE_BUBBLE);
-        lv_obj_add_event_cb(tw->slider, slider_released_cb, LV_EVENT_RELEASED, tw);
-    }
-
-    /* Optional temperature stepper for climate/water_heater on 2x2. */
-    if ((cfg->domain == HA_DOMAIN_CLIMATE || cfg->domain == HA_DOMAIN_WATER_HEATER) &&
-        cfg->w == 2 && cfg->h == 2) {
-        tw->temp_row = lv_obj_create(body ? body : tw->tile);
-        lv_obj_remove_style_all(tw->temp_row);
-        lv_obj_clear_flag(tw->temp_row, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(tw->temp_row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_width(tw->temp_row, LV_PCT(100));
-        lv_obj_set_height(tw->temp_row, LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(tw->temp_row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(tw->temp_row, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(tw->temp_row, 10, 0);
-
-        lv_obj_t *down = make_round_btn(tw->temp_row, LV_SYMBOL_MINUS, accent, temp_down_cb, tw);
-        (void)down;
-        tw->temp_value = make_label(tw->temp_row, "--", &lv_font_montserrat_24,
-                                    theme_text(gb));
-        lv_obj_set_flex_grow(tw->temp_value, 1);
-        lv_obj_set_style_text_align(tw->temp_value, LV_TEXT_ALIGN_CENTER, 0);
-
-        lv_obj_t *up = make_round_btn(tw->temp_row, LV_SYMBOL_PLUS, accent, temp_up_cb, tw);
-        (void)up;
-    }
-
-    /* Tile tap: explicit buttons already cover roomy cover tiles, so only make
-     * the card itself tappable when it has no dedicated controls (1x1 covers
-     * and the tap-only domains). */
     bool tile_tap = actionable && !(cfg->domain == HA_DOMAIN_COVER && room);
     if (tile_tap) {
         lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
     }
-
-    /* Lights: drag anywhere on the card to dim/brighten; taps still toggle.
-     * Keep the gesture inside the tile so a drag doesn't flip the page. */
     if (cfg->domain == HA_DOMAIN_LIGHT) {
         lv_obj_clear_flag(tw->tile, LV_OBJ_FLAG_GESTURE_BUBBLE);
         lv_obj_add_event_cb(tw->tile, light_pressed_cb,  LV_EVENT_PRESSED,  tw);
         lv_obj_add_event_cb(tw->tile, light_pressing_cb, LV_EVENT_PRESSING, tw);
         lv_obj_add_event_cb(tw->tile, light_released_cb, LV_EVENT_RELEASED, tw);
     }
-
     (void)index;
 }
 
 /* ── Rendering ────────────────────────────────────────────────────────── */
+
+static void apply_tile_accent(ha_tile_w_t *tw, uint32_t accent, int gb)
+{
+    (void)gb;
+    if (!tw || tw->cached_accent == accent) return;
+    tw->cached_accent = accent;
+    if (!tw->cfg.has_bg && tw->tile) {
+        lv_obj_set_style_bg_color(tw->tile, lv_color_hex(tile_card_bg(accent)), 0);
+    }
+    if (tw->tile) {
+        lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
+        lv_obj_set_style_border_opa(tw->tile, 64, 0);
+    }
+    if (tw->chip) lv_obj_set_style_bg_color(tw->chip, lv_color_hex(accent), 0);
+    if (tw->icon) lv_obj_set_style_text_color(tw->icon, lv_color_hex(ink_for_accent(accent)), 0);
+    if (tw->fill) lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
+    if (tw->slider) {
+        lv_obj_set_style_bg_color(tw->slider, lv_color_hex(accent), LV_PART_INDICATOR);
+    }
+    if (tw->media_bar) {
+        lv_obj_set_style_bg_color(tw->media_bar, lv_color_hex(lift_color(accent, 35)),
+                                  LV_PART_INDICATOR);
+    }
+}
 
 static void media_set_disabled(lv_obj_t *btn, bool disabled) {
     if (!btn) return;
@@ -1726,43 +2204,64 @@ static void media_set_disabled(lv_obj_t *btn, bool disabled) {
 
 static void render_media_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
                               bool valid, int gb, uint32_t accent) {
-    (void)gb;
     if (!tw) return;
     bool ok = view && valid && view->available;
+    bool compact11 = (tw->cfg.w == 1 && tw->cfg.h == 1);
+    bool hero = (tw->cfg.w == 4 && tw->cfg.h == 2);
 
-    if (tw->media_overline) {
-        /* The hero card shows the media player's own name ("Spotify Wai Si
-         * Qi") as the overline, like an app header; smaller cards show the
-         * active source instead. */
-        const char *overline = "NOW PLAYING";
-        if (ok) {
-            if (tw->cfg.w == 4 && tw->cfg.h == 2 && tw->cfg.label[0]) {
-                overline = tw->cfg.label;
-            } else if (view->media_source[0]) {
-                overline = view->media_source;
-            }
-        }
-        set_text_if_changed(tw->media_overline, overline);
-        bool hero = (tw->cfg.w == 4 && tw->cfg.h == 2);
-        lv_obj_set_style_text_color(
-            tw->media_overline,
-            hero ? lv_color_white() : lv_color_hex(lift_color(accent, 35)), 0);
-        lv_obj_set_style_text_opa(tw->media_overline,
-                                  hero ? LV_OPA_80 : LV_OPA_70, 0);
-    }
-
-    const char *title = ok
-        ? (view->secondary[0] ? view->secondary : view->value)
-        : "Unavailable";
+    const char *title = ok ? (view->secondary[0] ? view->secondary : view->value)
+                           : "Unavailable";
     const char *artist = ok ? view->media_artist : "";
 
-    set_text_if_changed(tw->media_title, title);
-    set_text_if_changed(tw->media_artist, artist);
+    if (compact11) {
+        if (tw->label) set_text_if_changed(tw->label, title);
+        if (tw->pill) {
+            const char *sub = ok ? (artist[0] ? artist : (view->media_source[0] ? view->media_source : "Media"))
+                                 : "Offline";
+            set_text_if_changed(tw->pill, sub);
+        }
+    } else if (hero) {
+        if (tw->media_overline) {
+            const char *ov = (tw->cfg.label[0] && ok) ? tw->cfg.label : "NOW PLAYING";
+            set_text_if_changed(tw->media_overline, ov);
+            lv_obj_set_style_text_color(tw->media_overline,
+                lv_color_hex(tile_sub_color(gb)), 0);
+        }
+    } else {
+        if (tw->label) {
+            set_text_if_changed(tw->label, tw->cfg.label[0] ? tw->cfg.label : "Media");
+        }
+        if (tw->pill) {
+            char sbuf[128];
+            if (ok) {
+                const char *state = view->value[0] ? view->value : "Playing";
+                if (view->media_source[0]) {
+                    snprintf(sbuf, sizeof(sbuf), "%s • %s", state, view->media_source);
+                } else {
+                    snprintf(sbuf, sizeof(sbuf), "%s", state);
+                }
+            } else {
+                snprintf(sbuf, sizeof(sbuf), "Unavailable");
+            }
+            set_text_if_changed(tw->pill, sbuf);
+        }
+    }
+
     if (tw->media_title) {
-        lv_obj_set_style_text_color(tw->media_title, lv_color_white(), 0);
+        const char *mtitle = title;
+        if (ok && strcasecmp(title, view->value) == 0 &&
+            (strcasecmp(view->value, "Idle") == 0 ||
+             strcasecmp(view->value, "Off") == 0)) {
+            mtitle = "Nothing playing";
+        }
+        set_text_if_changed(tw->media_title, mtitle);
+        lv_obj_set_style_text_color(tw->media_title,
+            lv_color_hex(tile_title_color(gb)), 0);
     }
     if (tw->media_artist) {
-        lv_obj_set_style_text_color(tw->media_artist, lv_color_hex(0xc8c8c8), 0);
+        set_text_if_changed(tw->media_artist, artist);
+        lv_obj_set_style_text_color(tw->media_artist,
+            lv_color_hex(tile_sub_color(gb)), 0);
     }
 
     if (tw->media_play_lbl) {
@@ -1776,19 +2275,14 @@ static void render_media_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
         lv_obj_set_style_opa(tw->media_controls, ok ? LV_OPA_COVER : LV_OPA_30, 0);
     }
 
-    /* Device picker: the sheet also lists local cast targets, so it stays
-     * useful even when Spotify only knows a single Connect device. */
     if (tw->media_picker) {
-        if (ok) {
-            lv_obj_remove_flag(tw->media_picker, LV_OBJ_FLAG_HIDDEN);
-        } else {
+        if (ok) lv_obj_remove_flag(tw->media_picker, LV_OBJ_FLAG_HIDDEN);
+        else {
             lv_obj_add_flag(tw->media_picker, LV_OBJ_FLAG_HIDDEN);
             media_sheet_close(tw);
         }
     }
 
-    /* A local target was just asked to open Spotify. Switch playback to it as
-     * soon as it appears in source_list (best effort, one shot, 90 s window). */
     if (ok && tw->cast_wait[0]) {
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (now_ms - tw->cast_wait_ms > 90000) {
@@ -1807,13 +2301,15 @@ static void render_media_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
         }
     }
 
-    if (tw->media_progress) {
-        bool show = ok && view->media_duration_s > 0;
-        if (show) {
-            int dur = view->media_duration_s;
-            int pos = view->media_position_s;
-            if (pos < 0) pos = 0;
-            if (pos > dur) pos = dur;
+    int fill_pct = 0;
+    bool show_progress = ok && view->media_duration_s > 0;
+    if (show_progress) {
+        int dur = view->media_duration_s;
+        int pos = view->media_position_s;
+        if (pos < 0) pos = 0;
+        if (pos > dur) pos = dur;
+        fill_pct = (pos * 100) / dur;
+        if (tw->media_progress) {
             lv_bar_set_value(tw->media_bar, (pos * 1000) / dur, LV_ANIM_OFF);
             if (tw->media_elapsed) {
                 char buf[12];
@@ -1826,37 +2322,64 @@ static void render_media_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
                 set_text_if_changed(tw->media_total, buf);
             }
             lv_obj_remove_flag(tw->media_progress, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(tw->media_progress, LV_OBJ_FLAG_HIDDEN);
         }
-        lv_obj_set_style_bg_color(tw->media_bar,
-                                  lv_color_hex(lift_color(accent, 30)),
-                                  LV_PART_INDICATOR);
     }
+    if (tw->media_progress && !show_progress) {
+        lv_obj_add_flag(tw->media_progress, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (tw->media_bar) {
+        lv_obj_set_style_bg_color(tw->media_bar,
+            lv_color_hex(lift_color(accent, 35)), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(tw->media_bar, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(tw->media_bar, LV_OPA_20, 0);
+    }
+    tile_update_fill(tw, fill_pct);
 
-    /* Cover only replaces the placeholder once a decoded image exists, so a
-     * state change that temporarily reports no artwork does not flash the
-     * card back to the music-note placeholder. */
     bool show_art = ok && tw->has_pixels;
     if (tw->img) {
         if (show_art) lv_obj_remove_flag(tw->img, LV_OBJ_FLAG_HIDDEN);
-        else          lv_obj_add_flag(tw->img, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(tw->img, LV_OBJ_FLAG_HIDDEN);
     }
     if (tw->media_ph) {
         if (show_art) lv_obj_add_flag(tw->media_ph, LV_OBJ_FLAG_HIDDEN);
-        else          lv_obj_remove_flag(tw->media_ph, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(tw->media_ph, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static uint32_t tile_render_accent(ha_tile_w_t *tw, const ha_entity_view_t *view,
+                                   bool valid, int gb)
+{
+    uint32_t base = tw->cfg.has_accent
+                        ? app_config_apply_brightness(tw->cfg.accent, gb)
+                        : app_config_apply_brightness(domain_accent(tw->cfg.domain), gb);
+    bool avail = valid && view && view->available;
+    if (tw->cfg.domain == HA_DOMAIN_ALARM) {
+        if (avail && view->on) {
+            return theme_accent(app_config_apply_brightness(0xef4444, gb));
+        }
+        return theme_accent(app_config_apply_brightness(0x7ecca0, gb));
+    }
+    if (!avail) {
+        return theme_accent(app_config_apply_brightness(0x7b8ba0, gb));
+    }
+    bool toggled_off = !view->on &&
+        (tw->cfg.domain == HA_DOMAIN_LIGHT ||
+         tw->cfg.domain == HA_DOMAIN_SWITCH ||
+         tw->cfg.domain == HA_DOMAIN_INPUT_BOOLEAN ||
+         tw->cfg.domain == HA_DOMAIN_FAN ||
+         tw->cfg.domain == HA_DOMAIN_HUMIDIFIER ||
+         tw->cfg.domain == HA_DOMAIN_VACUUM ||
+         tw->cfg.domain == HA_DOMAIN_LAWN_MOWER);
+    if (toggled_off) {
+        return theme_accent(app_config_apply_brightness(0x7b8ba0, gb));
+    }
+    return theme_accent(base);
 }
 
 static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool valid, int gb) {
     if (!tw) return;
     int gb_now = gb;
 
-    /* Cache this tile's latest view for the input callbacks. Without this the
-     * tap/slider/stepper handlers saw a zeroed tw->view (available == false)
-     * and dropped every control action, so tiles looked dead. valid also
-     * gates on the poll snapshot being fresh, so a stale view cannot drive a
-     * service call. */
     if (view) {
         tw->view = *view;
         tw->view_valid = valid;
@@ -1866,17 +2389,15 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
     }
     tw->has_rendered = true;
 
+    uint32_t accent = tile_render_accent(tw, view, valid, gb_now);
+    apply_tile_accent(tw, accent, gb_now);
+
     if (tw->cfg.domain == HA_DOMAIN_MEDIA_PLAYER) {
-        uint32_t accent = tw->cfg.has_accent
-                              ? app_config_apply_brightness(tw->cfg.accent, gb_now)
-                              : app_config_apply_brightness(domain_accent(tw->cfg.domain), gb_now);
-        if (tw->cached_accent != accent) {
-            tw->cached_accent = accent;
-            lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
-        }
         render_media_tile(tw, view, valid, gb_now, accent);
         return;
     }
+
+    bool ok = view && valid && view->available;
 
     if (tw->cfg.domain == HA_DOMAIN_CAMERA || tw->cfg.domain == HA_DOMAIN_IMAGE) {
         if (tw->cam_hint) {
@@ -1887,121 +2408,206 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
                 set_text_if_changed(tw->cam_hint, valid ? "Waiting for snapshot" : "No snapshot");
             }
         }
+        if (tw->pill) {
+            set_text_if_changed(tw->pill, tw->has_pixels ? "LIVE" : (valid ? "Camera" : "Offline"));
+        }
         if (tw->label) {
-            lv_obj_set_style_text_color(tw->label, lv_color_hex(theme_label(gb_now)), 0);
+            lv_obj_set_style_text_color(tw->label, lv_color_hex(tile_title_color(gb_now)), 0);
         }
         return;
     }
 
-    if (!view) {
-        set_text_if_changed(tw->value, "--");
-        set_text_if_changed(tw->secondary, "Unavailable");
-        set_text_if_changed(tw->unit, "");
-        set_text_if_changed(tw->pill, "");
+    if (tw->cfg.domain == HA_DOMAIN_BUTTON) {
+        char cap[64];
+        if (!ok) {
+            snprintf(cap, sizeof(cap), "Unavailable");
+        } else {
+            const char *raw = view->state[0] ? view->state : view->secondary;
+            button_caption(raw, cap, sizeof(cap));
+        }
+        if (tw->secondary) set_text_if_changed(tw->secondary, cap);
+        if (tw->secondary) lv_obj_set_style_text_color(tw->secondary,
+            lv_color_hex(tile_sub_color(gb_now)), 0);
+        if (tw->label) lv_obj_set_style_text_color(tw->label,
+            lv_color_hex(tile_title_color(gb_now)), 0);
+        return;
+    }
+
+    /* Common text fields. Domain-specific mapping to the V3 hierarchy:
+     *   pill      = subtitle under the title (state / mode)
+     *   value     = big value right-aligned at the bottom
+     *   unit      = small unit beside the value
+     *   secondary = small caption left of the value (or cover subline) */
+    char sub_buf[128] = "";
+    char val_buf[64] = "";
+    char cap_buf[96] = "";
+    char unit_buf[24] = "";
+    uint32_t value_color = tile_title_color(gb_now);
+    int fill_pct = 0;
+    bool show_fill = false;
+
+    if (!ok) {
+        if (tw->pill) set_text_if_changed(tw->pill, "Unavailable");
+        if (tw->cfg.domain == HA_DOMAIN_COVER) {
+            if (tw->value) set_text_if_changed(tw->value, "--");
+            if (tw->secondary) set_text_if_changed(tw->secondary, "");
+            if (tw->cover_row) lv_obj_add_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            if (tw->value) set_text_if_changed(tw->value, "--");
+            if (tw->unit) set_text_if_changed(tw->unit, "");
+            if (tw->secondary) set_text_if_changed(tw->secondary, "");
+        }
+        if (tw->alarm_btn) lv_obj_add_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
         if (tw->slider) lv_obj_add_flag(tw->slider, LV_OBJ_FLAG_HIDDEN);
         if (tw->temp_row) lv_obj_add_flag(tw->temp_row, LV_OBJ_FLAG_HIDDEN);
-        if (tw->alarm_btn) lv_obj_add_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
-        if (tw->cover_row) lv_obj_add_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
-        set_color_if_changed(tw->value, &tw->cached_value_color, theme_text(gb_now));
+        set_color_if_changed(tw->value, &tw->cached_value_color, tile_title_color(gb_now));
+        tile_update_fill(tw, 0);
         return;
     }
 
-    uint32_t accent = tw->cfg.has_accent ? app_config_apply_brightness(tw->cfg.accent, gb_now)
-                                         : app_config_apply_brightness(domain_accent(tw->cfg.domain), gb_now);
-    if (tw->chip && tw->cached_accent != accent) {
-        tw->cached_accent = accent;
-        lv_obj_set_style_bg_color(tw->chip, lv_color_hex(accent), 0);
-        if (tw->icon) lv_obj_set_style_text_color(tw->icon, lv_color_hex(accent), 0);
-        /* Re-derive the card when the accent (theme) changes, unless the tile
-         * carries an explicit background. */
-        if (!tw->cfg.has_bg) {
-            lv_obj_set_style_bg_color(tw->tile, lv_color_hex(tile_card_bg(accent)), 0);
-            lv_obj_set_style_bg_opa(tw->tile, LV_OPA_COVER, 0);
+    switch (tw->cfg.domain) {
+    case HA_DOMAIN_LIGHT: {
+        snprintf(sub_buf, sizeof(sub_buf), "%s", view->value);
+        int pct = view->on ? view->percent : 0;
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        if (view->supports_brightness) {
+            snprintf(val_buf, sizeof(val_buf), "%d%%", pct);
+            snprintf(cap_buf, sizeof(cap_buf), "Brightness");
+            fill_pct = pct;
+            show_fill = true;
+        } else {
+            snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+            show_fill = view->on;
+            fill_pct = view->on ? 100 : 0;
         }
-        lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
-        lv_obj_set_style_border_opa(tw->tile, LV_OPA_30, 0);
+        value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    }
+    case HA_DOMAIN_SWITCH:
+        snprintf(sub_buf, sizeof(sub_buf), "Switch");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    case HA_DOMAIN_INPUT_BOOLEAN:
+        snprintf(sub_buf, sizeof(sub_buf), "Toggle");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    case HA_DOMAIN_FAN: {
+        snprintf(sub_buf, sizeof(sub_buf), "%s", view->value);
+        int pct = view->on ? view->percent : 0;
+        if (view->supports_speed) {
+            snprintf(val_buf, sizeof(val_buf), "%d%%", pct);
+            snprintf(cap_buf, sizeof(cap_buf), "Speed");
+            show_fill = true;
+            fill_pct = pct;
+        } else {
+            snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        }
+        value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    }
+    case HA_DOMAIN_HUMIDIFIER: {
+        snprintf(sub_buf, sizeof(sub_buf), "%s", view->value);
+        int pct = view->percent;
+        if (view->supports_humidity) {
+            snprintf(val_buf, sizeof(val_buf), "%d%%", pct);
+            snprintf(cap_buf, sizeof(cap_buf), "Target");
+            show_fill = view->on;
+            fill_pct = pct;
+        } else {
+            snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        }
+        value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    }
+    case HA_DOMAIN_CLIMATE:
+    case HA_DOMAIN_WATER_HEATER:
+        snprintf(sub_buf, sizeof(sub_buf), "%s", view->secondary);
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        snprintf(unit_buf, sizeof(unit_buf), "%s", view->unit);
+        snprintf(cap_buf, sizeof(cap_buf), "Current");
+        value_color = tile_title_color(gb_now);
+        break;
+    case HA_DOMAIN_ALARM:
+        snprintf(sub_buf, sizeof(sub_buf), "%s", view->secondary);
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        snprintf(cap_buf, sizeof(cap_buf), "Status");
+        value_color = tile_title_color(gb_now);
+        if (tw->alarm_btn && tw->alarm_lbl) {
+            lv_obj_remove_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
+            set_text_if_changed(tw->alarm_lbl, view->on ? "DISARM" : "ARM AWAY");
+        }
+        break;
+    case HA_DOMAIN_BINARY_SENSOR:
+        snprintf(sub_buf, sizeof(sub_buf), "%s",
+                 view->secondary[0] ? view->secondary : "Binary sensor");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    case HA_DOMAIN_SENSOR:
+    case HA_DOMAIN_WEATHER:
+        snprintf(sub_buf, sizeof(sub_buf), "%s",
+                 view->secondary[0] ? view->secondary : "Live");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        snprintf(unit_buf, sizeof(unit_buf), "%s", view->unit);
+        value_color = accent;
+        break;
+    case HA_DOMAIN_VACUUM:
+    case HA_DOMAIN_LAWN_MOWER:
+        snprintf(sub_buf, sizeof(sub_buf), "%s", view->value);
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        snprintf(cap_buf, sizeof(cap_buf), "%s",
+                 view->secondary[0] ? view->secondary : "State");
+        value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    default:
+        snprintf(sub_buf, sizeof(sub_buf), "%s", view->secondary);
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        snprintf(unit_buf, sizeof(unit_buf), "%s", view->unit);
+        value_color = tile_title_color(gb_now);
+        break;
     }
 
     if (tw->cfg.domain == HA_DOMAIN_COVER) {
-        /* Two compact lines: state, then position ("Open" / "100% open"). */
-        set_text_if_changed(tw->value, view->value);
-        set_text_if_changed(tw->secondary, view->secondary);
+        if (view->supports_position) {
+            snprintf(sub_buf, sizeof(sub_buf), "%s • %d%%", view->value, view->percent);
+        } else {
+            snprintf(sub_buf, sizeof(sub_buf), "%s", view->value);
+        }
+        if (tw->pill) set_text_if_changed(tw->pill, sub_buf);
+        if (tw->value) set_text_if_changed(tw->value, view->value);
+        if (tw->secondary) set_text_if_changed(tw->secondary, view->secondary);
+        if (tw->cover_row) lv_obj_remove_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
+        set_color_if_changed(tw->value, &tw->cached_value_color, tile_title_color(gb_now));
+        if (tw->secondary) lv_obj_set_style_text_color(tw->secondary,
+            lv_color_hex(tile_sub_color(gb_now)), 0);
+        fill_pct = view->percent;
+        show_fill = true;
     } else {
-        set_text_if_changed(tw->value, view->value);
-        set_text_if_changed(tw->unit, view->unit);
-        set_text_if_changed(tw->secondary, view->secondary);
+        if (tw->pill) set_text_if_changed(tw->pill, sub_buf);
+        if (tw->value) set_text_if_changed(tw->value, val_buf);
+        if (tw->unit) set_text_if_changed(tw->unit, unit_buf);
+        if (tw->secondary) set_text_if_changed(tw->secondary, cap_buf);
+        set_color_if_changed(tw->value, &tw->cached_value_color, value_color);
+        if (tw->unit) lv_obj_set_style_text_color(tw->unit,
+            lv_color_hex(tile_sub_color(gb_now)), 0);
+        if (tw->secondary) lv_obj_set_style_text_color(tw->secondary,
+            lv_color_hex(tile_sub_color(gb_now)), 0);
     }
 
-    /* State pill / value colour. */
-    uint32_t value_color = theme_text(gb_now);
-    const char *pill = "";
-    if (!valid || !view->available) {
-        pill = "";
-        value_color = theme_text(gb_now);
-        if (tw->cover_row) lv_obj_add_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
-    } else if (tw->cfg.domain == HA_DOMAIN_LIGHT ||
-               tw->cfg.domain == HA_DOMAIN_SWITCH ||
-               tw->cfg.domain == HA_DOMAIN_INPUT_BOOLEAN ||
-               tw->cfg.domain == HA_DOMAIN_FAN ||
-               tw->cfg.domain == HA_DOMAIN_HUMIDIFIER ||
-               tw->cfg.domain == HA_DOMAIN_CLIMATE ||
-               tw->cfg.domain == HA_DOMAIN_WATER_HEATER ||
-               tw->cfg.domain == HA_DOMAIN_VACUUM ||
-               tw->cfg.domain == HA_DOMAIN_LAWN_MOWER) {
-        pill = view->on ? "ON" : "OFF";
-        value_color = view->on ? accent : theme_text(gb_now);
-    } else if (tw->cfg.domain == HA_DOMAIN_MEDIA_PLAYER) {
-        pill = view->on ? "PLAY" : "PAUSE";
-        value_color = view->on ? accent : theme_text(gb_now);
-    } else if (tw->cfg.domain == HA_DOMAIN_COVER) {
-        value_color = accent;
-        /* Explicit open/stop/close row — shown only when the entity is usable. */
-        if (tw->cover_row) {
-            if (view->available) lv_obj_remove_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_add_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
-        }
-    } else if (tw->cfg.domain == HA_DOMAIN_ALARM) {
-        value_color = accent;
-        if (tw->alarm_btn) {
-            if (view->available) {
-                lv_obj_remove_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
-                set_text_if_changed(tw->alarm_lbl, view->on ? "DISARM" : "ARM");
-            } else {
-                lv_obj_add_flag(tw->alarm_btn, LV_OBJ_FLAG_HIDDEN);
-            }
-        }
-    } else if (tw->cfg.domain == HA_DOMAIN_BINARY_SENSOR) {
-        value_color = view->on ? accent : theme_text(gb_now);
-    } else if (tw->cfg.domain == HA_DOMAIN_SENSOR ||
-               tw->cfg.domain == HA_DOMAIN_WEATHER) {
-        value_color = accent;
-    }
-
-    set_text_if_changed(tw->pill, pill);
-    if (tw->pill) lv_obj_set_style_text_color(tw->pill, lv_color_hex(value_color), 0);
-    set_color_if_changed(tw->value, &tw->cached_value_color, value_color);
-
-    /* Light brightness fill: full-height, edge-to-edge from the left. */
     if (tw->fill) {
-        int tw_w = lv_obj_get_width(tw->tile);
-        int tw_h = lv_obj_get_height(tw->tile);
-        int pct = view->available ? view->percent : 0;
-        if (pct < 0) pct = 0;
-        if (pct > 100) pct = 100;
-        int fw = (tw_w * pct) / 100;
-        if (fw < 0) fw = 0;
-        lv_obj_set_size(tw->fill, fw, tw_h);
-        lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
+        if (show_fill) tile_update_fill(tw, fill_pct);
+        else tile_update_fill(tw, 0);
     }
 
-    /* Slider reflects the current value; do not fight a user drag. */
     if (tw->slider) {
         bool show = view->available;
         int pct = 0;
         switch (tw->cfg.domain) {
-        case HA_DOMAIN_LIGHT:      pct = view->percent; show = show && view->supports_brightness; break;
-        case HA_DOMAIN_FAN:        pct = view->percent; show = show && view->supports_speed; break;
-        case HA_DOMAIN_COVER:      pct = view->percent; show = show && view->supports_position; break;
+        case HA_DOMAIN_LIGHT:      pct = view->on ? view->percent : 0; show = show && view->supports_brightness; break;
+        case HA_DOMAIN_FAN:        pct = view->on ? view->percent : 0; show = show && view->supports_speed; break;
         case HA_DOMAIN_HUMIDIFIER: pct = view->percent; show = show && view->supports_humidity; break;
         default: show = false; break;
         }
@@ -2019,7 +2625,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         if (view->available && view->supports_temperature) {
             lv_obj_remove_flag(tw->temp_row, LV_OBJ_FLAG_HIDDEN);
             char buf[16];
-            snprintf(buf, sizeof(buf), "%.1f", (double)view->target);
+            snprintf(buf, sizeof(buf), "%.1f°", (double)view->target);
             set_text_if_changed(tw->temp_value, buf);
         } else {
             lv_obj_add_flag(tw->temp_row, LV_OBJ_FLAG_HIDDEN);
@@ -2055,7 +2661,7 @@ static lv_obj_t *stale_label_create(lv_obj_t *parent) {
     lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
     if (current_theme) {
         int gb = app_config_get()->color_brightness;
-        lv_obj_set_style_text_color(l, lv_color_hex(theme_label(gb)), 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(tile_sub_color(gb)), 0);
     }
     return l;
 }
@@ -2074,7 +2680,7 @@ static void set_stale(bool stale) {
                 lv_obj_move_foreground(s_stale_lbls[p]);
                 if (current_theme) {
                     lv_obj_set_style_text_color(s_stale_lbls[p],
-                        lv_color_hex(theme_label(gb)), 0);
+                        lv_color_hex(tile_sub_color(gb)), 0);
                 }
             } else {
                 lv_obj_add_flag(s_stale_lbls[p], LV_OBJ_FLAG_HIDDEN);
@@ -2408,37 +3014,40 @@ void ha_page_update(const ha_data_t *data) {
 void ha_page_apply_theme(void) {
     if (!s_parent) return;
     int gb = app_config_get()->color_brightness;
+    uint32_t title_c = tile_title_color(gb);
+    uint32_t sub_c = tile_sub_color(gb);
 
     for (int i = 0; i < s_tile_count; i++) {
         ha_tile_w_t *tw = &s_tiles[i];
-        if (tw->label) lv_obj_set_style_text_color(tw->label, lv_color_hex(theme_label(gb)), 0);
-        if (tw->unit)  lv_obj_set_style_text_color(tw->unit, lv_color_hex(theme_label(gb)), 0);
-        if (tw->secondary) lv_obj_set_style_text_color(tw->secondary, lv_color_hex(theme_label(gb)), 0);
-        if (tw->pill)  lv_obj_set_style_text_color(tw->pill, lv_color_hex(theme_label(gb)), 0);
+        if (tw->label) lv_obj_set_style_text_color(tw->label, lv_color_hex(title_c), 0);
+        if (tw->pill)  lv_obj_set_style_text_color(tw->pill, lv_color_hex(sub_c), 0);
+        if (tw->unit)  lv_obj_set_style_text_color(tw->unit, lv_color_hex(sub_c), 0);
+        if (tw->secondary) lv_obj_set_style_text_color(tw->secondary, lv_color_hex(sub_c), 0);
+        if (tw->cam_hint) lv_obj_set_style_text_color(tw->cam_hint, lv_color_hex(sub_c), 0);
         if (tw->value) {
-            lv_obj_set_style_text_color(tw->value, lv_color_hex(theme_text(gb)), 0);
+            lv_obj_set_style_text_color(tw->value, lv_color_hex(title_c), 0);
             tw->cached_value_color = UINT32_MAX;
         }
         if (tw->media_title) {
-            lv_obj_set_style_text_color(tw->media_title, lv_color_white(), 0);
+            lv_obj_set_style_text_color(tw->media_title, lv_color_hex(title_c), 0);
         }
         if (tw->media_artist) {
-            lv_obj_set_style_text_color(tw->media_artist, lv_color_hex(0xc8c8c8), 0);
+            lv_obj_set_style_text_color(tw->media_artist, lv_color_hex(sub_c), 0);
         }
         if (tw->media_overline) {
-            uint32_t accent = tw->cfg.has_accent
-                                  ? app_config_apply_brightness(tw->cfg.accent, gb)
-                                  : app_config_apply_brightness(domain_accent(tw->cfg.domain), gb);
-            lv_obj_set_style_text_color(tw->media_overline,
-                                        lv_color_hex(lift_color(accent, 35)), 0);
+            lv_obj_set_style_text_color(tw->media_overline, lv_color_hex(sub_c), 0);
         }
         tw->cached_accent = UINT32_MAX;
     }
 
+    /* Rebuild tile chrome/colors immediately from the cached views so a theme
+     * switch updates cards, icon chips, fills and value colors right away. */
+    render_all_pages();
+
     for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
         if (s_overlays[p]) nina_empty_state_apply_theme(s_overlays[p], current_theme, gb);
         if (s_stale_lbls[p]) {
-            lv_obj_set_style_text_color(s_stale_lbls[p], lv_color_hex(theme_label(gb)), 0);
+            lv_obj_set_style_text_color(s_stale_lbls[p], lv_color_hex(sub_c), 0);
         }
         if (s_roots[p]) lv_obj_invalidate(s_roots[p]);
     }
