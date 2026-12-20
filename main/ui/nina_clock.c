@@ -75,6 +75,9 @@ static const char *TAG = "clock_ui";
 #define COMBO_CHART_H    119
 #define COMBO_BASELINE_Y 118
 #define COMBO_TEMP_LBL_H 17   /* overpass_11 line height */
+
+/* Future-hour tendency trail on the Classic range bar (next 1..4 hours). */
+#define RANGE_TREND_DOTS 4
 #define BAR_MIN_H       21
 #define BAR_MAX_H       63
 
@@ -177,6 +180,7 @@ static lv_obj_t *range_high;
 static lv_obj_t *range_track;
 static lv_obj_t *range_line;
 static lv_obj_t *range_dot;
+static lv_obj_t *range_trend[RANGE_TREND_DOTS];
 
 /* Classic combined chart: current hour + next 11, temperature base bars with
  * the translucent rain overlay. All bars are sharp-bottom / round-top. */
@@ -1120,6 +1124,19 @@ static void build_range_row(lv_obj_t *parent) {
     lv_obj_set_style_radius(range_line, 2, 0);
     lv_obj_set_style_bg_color(range_line, lv_color_hex(CLK_RANGE_TRACK), 0);
     lv_obj_set_style_bg_opa(range_line, LV_OPA_COVER, 0);
+
+    /* Future-hour tendency trail: small fading dots behind the current
+     * marker. Created before range_dot so the current marker's ring masks
+     * any overlap cleanly. */
+    for (int i = 0; i < RANGE_TREND_DOTS; i++) {
+        range_trend[i] = make_container(range_track);
+        lv_obj_set_size(range_trend[i], 4, 4);
+        lv_obj_set_pos(range_trend[i], 0, 6);
+        lv_obj_set_style_radius(range_trend[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(range_trend[i], lv_color_hex(CLK_ACCENT), 0);
+        lv_obj_set_style_bg_opa(range_trend[i], LV_OPA_60, 0);
+        lv_obj_add_flag(range_trend[i], LV_OBJ_FLAG_HIDDEN);
+    }
 
     range_dot = make_container(range_track);
     lv_obj_set_size(range_dot, 16, 16);
@@ -2795,6 +2812,14 @@ static void update_range_row(const weather_data_t *wd, bool red_night) {
     float lo = wd->temp_low;
     float hi = wd->temp_high;
     float cur = wd->temp_current;
+    /* Keep the next few hours visible on the bar: if the forecast trail
+     * slips outside today's low/high, widen the range to include it. */
+    if (wd->hourly_valid) {
+        for (int i = 0; i <= RANGE_TREND_DOTS; i++) {
+            if (wd->hourly_temps[i] < lo) lo = wd->hourly_temps[i];
+            if (wd->hourly_temps[i] > hi) hi = wd->hourly_temps[i];
+        }
+    }
     if (hi < lo) {
         float t = hi;
         hi = lo;
@@ -2816,6 +2841,44 @@ static void update_range_row(const weather_data_t *wd, bool red_night) {
     /* 16 px marker (10 px dot + 3 px ring); centre travels 8..114 px. */
     int centre = 8 + (int)(frac * 106.0f + 0.5f);
     if (range_dot) lv_obj_set_pos(range_dot, centre - 8, 0);
+
+    /* Tendency trail: plot the next four hourly temperatures on the same
+     * low/high scale. Dots get smaller and dimmer with lead time and sit
+     * behind the current marker, so the tail visibly points toward where
+     * the temperature is heading next. */
+    static const int trend_size[RANGE_TREND_DOTS] = { 9, 8, 6, 5 };
+    static const int trend_opa[RANGE_TREND_DOTS]  = { 220, 170, 120, 70 };
+    bool trend_valid = wd->hourly_valid;
+    float delta = 0.0f;
+    if (trend_valid) {
+        delta = wd->hourly_temps[RANGE_TREND_DOTS] - wd->hourly_temps[0];
+    }
+    uint32_t trend_col;
+    if (red_night) {
+        trend_col = (delta > 0.3f) ? current_theme->text_color
+                  : (delta < -0.3f) ? 0x900000 : 0x700000;
+    } else {
+        trend_col = (delta > 0.3f) ? CLK_ACCENT
+                  : (delta < -0.3f) ? CLK_BAR_COLD : CLK_DIM;
+    }
+    for (int i = 0; i < RANGE_TREND_DOTS; i++) {
+        lv_obj_t *dot = range_trend[i];
+        if (!dot) continue;
+        if (!trend_valid) {
+            lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        float tf = (wd->hourly_temps[i + 1] - lo) / range;
+        if (tf < 0.0f) tf = 0.0f;
+        if (tf > 1.0f) tf = 1.0f;
+        int tc = 8 + (int)(tf * 106.0f + 0.5f);
+        int sz = trend_size[i];
+        lv_obj_set_size(dot, sz, sz);
+        lv_obj_set_pos(dot, tc - sz / 2, 8 - sz / 2);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(trend_col), 0);
+        lv_obj_set_style_bg_opa(dot, (lv_opa_t)trend_opa[i], 0);
+        lv_obj_remove_flag(dot, LV_OBJ_FLAG_HIDDEN);
+    }
 
     update_chance(wd, red_night);
 
@@ -3080,6 +3143,9 @@ static void reset_widget_ptrs(void) {
     forecast_row = NULL;
     range_row = range_chance = range_low = range_high = NULL;
     range_track = range_line = range_dot = NULL;
+    for (int i = 0; i < RANGE_TREND_DOTS; i++) {
+        range_trend[i] = NULL;
+    }
     combo_row = combo_caption = combo_nowcast = NULL;
     combo_nowcast_row = combo_nowcast_dot = NULL;
     combo_legend = combo_bars = NULL;
