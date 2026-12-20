@@ -787,6 +787,10 @@ static lv_obj_t *build_header(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
 
     const lv_font_t *tf = large_title ? &lv_font_montserrat_16 : &lv_font_montserrat_14;
     tw->label = make_label(htxt, cfg->label, tf, tile_title_color(gb));
+    if (tw->cfg.w == 1) {
+        /* Narrow tiles trade a little tracking for full entity-name fit. */
+        lv_obj_set_style_text_letter_space(tw->label, -1, 0);
+    }
     lv_obj_set_width(tw->label, LV_PCT(100));
     lv_obj_set_height(tw->label, lv_font_get_line_height(tf));
     lv_label_set_long_mode(tw->label, LV_LABEL_LONG_DOT);
