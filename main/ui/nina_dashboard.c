@@ -281,9 +281,41 @@ int total_page_count = 0;   /* page_count + EXTRA_PAGES (allsky + spotify + cloc
 static lv_obj_t *scr_dashboard = NULL;
 static lv_obj_t *main_cont = NULL;
 
-// Page dots
+/* ── Swipe preview + global screen indicator ──────────────────────────
+ * The bottom indicator shows every navigable page in swipe order (tiny dots,
+ * the current page elongated like HomeTiles). A short floating preview panel
+ * appears during a swipe gesture, showing the page order around the new page
+ * with a small stylized thumbnail for each screen. */
+#define DASH_NAV_MAX            PAGE_REF_ID_MAX
+#define SWIPE_PREVIEW_MAX_CARDS 5
+#define SWIPE_PREVIEW_CARD_W    118
+#define SWIPE_PREVIEW_CARD_H    122
+#define SWIPE_PREVIEW_GAP       12
+#define SWIPE_PREVIEW_PAD_X     18
+#define SWIPE_PREVIEW_PAD_T     16
+#define SWIPE_PREVIEW_PAD_B     16
+#define SWIPE_PREVIEW_HEADER_H  24
+#define SWIPE_PREVIEW_ROW_GAP   8
+#define SWIPE_PREVIEW_HOLD_MS   650
+#define SWIPE_PREVIEW_IN_MS     110
+#define SWIPE_PREVIEW_OUT_MS    160
+
+typedef struct {
+    page_ref_t ref;
+    int page_idx;
+    const char *label;
+} nav_page_item_t;
+
+// Page dots (global swipe-order indicator)
 static lv_obj_t *indicator_cont = NULL;
-static lv_obj_t *indicator_dots[MAX_NINA_INSTANCES];
+static lv_obj_t *indicator_dots[DASH_NAV_MAX];
+static page_ref_t indicator_refs[DASH_NAV_MAX];
+static int indicator_count = 0;
+
+// Swipe preview overlay
+static lv_obj_t *swipe_preview_layer = NULL;
+static lv_obj_t *swipe_preview_panel = NULL;
+static lv_timer_t *swipe_preview_timer = NULL;
 
 // Swipe callback
 static nina_page_change_cb_t page_change_cb = NULL;
@@ -294,6 +326,7 @@ static nina_page_change_cb_t page_change_cb = NULL;
 void nina_dashboard_invalidate_disconnect_gate(int instance);
 
 static void update_indicators(void);
+static void swipe_preview_show(void);
 static void layout_cycle_tick_cb(lv_timer_t *t);
 static void fade_anim_cb(void *obj, int32_t v);
 static bool layout_uses_round_overlay(uint8_t layout);
@@ -1315,49 +1348,399 @@ static void create_page_overlays(dashboard_page_t *p, int page_index) {
 
 }
 
-/* Page indicator dots at the bottom */
-static void create_page_indicator(lv_obj_t *parent, int count) {
+/* ── Swipe order helpers ─────────────────────────────────────────────── */
+
+/* Return the navigable pages in saved swipe order. Mirrors page_order_step()
+ * (settings excluded, unavailable pages skipped, pages must be navigable). */
+static int nav_collect_items(nav_page_item_t *out, int max_items)
+{
+    int total = 0;
+    int n = page_order_count();
+    for (int i = 0; i < n; i++) {
+        page_ref_t id = page_order_get(i);
+        const page_ref_entry_t *e = page_ref_by_id(id);
+        if (!e || !e->targetable) continue;
+        int idx = -1;
+        if (!page_ref_resolve(id, &idx)) continue;
+        if (idx == SETTINGS_PAGE_IDX(page_count)) continue;
+        if (!page_is_navigable(idx)) continue;
+        if (out && total < max_items) {
+            out[total].ref = id;
+            out[total].page_idx = idx;
+            out[total].label = (e->label && e->label[0]) ? e->label : e->slug;
+        }
+        total++;
+    }
+    return total;
+}
+
+static uint32_t dash_bright(uint32_t color)
+{
+    return app_config_apply_brightness(color, app_config_get()->color_brightness);
+}
+
+/* ── Global page indicator (tiny dots, current page as a short pill) ─── */
+
+static void create_page_indicator(lv_obj_t *parent) {
     /* Idempotent on re-call: tear down any prior strip first so repeated
      * enable/disable cycles do not leak internal heap. Deleting indicator_cont
      * deletes its child dots in one call. */
     if (indicator_cont) {
-        lv_obj_delete(indicator_cont);   /* deletes children dots too */
+        lv_obj_delete(indicator_cont);
         indicator_cont = NULL;
-        for (int i = 0; i < MAX_NINA_INSTANCES; i++) indicator_dots[i] = NULL;
     }
-
-    if (count <= 1) return;
+    indicator_count = 0;
+    for (int i = 0; i < DASH_NAV_MAX; i++) {
+        indicator_dots[i] = NULL;
+        indicator_refs[i] = PAGE_REF_ID_MAX;
+    }
 
     indicator_cont = lv_obj_create(parent);
     lv_obj_remove_style_all(indicator_cont);
     lv_obj_set_size(indicator_cont, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    /* Square: 6 px off the bottom edge. Round: seated in the gap between the
-     * exposure ring and the sub ring, which is where radial board 1 draws them.
-     * SCREEN_ROUND is a compile-time 0 or 1, so one branch folds away. */
+    /* Square: tiny capsule just above the bottom edge. Round: keep the old
+     * radial placement inside the lower rim gap. */
     if (SCREEN_ROUND) {
         lv_obj_align(indicator_cont, LV_ALIGN_CENTER, 0, ui_rim_radius() - 26);
     } else {
-        lv_obj_align(indicator_cont, LV_ALIGN_BOTTOM_MID, 0, -6);
+        lv_obj_align(indicator_cont, LV_ALIGN_BOTTOM_MID, 0, -8);
     }
     lv_obj_set_flex_flow(indicator_cont, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(indicator_cont, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(indicator_cont, 8, 0);
-
-    /* Start hidden — summary page (PAGE_IDX_SUMMARY) is the default boot page */
+    lv_obj_set_flex_align(indicator_cont, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_hor(indicator_cont, 6, 0);
+    lv_obj_set_style_pad_ver(indicator_cont, 4, 0);
+    lv_obj_set_style_pad_column(indicator_cont, 5, 0);
+    lv_obj_set_style_radius(indicator_cont, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(indicator_cont, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(indicator_cont, 145, 0);
+    lv_obj_set_style_border_width(indicator_cont, 0, 0);
+    lv_obj_clear_flag(indicator_cont, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
+}
 
-    int gb = app_config_get()->color_brightness;
+/* ── Swipe preview overlay ───────────────────────────────────────────── */
 
-    for (int i = 0; i < count; i++) {
-        indicator_dots[i] = lv_obj_create(indicator_cont);
-        lv_obj_remove_style_all(indicator_dots[i]);
-        lv_obj_set_size(indicator_dots[i], 10, 10);
-        lv_obj_set_style_radius(indicator_dots[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_opa(indicator_dots[i], LV_OPA_COVER, 0);
+static void swipe_preview_opa_cb(void *var, int32_t v)
+{
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
+}
 
-        /* All dots start inactive (no NINA page selected) */
-        uint32_t dot_color = app_config_apply_brightness(current_theme->label_color, gb);
-        lv_obj_set_style_bg_color(indicator_dots[i], lv_color_hex(dot_color), 0);
+static void swipe_preview_hide_done_cb(lv_anim_t *a)
+{
+    (void)a;
+    if (swipe_preview_layer) lv_obj_add_flag(swipe_preview_layer, LV_OBJ_FLAG_HIDDEN);
+    if (swipe_preview_panel) lv_obj_set_style_opa(swipe_preview_panel, LV_OPA_COVER, 0);
+}
+
+static void swipe_preview_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (swipe_preview_timer) lv_timer_pause(swipe_preview_timer);
+    if (!swipe_preview_panel || !swipe_preview_layer) return;
+    if (lv_obj_has_flag(swipe_preview_layer, LV_OBJ_FLAG_HIDDEN)) return;
+
+    lv_anim_delete(swipe_preview_panel, NULL);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, swipe_preview_panel);
+    lv_anim_set_exec_cb(&a, swipe_preview_opa_cb);
+    lv_anim_set_values(&a, (int32_t)lv_obj_get_style_opa(swipe_preview_panel, 0), 0);
+    lv_anim_set_duration(&a, SWIPE_PREVIEW_OUT_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_ready_cb(&a, swipe_preview_hide_done_cb);
+    lv_anim_start(&a);
+}
+
+static lv_obj_t *swipe_preview_rect(lv_obj_t *parent, int x, int y, int w, int h,
+                                    int r, uint32_t color, lv_opa_t opa)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_style_radius(o, r, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+/* Small stylized skeleton for each screen type, using the active theme. */
+static void swipe_preview_thumbnail(lv_obj_t *p, page_ref_t ref)
+{
+    if (!current_theme) return;
+    lv_obj_set_layout(p, LV_LAYOUT_NONE);
+
+    uint32_t c_dim = dash_bright(current_theme->bento_border);
+    uint32_t c_mid = dash_bright(current_theme->label_color);
+    uint32_t c_hi  = dash_bright(current_theme->text_color);
+    uint32_t c_acc = dash_bright(current_theme->progress_color);
+    uint32_t c_hdr = dash_bright(current_theme->header_text_color);
+    uint32_t c_rms = dash_bright(current_theme->rms_color);
+    uint32_t c_hfr = dash_bright(current_theme->hfr_color);
+
+    switch (ref) {
+        case PAGE_REF_SPOTIFY: {
+            swipe_preview_rect(p, 8, 6, 86, 40, 8, c_hdr, 150);
+            swipe_preview_rect(p, 8, 54, 48, 5, 2, c_hi, LV_OPA_COVER);
+            swipe_preview_rect(p, 8, 63, 30, 4, 2, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 64, 56, 7, 7, LV_RADIUS_CIRCLE, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 75, 52, 12, 12, LV_RADIUS_CIRCLE, c_acc, LV_OPA_COVER);
+            swipe_preview_rect(p, 91, 56, 7, 7, LV_RADIUS_CIRCLE, c_mid, LV_OPA_COVER);
+            break;
+        }
+        case PAGE_REF_CLOCK: {
+            swipe_preview_rect(p, 8, 6, 22, 4, 2, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 80, 6, 14, 4, 2, c_dim, LV_OPA_COVER);
+            lv_obj_t *tm = lv_label_create(p);
+            lv_label_set_text(tm, "8:31");
+            lv_obj_set_style_text_font(tm, &lv_font_montserrat_24, 0);
+            lv_obj_set_style_text_color(tm, lv_color_hex(c_hi), 0);
+            lv_obj_set_style_text_align(tm, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_width(tm, 102);
+            lv_obj_set_pos(tm, 0, 15);
+            swipe_preview_rect(p, 10, 54, 82, 1, 0, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 10, 62, 22, 6, 3, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 40, 62, 22, 6, 3, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 70, 62, 22, 6, 3, c_acc, LV_OPA_COVER);
+            break;
+        }
+        case PAGE_REF_HA:
+        case PAGE_REF_HA2:
+        case PAGE_REF_HA3: {
+            swipe_preview_rect(p, 6, 6, 42, 32, 7, c_acc, 175);
+            swipe_preview_rect(p, 54, 6, 42, 16, 6, c_mid, 160);
+            swipe_preview_rect(p, 54, 26, 42, 14, 6, c_hfr, 165);
+            swipe_preview_rect(p, 6, 44, 28, 28, 6, c_rms, 145);
+            swipe_preview_rect(p, 38, 44, 28, 28, 6, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 70, 44, 26, 28, 6, c_mid, 150);
+            break;
+        }
+        case PAGE_REF_SYSINFO: {
+            swipe_preview_rect(p, 6, 6, 34, 4, 2, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 6, 18, 24, 5, 2, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 60, 18, 34, 5, 2, c_hi, LV_OPA_COVER);
+            swipe_preview_rect(p, 6, 31, 32, 5, 2, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 60, 31, 22, 5, 2, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 6, 44, 20, 5, 2, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 60, 44, 30, 5, 2, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 6, 57, 28, 5, 2, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 60, 57, 18, 5, 2, c_dim, LV_OPA_COVER);
+            break;
+        }
+        case PAGE_REF_JSON: {
+            swipe_preview_rect(p, 6, 6, 40, 4, 2, c_mid, LV_OPA_COVER);
+            for (int r = 0; r < 4; r++) {
+                int y = 18 + r * 14;
+                swipe_preview_rect(p, 6, y, 4, 4, LV_RADIUS_CIRCLE, c_acc, LV_OPA_COVER);
+                swipe_preview_rect(p, 15, y, 44 - (r & 1) * 12, 4, 2, c_dim, LV_OPA_COVER);
+                swipe_preview_rect(p, 68, y, 24, 4, 2, c_mid, LV_OPA_COVER);
+            }
+            break;
+        }
+        case PAGE_REF_SUMMARY:
+        case PAGE_REF_NINA1:
+        case PAGE_REF_NINA2:
+        case PAGE_REF_NINA3: {
+            swipe_preview_rect(p, 6, 6, 30, 4, 2, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 6, 16, 40, 24, 6, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 52, 16, 44, 24, 6, c_mid, 180);
+            swipe_preview_rect(p, 6, 46, 26, 24, 6, c_mid, 160);
+            swipe_preview_rect(p, 38, 46, 28, 24, 6, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 72, 46, 24, 24, 6, c_acc, 170);
+            break;
+        }
+        case PAGE_REF_IMG_GOES:
+        case PAGE_REF_IMG_MOON:
+        case PAGE_REF_IMG_SOLAR:
+        case PAGE_REF_IMG_CUSTOM:
+        case PAGE_REF_RADAR:
+        case PAGE_REF_CLOUDS: {
+            swipe_preview_rect(p, 6, 6, 90, 48, 8, c_hdr, 130);
+            swipe_preview_rect(p, 72, 12, 10, 10, LV_RADIUS_CIRCLE, c_hi, 180);
+            swipe_preview_rect(p, 10, 62, 50, 5, 2, c_hi, LV_OPA_COVER);
+            swipe_preview_rect(p, 10, 71, 32, 3, 2, c_mid, LV_OPA_COVER);
+            break;
+        }
+        default: {
+            swipe_preview_rect(p, 6, 6, 36, 4, 2, c_mid, LV_OPA_COVER);
+            swipe_preview_rect(p, 6, 16, 42, 24, 6, c_dim, LV_OPA_COVER);
+            swipe_preview_rect(p, 52, 16, 44, 24, 6, c_mid, 170);
+            swipe_preview_rect(p, 6, 46, 42, 24, 6, c_mid, 150);
+            swipe_preview_rect(p, 52, 46, 44, 24, 6, c_acc, 160);
+            break;
+        }
+    }
+}
+
+static lv_obj_t *swipe_preview_card(lv_obj_t *parent, const nav_page_item_t *item, bool selected)
+{
+    lv_obj_t *card = lv_obj_create(parent);
+    lv_obj_remove_style_all(card);
+    lv_obj_set_size(card, SWIPE_PREVIEW_CARD_W, SWIPE_PREVIEW_CARD_H);
+    lv_obj_set_style_bg_color(card, lv_color_hex(dash_bright(current_theme->bg_main)), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, 16, 0);
+    lv_obj_set_style_border_width(card, selected ? 2 : 1, 0);
+    lv_obj_set_style_border_color(card,
+        lv_color_hex(dash_bright(selected ? current_theme->progress_color
+                                         : current_theme->bento_border)), 0);
+    lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_layout(card, LV_LAYOUT_NONE);
+
+    lv_obj_t *thumb = lv_obj_create(card);
+    lv_obj_remove_style_all(thumb);
+    lv_obj_set_size(thumb, 102, 78);
+    lv_obj_set_pos(thumb, 8, 10);
+    lv_obj_clear_flag(thumb, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    swipe_preview_thumbnail(thumb, item->ref);
+
+    lv_obj_t *lbl = lv_label_create(card);
+    lv_obj_set_width(lbl, 102);
+    lv_obj_set_height(lbl, lv_font_get_line_height(&lv_font_montserrat_12));
+    lv_obj_set_pos(lbl, 8, 92);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(lbl,
+        lv_color_hex(dash_bright(selected ? current_theme->text_color
+                                         : current_theme->label_color)), 0);
+    lv_label_set_text(lbl, item->label ? item->label : "");
+    return card;
+}
+
+static void swipe_preview_build(const nav_page_item_t *items, int total, int active_idx)
+{
+    if (!swipe_preview_panel || !current_theme || total <= 1 || active_idx < 0) return;
+
+    lv_obj_clean(swipe_preview_panel);
+
+    int vis = (total < SWIPE_PREVIEW_MAX_CARDS) ? total : SWIPE_PREVIEW_MAX_CARDS;
+    int start = 0;
+    if (total > vis) {
+        start = active_idx - vis / 2;
+        if (start < 0) start = 0;
+        if (start > total - vis) start = total - vis;
+    }
+
+    int panel_w = 2 * SWIPE_PREVIEW_PAD_X + vis * SWIPE_PREVIEW_CARD_W
+                + (vis - 1) * SWIPE_PREVIEW_GAP;
+    int panel_h = SWIPE_PREVIEW_PAD_T + SWIPE_PREVIEW_HEADER_H
+                + SWIPE_PREVIEW_ROW_GAP + SWIPE_PREVIEW_CARD_H + SWIPE_PREVIEW_PAD_B;
+    lv_obj_set_size(swipe_preview_panel, panel_w, panel_h);
+    lv_obj_set_style_pad_top(swipe_preview_panel, SWIPE_PREVIEW_PAD_T, 0);
+    lv_obj_set_style_pad_bottom(swipe_preview_panel, SWIPE_PREVIEW_PAD_B, 0);
+    lv_obj_set_style_pad_left(swipe_preview_panel, SWIPE_PREVIEW_PAD_X, 0);
+    lv_obj_set_style_pad_right(swipe_preview_panel, SWIPE_PREVIEW_PAD_X, 0);
+    lv_obj_set_style_pad_row(swipe_preview_panel, SWIPE_PREVIEW_ROW_GAP, 0);
+    lv_obj_set_flex_flow(swipe_preview_panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(swipe_preview_panel, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    /* Header: current screen title on the left, position on the right. */
+    lv_obj_t *head = lv_obj_create(swipe_preview_panel);
+    lv_obj_remove_style_all(head);
+    lv_obj_set_size(head, LV_PCT(100), SWIPE_PREVIEW_HEADER_H);
+    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(head, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title_grp = lv_obj_create(head);
+    lv_obj_remove_style_all(title_grp);
+    lv_obj_set_size(title_grp, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(title_grp, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(title_grp, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(title_grp, 8, 0);
+    lv_obj_clear_flag(title_grp, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    swipe_preview_rect(title_grp, 0, 0, 4, 18, 2,
+                       dash_bright(current_theme->progress_color), LV_OPA_COVER);
+    lv_obj_t *title = lv_label_create(title_grp);
+    lv_label_set_text(title, items[active_idx].label ? items[active_idx].label : "");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(dash_bright(current_theme->text_color)), 0);
+
+    char pos_buf[16];
+    snprintf(pos_buf, sizeof(pos_buf), "%d / %d", active_idx + 1, total);
+    lv_obj_t *pos = lv_label_create(head);
+    lv_label_set_text(pos, pos_buf);
+    lv_obj_set_style_text_font(pos, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(pos, lv_color_hex(dash_bright(current_theme->label_color)), 0);
+    lv_obj_set_style_text_letter_space(pos, 1, 0);
+
+    /* Cards row: previous / current / next screens in swipe order. */
+    lv_obj_t *row = lv_obj_create(swipe_preview_panel);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, SWIPE_PREVIEW_CARD_H);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, SWIPE_PREVIEW_GAP, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    for (int i = start; i < start + vis; i++) {
+        swipe_preview_card(row, &items[i], i == active_idx);
+    }
+}
+
+static void swipe_preview_create(lv_obj_t *parent)
+{
+    if (swipe_preview_timer) {
+        lv_timer_delete(swipe_preview_timer);
+        swipe_preview_timer = NULL;
+    }
+    swipe_preview_layer = lv_obj_create(parent);
+    lv_obj_remove_style_all(swipe_preview_layer);
+    lv_obj_set_size(swipe_preview_layer, screen_size(), screen_size());
+    lv_obj_set_pos(swipe_preview_layer, 0, 0);
+    lv_obj_clear_flag(swipe_preview_layer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(swipe_preview_layer, LV_OBJ_FLAG_HIDDEN);
+
+    swipe_preview_panel = create_bento_box(swipe_preview_layer);
+    lv_obj_clear_flag(swipe_preview_panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_align(swipe_preview_panel, LV_ALIGN_TOP_MID, 0, 26);
+    lv_obj_set_style_opa(swipe_preview_panel, LV_OPA_COVER, 0);
+
+    swipe_preview_timer = lv_timer_create(swipe_preview_timer_cb,
+                                          SWIPE_PREVIEW_HOLD_MS, NULL);
+    lv_timer_set_repeat_count(swipe_preview_timer, -1);
+    lv_timer_pause(swipe_preview_timer);
+}
+
+static void swipe_preview_show(void)
+{
+    if (!swipe_preview_layer || !swipe_preview_panel || !current_theme) return;
+
+    nav_page_item_t items[DASH_NAV_MAX];
+    int total = nav_collect_items(items, DASH_NAV_MAX);
+    int active_idx = -1;
+    for (int i = 0; i < total; i++) {
+        if (items[i].page_idx == active_page) { active_idx = i; break; }
+    }
+    if (total <= 1 || active_idx < 0) return;
+
+    swipe_preview_build(items, total, active_idx);
+    lv_obj_remove_flag(swipe_preview_layer, LV_OBJ_FLAG_HIDDEN);
+    lv_anim_delete(swipe_preview_panel, NULL);
+    lv_obj_set_style_opa(swipe_preview_panel, LV_OPA_TRANSP, 0);
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, swipe_preview_panel);
+    lv_anim_set_exec_cb(&a, swipe_preview_opa_cb);
+    lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
+    lv_anim_set_duration(&a, SWIPE_PREVIEW_IN_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+
+    if (swipe_preview_timer) {
+        lv_timer_set_period(swipe_preview_timer, SWIPE_PREVIEW_HOLD_MS);
+        lv_timer_reset(swipe_preview_timer);
+        lv_timer_resume(swipe_preview_timer);
     }
 }
 
@@ -1461,6 +1844,7 @@ static void gesture_event_cb(lv_event_t *e) {
      * because only the two page roots are invalidated, and the idle refresh
      * throttle resumes as soon as it lands. */
     nina_dashboard_show_page_animated(new_page, 0, 1);
+    swipe_preview_show();
     nav_arbiter_submit_user(new_page, esp_timer_get_time() / 1000);
 
     /* Swallow the rest of this press. LVGL raises one gesture per press, then
@@ -1805,6 +2189,17 @@ void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
 
     scr_dashboard = parent;
 
+    /* Fresh screen: any indicator/preview objects from a previous build are
+     * gone with the old parent; drop cached pointers and the preview timer. */
+    indicator_cont = NULL;
+    indicator_count = 0;
+    swipe_preview_layer = NULL;
+    swipe_preview_panel = NULL;
+    if (swipe_preview_timer) {
+        lv_timer_delete(swipe_preview_timer);
+        swipe_preview_timer = NULL;
+    }
+
     /* Clear stale idle indicator pointers before creating new pages */
     nina_idle_indicator_reset();
 
@@ -1945,8 +2340,10 @@ void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
     lv_obj_add_flag(sysinfo_obj, LV_OBJ_FLAG_HIDDEN);
     total_page_count = page_count + EXTRA_PAGES;  /* allsky + spotify + clock + 6 image pages + json + ha + octoprint + adsb + summary + NINA pages + settings + sysinfo */
 
-    /* Page indicator dots — one dot per available NINA slot (not allsky, spotify, summary, settings, or sysinfo) */
-    create_page_indicator(scr_dashboard, nina_available_count);
+    /* Swipe preview overlay + tiny global screen indicator (all navigable
+     * pages in saved swipe order, settings excluded). */
+    swipe_preview_create(scr_dashboard);
+    create_page_indicator(scr_dashboard);
 
     /* v83: catch taps on the Home page. Page roots bubble their CLICKED here so
      * a tap anywhere on the currently-shown Home page triggers the shortcut;
@@ -2108,7 +2505,7 @@ void nina_dashboard_rebuild_slot(int instance) {
      * strip (sized to the available count) and the summary need a refresh.
      * A layout swap changes neither, only whether the dots show. */
     if (!layout_swap) {
-        create_page_indicator(scr_dashboard, nina_available_count);  /* rebuilds dots */
+        create_page_indicator(scr_dashboard);  /* rebuilds dots */
         summary_page_rebuild();                                      /* Task 1.3c */
     }
     update_indicators();
@@ -2308,44 +2705,63 @@ static void layout_cycle_tick_cb(lv_timer_t *t) {
 
 static void update_indicators(void)
 {
-    if (!indicator_cont) return;
+    if (!indicator_cont || !current_theme) return;
+
+    nav_page_item_t items[DASH_NAV_MAX];
+    int total = nav_collect_items(items, DASH_NAV_MAX);
+
+    bool changed = (total != indicator_count);
+    if (!changed) {
+        for (int i = 0; i < total; i++) {
+            if (indicator_refs[i] != items[i].ref) { changed = true; break; }
+        }
+    }
+    if (changed) {
+        lv_obj_clean(indicator_cont);
+        indicator_count = total;
+        for (int i = 0; i < DASH_NAV_MAX; i++) {
+            indicator_dots[i] = NULL;
+            indicator_refs[i] = PAGE_REF_ID_MAX;
+        }
+        for (int i = 0; i < total; i++) {
+            indicator_refs[i] = items[i].ref;
+            lv_obj_t *dot = lv_obj_create(indicator_cont);
+            lv_obj_remove_style_all(dot);
+            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+            lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            indicator_dots[i] = dot;
+        }
+    }
+
+    int active_pos = -1;
+    for (int i = 0; i < total; i++) {
+        if (items[i].page_idx == active_page) { active_pos = i; break; }
+    }
+    if (total <= 1 || active_pos < 0) {
+        lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
 
     int gb = app_config_get()->color_brightness;
-    /* Dots are created one per AVAILABLE NINA slot (nina_available_count). Walk
-     * the fixed-identity slots and map each created dot to its instance. */
-    int dot = 0;
-    for (int inst = 0; inst < MAX_NINA_INSTANCES; inst++) {
-        if (!nina_slot_available[inst]) continue;
-        if (indicator_dots[dot]) {
-            uint32_t dot_color = (active_page == NINA_PAGE_OFFSET + inst)
-                ? app_config_apply_brightness(current_theme->text_color, gb)
-                : app_config_apply_brightness(current_theme->label_color, gb);
-            lv_obj_set_style_bg_color(indicator_dots[dot], lv_color_hex(dot_color), 0);
-        }
-        dot++;
-    }
-    /* The dots live where a picture board puts its readings stack, so they can
-     * only show when nothing is drawn over that band.
-     *
-     * Square: unchanged. The bento Dashboard (0) shows them, Image-forward (1)
-     * hides them, and layout_uses_round_overlay() is false on that family, so
-     * neither goes near the branch below.
-     *
-     * Round: the Dashboard shows them ONLY in the readings-only view, where the
-     * stack is gone. Halo and Orbit fill that band with their own readings in
-     * every view, so they never show them. */
-    int inst_now = abs_page_to_instance(active_page);
-    bool show = false;
-    if (inst_now >= 0) {
-        const uint8_t lay = pages[inst_now].layout;
-        if (!layout_uses_round_overlay(lay)) {
-            show = (lay == 0);
-        } else if (lay == 0) {
-            show = (effective_view_mode(inst_now) == NINA_VIEW_NUMBERS);
+    uint32_t active_col = app_config_apply_brightness(current_theme->text_color, gb);
+    uint32_t inactive_col = app_config_apply_brightness(current_theme->label_color, gb);
+    for (int i = 0; i < total; i++) {
+        lv_obj_t *dot = indicator_dots[i];
+        if (!dot) continue;
+        if (i == active_pos) {
+            lv_obj_set_size(dot, 12, 4);
+            lv_obj_set_style_radius(dot, 2, 0);
+            lv_obj_set_style_bg_color(dot, lv_color_hex(active_col), 0);
+            lv_obj_set_style_bg_opa(dot, 230, 0);
+        } else {
+            lv_obj_set_size(dot, 4, 4);
+            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(dot, lv_color_hex(inactive_col), 0);
+            lv_obj_set_style_bg_opa(dot, 145, 0);
         }
     }
-    if (show) lv_obj_clear_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
-    else      lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void slide_new_ready_cb(lv_anim_t *a)
@@ -2436,6 +2852,7 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
         lv_obj_set_style_opa(new_obj, LV_OPA_TRANSP, 0);
         lv_obj_set_style_translate_x(new_obj, 0, 0);
         show_page_at(page_index);
+        update_indicators();
 
         lv_anim_t a_old;
         lv_anim_init(&a_old);
@@ -2473,6 +2890,7 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
         /* Position new page off-screen BEFORE showing it (avoids flash) */
         lv_obj_set_style_translate_x(new_obj, new_start_x, 0);
         show_page_at(page_index);
+        update_indicators();
 
         /* Animate old page out */
         lv_anim_t a_old;
