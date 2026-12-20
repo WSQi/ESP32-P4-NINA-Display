@@ -177,17 +177,28 @@ static uint32_t mix_color(uint32_t a, uint32_t b, int pct_b)
     return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bl;
 }
 
-/* A card background that separates a tile from the global background: lift the
- * theme base, then tint it strongly with the tile accent (V3 reference style).
- * Red Night is luminance-mapped so the panel stays monochrome red. */
+/* V3 tinted card gradient: top-left is the brighter accent tint, bottom-right
+ * fades toward the deep navy surface (or red/black in Red Night). */
+static void tile_card_colors(uint32_t accent, uint32_t *top, uint32_t *bottom)
+{
+    bool rnight = current_theme && theme_is_red_night(current_theme);
+    uint32_t base = rnight ? 0x0b0000 : 0x102033;
+    uint32_t t = mix_color(base, accent, 38);
+    uint32_t b = mix_color(base, accent, 14);
+    if (rnight) {
+        t = theme_red_luma(t);
+        b = theme_red_luma(b);
+    }
+    if (top) *top = t;
+    if (bottom) *bottom = b;
+}
+
+/* Kept for small placeholder surfaces (e.g. media artwork frame). */
 static uint32_t tile_card_bg(uint32_t accent)
 {
-    uint32_t base = current_theme ? current_theme->bg_main : 0x050505;
-    uint32_t card = mix_color(lift_color(base, 6), accent, 32);
-    if (current_theme && theme_is_red_night(current_theme)) {
-        card = theme_red_luma(card);
-    }
-    return card;
+    uint32_t top = 0, bottom = 0;
+    tile_card_colors(accent, &top, &bottom);
+    return top;
 }
 
 static uint32_t theme_accent(uint32_t accent)
@@ -312,6 +323,8 @@ static lv_obj_t *s_parent = NULL;
  * is visible; there is no internal pager any more. Each root keeps its grid,
  * empty-state overlay and stale label across config rebuilds. */
 static lv_obj_t *s_roots[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_glow_top[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_glow_bottom[HA_DASH_MAX_PAGES];
 static lv_obj_t *s_grids[HA_DASH_MAX_PAGES];
 static lv_obj_t *s_overlays[HA_DASH_MAX_PAGES];
 static lv_obj_t *s_stale_lbls[HA_DASH_MAX_PAGES];
@@ -710,7 +723,11 @@ static void tile_add_fill(ha_tile_w_t *tw, uint32_t accent, int w, int h, int pa
     lv_obj_set_pos(fill, -pad, -pad);
     lv_obj_set_size(fill, 0, h);
     lv_obj_set_style_bg_color(fill, lv_color_hex(accent), 0);
-    lv_obj_set_style_bg_opa(fill, 54, 0);
+    lv_obj_set_style_bg_grad_color(fill, lv_color_hex(accent), 0);
+    lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_grad_dir(fill, LV_GRAD_DIR_HOR, 0);
+    lv_obj_set_style_bg_main_opa(fill, 82, 0);
+    lv_obj_set_style_bg_grad_opa(fill, 38, 0);
     lv_obj_set_style_border_width(fill, 0, 0);
     lv_obj_set_style_radius(fill, 0, 0);
     lv_obj_set_style_clip_corner(tw->tile, true, 0);
@@ -727,6 +744,19 @@ static void tile_update_fill(ha_tile_w_t *tw, int pct)
     if (tw_w <= 0) return;
     int fw = (tw_w * pct + 50) / 100;
     lv_obj_set_size(tw->fill, fw, tw_h > 0 ? tw_h : 0);
+}
+
+static void tile_apply_bg(ha_tile_w_t *tw, uint32_t accent)
+{
+    if (!tw || !tw->tile || tw->cfg.has_bg) return;
+    uint32_t top = 0, bottom = 0;
+    tile_card_colors(accent, &top, &bottom);
+    lv_obj_set_style_bg_color(tw->tile, lv_color_hex(top), 0);
+    lv_obj_set_style_bg_grad_color(tw->tile, lv_color_hex(bottom), 0);
+    lv_obj_set_style_bg_grad_dir(tw->tile, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(tw->tile, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_main_opa(tw->tile, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_grad_opa(tw->tile, LV_OPA_COVER, 0);
 }
 
 /* Solid pastel icon tile with a dark or white glyph depending on luminance. */
@@ -1813,14 +1843,18 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     lv_obj_set_flex_align(tw->tile, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
-    uint32_t card = cfg->has_bg ? app_config_apply_brightness(cfg->bg, gb)
-                                : tile_card_bg(accent);
-    if (rnight) card = theme_red_luma(card);
-    lv_obj_set_style_bg_color(tw->tile, lv_color_hex(card), 0);
-    lv_obj_set_style_bg_opa(tw->tile, LV_OPA_COVER, 0);
+    if (cfg->has_bg) {
+        uint32_t card = app_config_apply_brightness(cfg->bg, gb);
+        if (rnight) card = theme_red_luma(card);
+        lv_obj_set_style_bg_color(tw->tile, lv_color_hex(card), 0);
+        lv_obj_set_style_bg_grad_dir(tw->tile, LV_GRAD_DIR_NONE, 0);
+        lv_obj_set_style_bg_opa(tw->tile, LV_OPA_COVER, 0);
+    } else {
+        tile_apply_bg(tw, accent);
+    }
     lv_obj_set_style_border_width(tw->tile, 1, 0);
     lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
-    lv_obj_set_style_border_opa(tw->tile, 64, 0);
+    lv_obj_set_style_border_opa(tw->tile, 70, 0);
 
     /* Rich media player has its own card layout. */
     if (cfg->domain == HA_DOMAIN_MEDIA_PLAYER) {
@@ -2181,16 +2215,17 @@ static void apply_tile_accent(ha_tile_w_t *tw, uint32_t accent, int gb)
     (void)gb;
     if (!tw || tw->cached_accent == accent) return;
     tw->cached_accent = accent;
-    if (!tw->cfg.has_bg && tw->tile) {
-        lv_obj_set_style_bg_color(tw->tile, lv_color_hex(tile_card_bg(accent)), 0);
-    }
     if (tw->tile) {
+        tile_apply_bg(tw, accent);
         lv_obj_set_style_border_color(tw->tile, lv_color_hex(accent), 0);
-        lv_obj_set_style_border_opa(tw->tile, 64, 0);
+        lv_obj_set_style_border_opa(tw->tile, 70, 0);
     }
     if (tw->chip) lv_obj_set_style_bg_color(tw->chip, lv_color_hex(accent), 0);
     if (tw->icon) lv_obj_set_style_text_color(tw->icon, lv_color_hex(ink_for_accent(accent)), 0);
-    if (tw->fill) lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
+    if (tw->fill) {
+        lv_obj_set_style_bg_color(tw->fill, lv_color_hex(accent), 0);
+        lv_obj_set_style_bg_grad_color(tw->fill, lv_color_hex(accent), 0);
+    }
     if (tw->slider) {
         lv_obj_set_style_bg_color(tw->slider, lv_color_hex(accent), LV_PART_INDICATOR);
     }
@@ -2482,8 +2517,8 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
             show_fill = true;
         } else {
             snprintf(val_buf, sizeof(val_buf), "%s", view->value);
-            show_fill = view->on;
-            fill_pct = view->on ? 100 : 0;
+            show_fill = false;
+            fill_pct = 0;
         }
         value_color = view->on ? accent : tile_title_color(gb_now);
         break;
@@ -2661,7 +2696,7 @@ static lv_obj_t *stale_label_create(lv_obj_t *parent) {
     lv_label_set_text(l, "Reconnecting...");
     lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
     lv_obj_add_flag(l, LV_OBJ_FLAG_FLOATING);
-    lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -16);
     lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
     if (current_theme) {
         int gb = app_config_get()->color_brightness;
@@ -2756,8 +2791,8 @@ static void build_all(const ha_dashboard_t *layout) {
         s_grids[p] = lv_obj_create(s_roots[p]);
         lv_obj_remove_style_all(s_grids[p]);
         lv_obj_clear_flag(s_grids[p], LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(s_grids[p], LV_PCT(100), LV_PCT(100));
-        lv_obj_set_pos(s_grids[p], 0, 0);
+        lv_obj_set_size(s_grids[p], ui_page_root_size(), ui_page_root_size());
+        lv_obj_set_pos(s_grids[p], ui_page_inset(), ui_page_inset());
         if (s_overlays[p]) lv_obj_move_foreground(s_overlays[p]);
         if (s_stale_lbls[p]) lv_obj_move_foreground(s_stale_lbls[p]);
     }
@@ -2825,6 +2860,43 @@ void ha_page_migrate_legacy_default(void) {
 
 /* ── Tree creation / public API ──────────────────────────────────────── */
 
+static void ha_style_backgrounds(void)
+{
+    bool red = current_theme && theme_is_red_night(current_theme);
+    lv_color_t bg_top = lv_color_hex(red ? 0x1a0303 : 0x0e1d33);
+    lv_color_t bg_bot = lv_color_hex(red ? 0x000000 : 0x08111f);
+    lv_color_t glow1 = lv_color_hex(red ? 0x7a1212 : 0x4a7bd0);
+    lv_color_t glow2 = lv_color_hex(red ? 0x5c0a0a : 0x4b9a7e);
+
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        if (s_roots[p]) {
+            lv_obj_set_style_bg_color(s_roots[p], bg_top, 0);
+            lv_obj_set_style_bg_grad_color(s_roots[p], bg_bot, 0);
+            lv_obj_set_style_bg_grad_dir(s_roots[p], LV_GRAD_DIR_VER, 0);
+            lv_obj_set_style_bg_opa(s_roots[p], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_main_opa(s_roots[p], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_grad_opa(s_roots[p], LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(s_roots[p], 0, 0);
+        }
+        if (s_glow_top[p]) {
+            lv_obj_set_style_bg_color(s_glow_top[p], glow1, 0);
+            lv_obj_set_style_bg_grad_color(s_glow_top[p], glow1, 0);
+            lv_obj_set_style_bg_grad_dir(s_glow_top[p], LV_GRAD_DIR_VER, 0);
+            lv_obj_set_style_bg_opa(s_glow_top[p], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_main_opa(s_glow_top[p], red ? 24 : 32, 0);
+            lv_obj_set_style_bg_grad_opa(s_glow_top[p], LV_OPA_TRANSP, 0);
+        }
+        if (s_glow_bottom[p]) {
+            lv_obj_set_style_bg_color(s_glow_bottom[p], glow2, 0);
+            lv_obj_set_style_bg_grad_color(s_glow_bottom[p], glow2, 0);
+            lv_obj_set_style_bg_grad_dir(s_glow_bottom[p], LV_GRAD_DIR_VER, 0);
+            lv_obj_set_style_bg_opa(s_glow_bottom[p], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_main_opa(s_glow_bottom[p], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_grad_opa(s_glow_bottom[p], red ? 16 : 20, 0);
+        }
+    }
+}
+
 static void ha_ensure_tree(lv_obj_t *parent) {
     if (s_parent) return;
     s_parent = parent;
@@ -2832,11 +2904,24 @@ static void ha_ensure_tree(lv_obj_t *parent) {
     for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
         s_roots[p] = lv_obj_create(parent);
         lv_obj_remove_style_all(s_roots[p]);
-        lv_obj_set_size(s_roots[p], ui_page_root_size(), ui_page_root_size());
+        lv_obj_set_size(s_roots[p], screen_size(), screen_size());
         lv_obj_center(s_roots[p]);
         lv_obj_clear_flag(s_roots[p], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(s_roots[p], LV_OBJ_FLAG_HIDDEN);
+
+        s_glow_top[p] = lv_obj_create(s_roots[p]);
+        lv_obj_remove_style_all(s_glow_top[p]);
+        lv_obj_clear_flag(s_glow_top[p], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(s_glow_top[p], screen_size(), (screen_size() * 62) / 100);
+        lv_obj_set_pos(s_glow_top[p], 0, 0);
+
+        s_glow_bottom[p] = lv_obj_create(s_roots[p]);
+        lv_obj_remove_style_all(s_glow_bottom[p]);
+        lv_obj_clear_flag(s_glow_bottom[p], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(s_glow_bottom[p], screen_size(), (screen_size() * 58) / 100);
+        lv_obj_align(s_glow_bottom[p], LV_ALIGN_BOTTOM_MID, 0, 0);
     }
+    ha_style_backgrounds();
 
     for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
         s_overlays[p] = nina_empty_state_create(s_roots[p], ICON_CLOUD_OFF,
@@ -2879,6 +2964,8 @@ void ha_page_reset_tree(void) {
     }
     memset(s_tiles, 0, sizeof(s_tiles));
     memset(s_roots, 0, sizeof(s_roots));
+    memset(s_glow_top, 0, sizeof(s_glow_top));
+    memset(s_glow_bottom, 0, sizeof(s_glow_bottom));
     memset(s_grids, 0, sizeof(s_grids));
     memset(s_overlays, 0, sizeof(s_overlays));
     memset(s_stale_lbls, 0, sizeof(s_stale_lbls));
@@ -3020,6 +3107,8 @@ void ha_page_apply_theme(void) {
     int gb = app_config_get()->color_brightness;
     uint32_t title_c = tile_title_color(gb);
     uint32_t sub_c = tile_sub_color(gb);
+
+    ha_style_backgrounds();
 
     for (int i = 0; i < s_tile_count; i++) {
         ha_tile_w_t *tw = &s_tiles[i];
