@@ -864,7 +864,7 @@ static const restore_numrange_t s_restore_numrange[] = {
     {"moon_pitch_offset",       -90,  90,    true},   /* app_config.c:2599 */
     {"moon_spin_return_s",      3,    60,    false},  /* app_config.c:2608 */
     {"nav_grace_s",             10,   300,   false},  /* app_config.c:2624 */
-    {"spotify_poll_interval_ms",1000, 30000, false},  /* app_config.c:2626 */
+    {"spotify_poll_interval_ms",1000, 60000, false},  /* app_config.c:2626 */
     {NULL, 0, 0, false}
 };
 

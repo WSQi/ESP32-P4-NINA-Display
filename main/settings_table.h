@@ -106,7 +106,7 @@
     BOOL      (demo_mode,                    "demo_mode",                    false) \
     /* -- Spotify -- */ \
     BOOL      (spotify_enabled,              "spotify_enabled",              false) \
-    INT_RESET (spotify_poll_interval_ms,     "spotify_poll_interval_ms",     3000,  1000,  30000) \
+    INT_RESET (spotify_poll_interval_ms,     "spotify_poll_interval_ms",     3000,  1000,  60000) \
     BOOL      (spotify_show_progress_bar,    "spotify_show_progress_bar",    true) \
     INT       (spotify_overlay_timeout_s,    "spotify_overlay_timeout_s",    5,     0,     255)   /* whole uint8 domain valid; clamp is a documented no-op */ \
     BOOL      (spotify_minimal_mode,         "spotify_minimal_mode",         false) \

@@ -1364,10 +1364,12 @@ void spotify_poll_task(void *arg)
          * actions still wake the task early through spotify_kick_poll(), and
          * the old forced 1 s poll violated the setting and burned the Spotify
          * API rate limit (HTTP 429) until the page stopped updating. */
-        /* Exponential backoff on errors: 2x, 4x, ... up to 30s */
+        /* Exponential backoff on errors: 2x, 4x, ... up to 120s. Never
+         * shorten a deliberately slow configured interval. */
         if (consecutive_errors > 0) {
             uint32_t backoff = interval * (1u << (consecutive_errors < 4 ? consecutive_errors : 4));
-            if (backoff > 30000) backoff = 30000;
+            if (backoff > 120000) backoff = 120000;
+            if (backoff < interval) backoff = interval;
             interval = backoff;
         }
         perf_timer_stop(&g_perf.spotify_poll_cycle);

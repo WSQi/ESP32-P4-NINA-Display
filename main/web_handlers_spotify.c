@@ -66,7 +66,7 @@ esp_err_t spotify_config_post_handler(httpd_req_t *req)
     if (cJSON_IsNumber(spi_item)) {
         int v = spi_item->valueint;
         if (v < 1000) v = 1000;
-        if (v > 30000) v = 30000;
+        if (v > 60000) v = 60000;
         cfg->spotify_poll_interval_ms = (uint16_t)v;
     }
     JSON_TO_BOOL(root, "spotify_show_progress_bar", cfg->spotify_show_progress_bar);
