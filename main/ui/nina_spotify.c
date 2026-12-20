@@ -1,18 +1,19 @@
 /**
  * @file nina_spotify.c
- * @brief Spotify immersive player page — full-screen album art, playback controls, idle management.
+ * @brief Spotify immersive player page — full-screen album art, glass deck controls, idle management.
  *
  * Layers (bottom to top):
  *   1. lv_image: Album art (720x720 or 640x640 scaled to fill)
- *   2. lv_obj:   Dim overlay (semi-transparent black, animated opacity 0..190)
- *   3. lv_obj:   Track info container (title, artist, album — center-upper)
- *   4. lv_bar:   Progress bar + time labels (lower area)
- *   5. lv_obj:   Button row (prev/play-pause/next — frosted-glass discs)
+ *   2. lv_obj:   Dim overlay (animated opacity; light for the player deck, dark for minimal)
+ *   3. lv_obj:   Static top/bottom gradient scrims for legible chrome and idle caption
+ *   4. lv_obj:   Glass deck — track title/artist/album, progress + thumb + times, transport discs
+ *   5. lv_obj:   Top status/device pills and the right-side vertical volume capsule
+ *   6. lv_obj:   Idle caption (bottom-left album/title/artist, slim progress, expand hint)
  *
  * Idle timer hides the overlay after 5s of inactivity; tap anywhere to show.
- * Normal mode keeps the track title and artist readable on a lightly dimmed
- * album art with the album/subtitle/transport controls hidden; minimal mode
- * returns to album art only.
+ * Normal idle keeps a clean bottom-left caption over the bottom scrim; minimal
+ * mode returns to album art only. Tapping shows the glass deck; minimal overlay
+ * keeps its centered track text with transport hidden.
  * Playback controls send actions via xQueueSend to spotify_action_queue.
  * LVGL refresh rate is throttled to 5000ms when idle, 33ms when active.
  */
@@ -54,10 +55,12 @@ LV_FONT_DECLARE(lv_font_cjk_40);
 LV_FONT_DECLARE(lv_font_cjk_supp_40);
 LV_FONT_DECLARE(lv_font_cjk_22);
 LV_FONT_DECLARE(lv_font_cjk_rest_22);
+LV_FONT_DECLARE(lv_font_montserrat_bold_22);
 
 static lv_font_t s_cjk_40, s_cjk_supp_40, s_cjk_22;
 static lv_font_t s_font_48, s_font_36, s_font_28, s_font_26;
-static lv_font_t s_font_24, s_font_22, s_font_20, s_font_18;
+static lv_font_t s_font_24, s_font_22, s_font_20, s_font_18, s_font_16;
+static lv_font_t s_font_14, s_font_bold_22;
 
 static void spotify_fonts_init(void)
 {
@@ -82,6 +85,9 @@ static void spotify_fonts_init(void)
     s_font_22 = lv_font_montserrat_22;
     s_font_20 = lv_font_montserrat_20;
     s_font_18 = lv_font_montserrat_18;
+    s_font_16 = lv_font_montserrat_16;
+    s_font_14 = lv_font_montserrat_14;
+    s_font_bold_22 = lv_font_montserrat_bold_22;
     s_font_48.fallback = &s_cjk_40;
     s_font_36.fallback = &s_cjk_40;
     s_font_28.fallback = &s_cjk_22;
@@ -90,41 +96,31 @@ static void spotify_fonts_init(void)
     s_font_22.fallback = &s_cjk_22;
     s_font_20.fallback = &s_cjk_22;
     s_font_18.fallback = &s_cjk_22;
+    s_font_16.fallback = &s_cjk_22;
+    s_font_14.fallback = &s_cjk_22;
+    s_font_bold_22.fallback = &s_cjk_22;
 }
 
 /* ── Layout constants ────────────────────────────────────────────────── */
 
 #define IDLE_TIMEOUT_MS_DEFAULT 5000
-#define DIM_OPACITY_ACTIVE  190       /* ~75% black overlay when controls shown */
-#define DIM_OPACITY_IDLE    0         /* Minimal idle: no overlay, just album art */
-#define DIM_OPACITY_IDLE_INFO 120     /* Normal idle: keep title/album readable */
-/* Left and right margin for the progress bar and its two time labels. 60 on
- * square, 165 at 720 round, 178 at 800 round: the bar and the labels are the
- * only chord-width content on this page. */
-#define SIDE_MARGIN         (60 + screen_safe_inset())
-#define BTN_BOTTOM_MARGIN   48        /* Bottom margin for button row */
-#define BTN_SIDE_SIZE       68        /* Prev/next frosted-glass discs */
+#define DIM_OPACITY_ACTIVE_MINIMAL 190 /* Minimal overlay: heavily dimmed art behind centered text */
+#define DIM_OPACITY_ACTIVE_PLAYER   64 /* Player overlay: keep art visible under glass deck/scrims */
+#define DIM_OPACITY_IDLE             0 /* Idle: art stays bright; bottom scrim carries the info */
+#define PAGE_EDGE_PAD      (24 + screen_safe_inset())
+#define TOP_BAR_Y          (24 + screen_safe_inset() / 2)
+#define BTN_SIDE_SIZE       64        /* Prev/next frosted-glass discs */
 #define BTN_PLAY_SIZE       96        /* Primary play/pause frosted-glass disc */
-#define BTN_ROW_GAP         36        /* Spacing between transport discs */
-/* Minimal volume slider: a slim vertical rail floating on the right side above
- * the bottom controls, so neither the transport stack nor the rail competes
- * with the other. Its right edge aligns with the progress bar/time labels. */
-#define VOL_COL_WIDTH       36        /* Touch lane; visual is an 18 px knob */
-#define VOL_COL_PAD_V       6
-#define VOL_ICON_GAP        6
+#define BTN_ROW_GAP         28        /* Spacing between transport discs */
+#define VOL_COL_WIDTH       38        /* Touch lane; visual is an 18 px knob */
+#define VOL_COL_PAD_V       12
 #define VOL_ICON_WIDTH      24
 #define VOL_TRACK_WIDTH     4         /* Matches the progress bar thickness */
-#define VOL_TRACK_HEIGHT    132       /* Vertical travel */
+#define VOL_TRACK_HEIGHT    (SCREEN_ROUND ? 72 : 88) /* Vertical travel */
+#define VOL_COL_HEIGHT      (SCREEN_ROUND ? 132 : 152)
 #define VOL_KNOB_PAD        7         /* 18 px knob = track + 2 * pad */
 #define VOL_HIT_PAD         11        /* 40 px touch target around the knob */
 #define VOL_SYNC_HOLD_MS    4000      /* Keep a local edit until Spotify confirms */
-/* Y of the progress bar, and through it the whole control stack: the
- * click-absorbing zone starts 16 px above and is 236 px tall, and the button
- * row is aligned to that zone's bottom. 500 on square; on round the stack
- * lifts by the safe inset so the zone ends no lower than the inscribed
- * square: 395 at 720 gives a zone of 379..615, which is exactly the 615
- * bottom edge, and 382 at 800 gives 366..602 against a 682 edge. */
-#define PROGRESS_Y          (500 - screen_safe_inset())
 #define REFR_PERIOD_IDLE_MS 5000      /* Slow LVGL refresh when showing static art */
 #define REFR_PERIOD_ACTIVE_MS 33      /* Normal ~30fps refresh when controls visible */
 
@@ -133,6 +129,23 @@ static void spotify_fonts_init(void)
 static lv_obj_t *spotify_page = NULL;
 static lv_obj_t *img_album_art = NULL;
 static lv_obj_t *dim_overlay = NULL;
+static lv_obj_t *top_scrim = NULL;
+static lv_obj_t *bottom_scrim = NULL;
+static lv_obj_t *spotify_deck = NULL;
+static lv_obj_t *now_playing_pill = NULL;
+static lv_obj_t *lbl_now_playing = NULL;
+static lv_obj_t *np_eq_bar[3] = {NULL, NULL, NULL};
+static lv_obj_t *progress_wrap = NULL;
+static lv_obj_t *progress_thumb = NULL;
+static lv_obj_t *progress_thumb_halo = NULL;
+static int progress_bar_value = 0;
+static lv_obj_t *idle_info_cont = NULL;
+static lv_obj_t *idle_track_title = NULL;
+static lv_obj_t *idle_artist_name = NULL;
+static lv_obj_t *idle_album_name = NULL;
+static lv_obj_t *idle_progress = NULL;
+static lv_obj_t *idle_expand_hint = NULL;
+static lv_obj_t *lbl_idle_expand = NULL;
 static lv_obj_t *track_info_cont = NULL;
 static lv_obj_t *lbl_track_title = NULL;
 static lv_obj_t *lbl_track_subtitle = NULL;
@@ -180,6 +193,7 @@ static lv_obj_t *idle_empty_state = NULL;
 static lv_obj_t *device_pill = NULL;            /* Small icon + name button */
 static lv_obj_t *device_pill_icon = NULL;
 static lv_obj_t *lbl_device_pill = NULL;
+static lv_obj_t *lbl_device_chevron = NULL;
 static lv_obj_t *device_picker = NULL;          /* Full-screen backdrop */
 static lv_obj_t *device_picker_panel = NULL;
 static lv_obj_t *device_picker_title = NULL;
@@ -221,8 +235,13 @@ static lv_image_dsc_t art_dsc;             /* Persistent image descriptor */
 static void create_track_info_container(void);
 static void create_controls(void);
 static void create_minimal_widgets(void);
+static void create_idle_widgets(void);
+static void create_now_playing_pill(void);
+static void create_scrims(void);
 static void create_status_panel(void);
 static void create_device_selector(void);
+static void position_volume_rail(void);
+static void progress_thumb_update(int bar_val);
 static void spotify_status_set(const char *title, const char *subtitle);
 static void spotify_status_hide(void);
 static void spotify_status_refresh(void);
@@ -340,6 +359,19 @@ static void label_set_text_if_changed(lv_obj_t *label, const char *text)
     lv_label_set_text(label, text);
 }
 
+/** Copy and uppercase ASCII text (album captions use uppercase styling). */
+static void uppercase_copy(const char *src, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    if (!src) src = "";
+    size_t i = 0;
+    for (; src[i] && i + 1 < out_size; i++) {
+        char c = src[i];
+        out[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    }
+    out[i] = '\0';
+}
+
 /** Check if text inside parentheses/brackets contains a version/edition keyword.
  *  Case-insensitive substring match against common Spotify metadata suffixes. */
 static bool is_version_keyword(const char *start, size_t len)
@@ -451,61 +483,36 @@ static void apply_label_long_mode(void)
 
     lv_label_long_mode_t mode = scroll ? LV_LABEL_LONG_SCROLL_CIRCULAR
                                        : LV_LABEL_LONG_WRAP;
-
-    /* Normal idle keeps the title/album visible while the refresh timer is
-     * throttled to 5 s; a scrolling label would freeze mid-marquee, so use a
-     * static ellipsis for that state. Active/tapped restores scroll or wrap. */
-    bool idle_normal = is_idle && !app_config_get()->spotify_minimal_mode;
-    lv_label_long_mode_t normal_mode = idle_normal ? LV_LABEL_LONG_DOT : mode;
-
-    if (lbl_track_title) {
-        lv_label_set_long_mode(lbl_track_title, normal_mode);
-        if (scroll) lv_obj_set_style_anim_duration(lbl_track_title,
-            lv_anim_speed_clamped(60, 1000, 20000), 0);
-    }
-    if (lbl_track_subtitle) {
-        lv_label_set_long_mode(lbl_track_subtitle, normal_mode);
-        if (scroll) lv_obj_set_style_anim_duration(lbl_track_subtitle,
-            lv_anim_speed_clamped(60, 1000, 20000), 0);
-    }
-    if (lbl_artist_name) {
-        lv_label_set_long_mode(lbl_artist_name, normal_mode);
-        if (scroll) lv_obj_set_style_anim_duration(lbl_artist_name,
-            lv_anim_speed_clamped(60, 1000, 20000), 0);
-    }
-    if (lbl_album_name) {
-        lv_label_set_long_mode(lbl_album_name, normal_mode);
-        if (scroll) lv_obj_set_style_anim_duration(lbl_album_name,
+    lv_obj_t *active_labels[] = {
+        lbl_track_title, lbl_track_subtitle, lbl_artist_name, lbl_album_name,
+        minimal_track_title, minimal_track_subtitle, minimal_artist_name,
+        minimal_album_name,
+    };
+    for (size_t i = 0; i < sizeof(active_labels) / sizeof(active_labels[0]); i++) {
+        lv_obj_t *label = active_labels[i];
+        if (!label) continue;
+        lv_label_set_long_mode(label, mode);
+        if (scroll) lv_obj_set_style_anim_duration(label,
             lv_anim_speed_clamped(60, 1000, 20000), 0);
     }
 
-    if (minimal_track_title) {
-        lv_label_set_long_mode(minimal_track_title, mode);
-        if (scroll) lv_obj_set_style_anim_duration(minimal_track_title,
-            lv_anim_speed_clamped(60, 1000, 20000), 0);
-    }
-    if (minimal_track_subtitle) {
-        lv_label_set_long_mode(minimal_track_subtitle, mode);
-        if (scroll) lv_obj_set_style_anim_duration(minimal_track_subtitle,
-            lv_anim_speed_clamped(60, 1000, 20000), 0);
-    }
-    if (minimal_artist_name) {
-        lv_label_set_long_mode(minimal_artist_name, mode);
-        if (scroll) lv_obj_set_style_anim_duration(minimal_artist_name,
-            lv_anim_speed_clamped(60, 1000, 20000), 0);
-    }
-    if (minimal_album_name) {
-        lv_label_set_long_mode(minimal_album_name, mode);
-        if (scroll) lv_obj_set_style_anim_duration(minimal_album_name,
-            lv_anim_speed_clamped(60, 1000, 20000), 0);
+    /* The idle caption is deliberately static while the refresh timer is
+     * throttled to 5 s, so it always uses a single-line ellipsis. */
+    lv_obj_t *idle_labels[] = {
+        idle_track_title, idle_artist_name, idle_album_name,
+    };
+    for (size_t i = 0; i < sizeof(idle_labels) / sizeof(idle_labels[0]); i++) {
+        if (idle_labels[i]) lv_label_set_long_mode(idle_labels[i], LV_LABEL_LONG_DOT);
     }
 
-    /* Height overflow protection */
+    /* Height overflow protection. The deck card lives in the lower part of
+     * the screen, so cap wrapped text to a two-line block (never let a very
+     * long title push the transport row off-screen). */
     if (track_info_cont) {
         if (scroll)
             lv_obj_set_style_max_height(track_info_cont, LV_SIZE_CONTENT, 0);
         else
-            lv_obj_set_style_max_height(track_info_cont, 300, 0);
+            lv_obj_set_style_max_height(track_info_cont, 170, 0);
     }
     if (minimal_info_cont) {
         if (scroll)
@@ -552,14 +559,22 @@ lv_obj_t *spotify_page_create(lv_obj_t *parent)
     lv_obj_remove_flag(dim_overlay, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(dim_overlay, LV_OBJ_FLAG_CLICKABLE);
 
-    /* 3. Track info container (centered upper area) */
+    /* 2b. Static cinematic scrims: subtle top darkening for the status pills,
+     * and a bottom gradient so idle text and the glass deck always read. */
+    create_scrims();
+
+    /* 3. Glass control deck (track info + progress + transport) */
     create_track_info_container();
 
-    /* 4. Progress bar + time labels + buttons */
+    /* 4. Progress bar + time labels + buttons + volume capsule */
     create_controls();
 
-    /* 5. Minimal mode widgets (hidden by default) */
+    /* 4b. Top-left status pill */
+    create_now_playing_pill();
+
+    /* 5. Minimal mode widgets and the new idle caption (hidden by default) */
     create_minimal_widgets();
+    create_idle_widgets();
 
     /* 6. Status panel — text-based setup/connecting indicator, created last so
      * it draws above album art and the dim overlay. Hidden until needed. */
@@ -596,7 +611,9 @@ lv_obj_t *spotify_page_create(lv_obj_t *parent)
     idle_timer = lv_timer_create(idle_timer_cb, timeout_ms, NULL);
     lv_timer_pause(idle_timer);
 
-    /* Start in idle state (overlay hidden, just album art) */
+    /* Apply the initial state explicitly (the static is_idle starts true, so
+     * flip it to force the show/hide pass for the freshly built widgets). */
+    is_idle = false;
     set_idle_state(true);
 
     nina_idle_indicator_create(spotify_page, LV_ALIGN_BOTTOM_MID, false);
@@ -607,56 +624,115 @@ lv_obj_t *spotify_page_create(lv_obj_t *parent)
     return spotify_page;
 }
 
-/* ── Track info container (center-upper area) ────────────────────────── */
+/* ── Background scrims ───────────────────────────────────────────────── */
+
+static void style_scrim(lv_obj_t *obj, lv_opa_t top_opa, lv_opa_t bottom_opa)
+{
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_style_bg_color(obj, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_grad_color(obj, lv_color_black(), 0);
+    lv_obj_set_style_bg_grad_dir(obj, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_main_opa(obj, top_opa, 0);
+    lv_obj_set_style_bg_grad_opa(obj, bottom_opa, 0);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+}
+
+static void create_scrims(void)
+{
+    top_scrim = lv_obj_create(spotify_page);
+    style_scrim(top_scrim, 130, LV_OPA_TRANSP);
+    lv_obj_set_size(top_scrim, screen_size(), 170 + screen_safe_inset());
+    lv_obj_set_pos(top_scrim, 0, 0);
+
+    bottom_scrim = lv_obj_create(spotify_page);
+    style_scrim(bottom_scrim, LV_OPA_TRANSP, 228);
+    lv_obj_set_size(bottom_scrim, screen_size(), (screen_size() * 60) / 100);
+    lv_obj_align(bottom_scrim, LV_ALIGN_BOTTOM_MID, 0, 0);
+}
+
+/* ── Glass control deck + track info ─────────────────────────────────── */
 
 static void create_track_info_container(void)
 {
-    track_info_cont = lv_obj_create(spotify_page);
-    lv_obj_set_size(track_info_cont, 600, LV_SIZE_CONTENT);
-    lv_obj_align(track_info_cont, LV_ALIGN_CENTER, 0, -80);
+    /* Floating bottom glass card. Auto-height keeps round panels usable when
+     * wrapped titles grow taller; the card grows upward from the bottom. */
+    spotify_deck = lv_obj_create(spotify_page);
+    lv_obj_remove_style_all(spotify_deck);
+    lv_obj_set_width(spotify_deck, screen_size() - 2 * PAGE_EDGE_PAD);
+    lv_obj_set_height(spotify_deck, LV_SIZE_CONTENT);
+    lv_obj_align(spotify_deck, LV_ALIGN_BOTTOM_MID, 0, -PAGE_EDGE_PAD);
+    lv_obj_set_style_radius(spotify_deck, 28, 0);
+    lv_obj_set_style_bg_color(spotify_deck, lv_color_hex(0x16191F), 0);
+    lv_obj_set_style_bg_opa(spotify_deck, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_grad_color(spotify_deck, lv_color_hex(0x090B10), 0);
+    lv_obj_set_style_bg_grad_dir(spotify_deck, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_main_opa(spotify_deck, 225, 0);
+    lv_obj_set_style_bg_grad_opa(spotify_deck, 245, 0);
+    lv_obj_set_style_border_width(spotify_deck, 1, 0);
+    lv_obj_set_style_border_color(spotify_deck, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(spotify_deck, 34, 0);
+    lv_obj_set_style_pad_top(spotify_deck, 22, 0);
+    lv_obj_set_style_pad_bottom(spotify_deck, 22, 0);
+    lv_obj_set_style_pad_left(spotify_deck, 26, 0);
+    lv_obj_set_style_pad_right(spotify_deck, 26, 0);
+    lv_obj_set_style_pad_row(spotify_deck, 0, 0);
+    lv_obj_set_flex_flow(spotify_deck, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(spotify_deck, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_remove_flag(spotify_deck, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(spotify_deck, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(spotify_deck, LV_OBJ_FLAG_HIDDEN);
+
+    track_info_cont = lv_obj_create(spotify_deck);
+    lv_obj_remove_style_all(track_info_cont);
+    lv_obj_set_width(track_info_cont, LV_PCT(100));
+    lv_obj_set_height(track_info_cont, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(track_info_cont, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(track_info_cont, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(track_info_cont, 12, 0);
-    lv_obj_set_style_bg_opa(track_info_cont, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(track_info_cont, 0, 0);
+    lv_obj_set_flex_align(track_info_cont, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(track_info_cont, 0, 0);
+    lv_obj_set_style_pad_row(track_info_cont, 0, 0);
     lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Track title (large, white) */
+    /* Track title — large white, left aligned, tight tracking */
     lbl_track_title = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_track_title, "");
     lv_obj_set_style_text_font(lbl_track_title, &s_font_48, 0);
     lv_obj_set_style_text_color(lbl_track_title, lv_color_white(), 0);
-    lv_obj_set_style_text_align(lbl_track_title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(lbl_track_title, 580);
+    lv_obj_set_style_text_align(lbl_track_title, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_letter_space(lbl_track_title, -1, 0);
+    lv_obj_set_width(lbl_track_title, LV_PCT(100));
 
     /* Track subtitle (smaller, for remaster/edition info in wrap mode) */
     lbl_track_subtitle = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_track_subtitle, "");
-    lv_obj_set_style_text_font(lbl_track_subtitle, &s_font_36, 0);
-    lv_obj_set_style_text_color(lbl_track_subtitle, lv_color_make(0xAA, 0xAA, 0xAA), 0);
-    lv_obj_set_style_text_align(lbl_track_subtitle, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(lbl_track_subtitle, 580);
-    lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);  /* Hidden until needed */
+    lv_obj_set_style_text_font(lbl_track_subtitle, &s_font_28, 0);
+    lv_obj_set_style_text_color(lbl_track_subtitle, lv_color_hex(0x9CA3AF), 0);
+    lv_obj_set_style_text_align(lbl_track_subtitle, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_margin_top(lbl_track_subtitle, 2, 0);
+    lv_obj_set_width(lbl_track_subtitle, LV_PCT(100));
+    lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
 
-    /* Artist name (medium, light gray) */
+    /* Artist name — semibold, bright neutral */
     lbl_artist_name = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_artist_name, "");
-    lv_obj_set_style_text_font(lbl_artist_name, &s_font_22, 0);
-    lv_obj_set_style_text_color(lbl_artist_name, lv_color_make(0xAA, 0xAA, 0xAA), 0);
-    lv_obj_set_style_text_align(lbl_artist_name, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(lbl_artist_name, 580);
+    lv_obj_set_style_text_font(lbl_artist_name, &s_font_bold_22, 0);
+    lv_obj_set_style_text_color(lbl_artist_name, lv_color_hex(0xD6DBE3), 0);
+    lv_obj_set_style_text_align(lbl_artist_name, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_margin_top(lbl_artist_name, 6, 0);
+    lv_obj_set_width(lbl_artist_name, LV_PCT(100));
 
-    /* Album name (same size as artist, dim gray, letter-spaced) */
+    /* Album name — small uppercase caption, letter-spaced */
     lbl_album_name = lv_label_create(track_info_cont);
     lv_label_set_text(lbl_album_name, "");
-    lv_obj_set_style_text_font(lbl_album_name, &s_font_22, 0);
-    /* Bright enough to survive the idle scrim over busy album art. */
-    lv_obj_set_style_text_color(lbl_album_name, lv_color_make(0xB8, 0xB8, 0xB8), 0);
-    lv_obj_set_style_text_align(lbl_album_name, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(lbl_album_name, &s_font_14, 0);
+    lv_obj_set_style_text_color(lbl_album_name, lv_color_hex(0x8F96A1), 0);
+    lv_obj_set_style_text_align(lbl_album_name, LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_style_text_letter_space(lbl_album_name, 2, 0);
-    lv_obj_set_width(lbl_album_name, 580);
+    lv_obj_set_style_margin_top(lbl_album_name, 5, 0);
+    lv_obj_set_width(lbl_album_name, LV_PCT(100));
 
     apply_label_long_mode();
 }
@@ -698,7 +774,7 @@ static void style_transport_button(lv_obj_t *btn, lv_obj_t *icon,
                          : lv_color_white();
     lv_color_t icon_c = primary
         ? (red ? lv_color_hex(current_theme->text_color)
-               : lv_color_hex(0x15171C))
+               : lv_color_hex(0x101319))
         : (red ? lv_color_hex(current_theme->text_color) : lv_color_white());
     lv_color_t sheen_c = red ? lv_color_hex(current_theme->text_color)
                              : lv_color_white();
@@ -710,16 +786,16 @@ static void style_transport_button(lv_obj_t *btn, lv_obj_t *icon,
             main_opa = 190; grad_opa = 130; rim_opa = 195; sheen_opa = 85;
             pressed_main = 230; pressed_grad = 175; pressed_rim = 255;
         } else {
-            main_opa = 180; grad_opa = 115; rim_opa = 200; sheen_opa = 100;
-            pressed_main = 225; pressed_grad = 165; pressed_rim = 255;
+            main_opa = 255; grad_opa = 245; rim_opa = 255; sheen_opa = 85;
+            pressed_main = 255; pressed_grad = 255; pressed_rim = 255;
         }
     } else {
         if (red) {
             main_opa = 66; grad_opa = 18; rim_opa = 105; sheen_opa = 60;
             pressed_main = 105; pressed_grad = 36; pressed_rim = 170;
         } else {
-            main_opa = 58; grad_opa = 15; rim_opa = 105; sheen_opa = 60;
-            pressed_main = 95; pressed_grad = 34; pressed_rim = 170;
+            main_opa = 34; grad_opa = 12; rim_opa = 52; sheen_opa = 28;
+            pressed_main = 72; pressed_grad = 28; pressed_rim = 112;
         }
     }
 
@@ -762,13 +838,14 @@ static void style_volume_control(void)
 
     bool red = theme_is_red_night(current_theme);
     lv_color_t track_c = red ? lv_color_hex(current_theme->bento_border)
-                             : lv_color_hex(0x444444);
+                             : lv_color_hex(0x4A505A);
     lv_color_t fill_c  = red ? lv_color_hex(current_theme->progress_color)
-                             : lv_color_white();
+                             : lv_color_hex(current_theme ? current_theme->progress_color
+                                                          : 0x2563eb);
     lv_color_t knob_c  = red ? lv_color_hex(current_theme->text_color)
                              : lv_color_white();
     lv_color_t icon_c  = red ? lv_color_hex(current_theme->label_color)
-                             : lv_color_hex(0xAAAAAA);
+                             : lv_color_hex(0xC4C9D2);
 
     lv_obj_set_style_bg_color(volume_slider, track_c, LV_PART_MAIN);
     lv_obj_set_style_bg_color(volume_slider, fill_c, LV_PART_INDICATOR);
@@ -848,60 +925,132 @@ static void create_glass_button(lv_obj_t *parent, lv_obj_t **btn_out,
     *gloss_out = gloss;
 }
 
+static void progress_thumb_update(int bar_val)
+{
+    if (bar_val < 0) bar_val = 0;
+    if (bar_val > 1000) bar_val = 1000;
+    progress_bar_value = bar_val;
+    if (bar_progress) lv_bar_set_value(bar_progress, bar_val, LV_ANIM_ON);
+    if (!progress_thumb || !progress_wrap) return;
+
+    lv_obj_update_layout(bar_progress);
+    lv_coord_t w = lv_obj_get_width(bar_progress);
+    lv_coord_t h = lv_obj_get_height(bar_progress);
+    if (w <= 0) return;
+    lv_coord_t x = (lv_coord_t)(((int64_t)w * bar_val + 500) / 1000);
+    lv_coord_t cy = lv_obj_get_y(bar_progress) + h / 2;
+    lv_obj_set_pos(progress_thumb, x - 8, cy - 8);
+    if (progress_thumb_halo) {
+        lv_obj_set_pos(progress_thumb_halo, x - 13, cy - 13);
+    }
+}
+
+static void position_volume_rail(void)
+{
+    if (!volume_col || !spotify_deck) return;
+    lv_obj_update_layout(spotify_deck);
+    lv_obj_align_to(volume_col, spotify_deck, LV_ALIGN_OUT_TOP_RIGHT, -6, -14);
+}
+
 static void create_controls(void)
 {
-    /* Transparent click-absorbing zone covering the bottom controls area.
-     * Prevents taps on progress bar, time labels, buttons, or gaps between
-     * them from bubbling up to the page touch handler (which toggles overlay). */
-    int zone_y = PROGRESS_Y - 16;   /* Start slightly above progress bar */
-    int zone_h = 236;              /* Enough for: progress bar + time labels + buttons */
-    controls_zone = lv_obj_create(spotify_page);
-    lv_obj_set_pos(controls_zone, 0, zone_y);
-    lv_obj_set_size(controls_zone, screen_size(), zone_h);
-    lv_obj_set_style_bg_opa(controls_zone, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(controls_zone, 0, 0);
+    /* Transparent content stack inside the glass deck. The deck itself is
+     * clickable, so taps on its empty surface are absorbed instead of
+     * toggling the overlay through the page click handler. */
+    controls_zone = lv_obj_create(spotify_deck);
+    lv_obj_remove_style_all(controls_zone);
+    lv_obj_set_width(controls_zone, LV_PCT(100));
+    lv_obj_set_height(controls_zone, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(controls_zone, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(controls_zone, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_all(controls_zone, 0, 0);
+    lv_obj_set_style_pad_row(controls_zone, 0, 0);
     lv_obj_remove_flag(controls_zone, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(controls_zone, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(controls_zone, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Progress bar — full-width thin line */
-    bar_progress = lv_bar_create(controls_zone);
-    lv_obj_set_size(bar_progress, screen_size() - (SIDE_MARGIN * 2), 4);
-    lv_obj_set_pos(bar_progress, SIDE_MARGIN, 16);  /* 16px below zone top */
-    lv_obj_set_style_bg_color(bar_progress, lv_color_make(0x44, 0x44, 0x44), 0);
-    lv_obj_set_style_bg_color(bar_progress, lv_color_white(), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(bar_progress, 2, 0);
-    lv_obj_set_style_radius(bar_progress, 2, LV_PART_INDICATOR);
+    /* Progress block: track + thumb/halo + elapsed/total row. Plain absolute
+     * layout keeps the decorative thumb/halo out of the flex flow. */
+    progress_wrap = lv_obj_create(controls_zone);
+    lv_obj_remove_style_all(progress_wrap);
+    lv_obj_set_width(progress_wrap, LV_PCT(100));
+    lv_obj_set_height(progress_wrap, 46);
+    lv_obj_set_style_pad_all(progress_wrap, 0, 0);
+    lv_obj_set_style_margin_top(progress_wrap, 8, 0);
+    lv_obj_add_flag(progress_wrap, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_remove_flag(progress_wrap, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(progress_wrap, LV_OBJ_FLAG_CLICKABLE);
+
+    bar_progress = lv_bar_create(progress_wrap);
+    lv_obj_set_width(bar_progress, LV_PCT(100));
+    lv_obj_set_height(bar_progress, 6);
+    lv_obj_set_pos(bar_progress, 0, 10);
+    lv_obj_set_style_radius(bar_progress, 3, 0);
+    lv_obj_set_style_radius(bar_progress, 3, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar_progress, lv_color_hex(0x4A505A), 0);
+    lv_obj_set_style_bg_color(bar_progress,
+        lv_color_hex(current_theme ? current_theme->progress_color : 0x2563eb),
+        LV_PART_INDICATOR);
     lv_bar_set_range(bar_progress, 0, 1000);
     lv_bar_set_value(bar_progress, 0, LV_ANIM_OFF);
 
-    /* Time labels below progress bar */
-    lbl_time_elapsed = lv_label_create(controls_zone);
-    lv_obj_set_style_text_font(lbl_time_elapsed, &s_font_22, 0);
-    lv_obj_set_style_text_color(lbl_time_elapsed, lv_color_make(0x88, 0x88, 0x88), 0);
+    progress_thumb_halo = lv_obj_create(progress_wrap);
+    lv_obj_remove_style_all(progress_thumb_halo);
+    lv_obj_set_size(progress_thumb_halo, 26, 26);
+    lv_obj_set_style_radius(progress_thumb_halo, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(progress_thumb_halo,
+        lv_color_hex(current_theme ? current_theme->progress_color : 0x2563eb), 0);
+    lv_obj_set_style_bg_opa(progress_thumb_halo, 54, 0);
+    lv_obj_remove_flag(progress_thumb_halo, LV_OBJ_FLAG_SCROLLABLE |
+                                             LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(progress_thumb_halo, 0, 0);
+
+    progress_thumb = lv_obj_create(progress_wrap);
+    lv_obj_remove_style_all(progress_thumb);
+    lv_obj_set_size(progress_thumb, 16, 16);
+    lv_obj_set_style_radius(progress_thumb, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(progress_thumb, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(progress_thumb, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(progress_thumb, LV_OBJ_FLAG_SCROLLABLE |
+                                       LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(progress_thumb, 0, 5);
+
+    lv_obj_t *times_row = lv_obj_create(progress_wrap);
+    lv_obj_remove_style_all(times_row);
+    lv_obj_set_width(times_row, LV_PCT(100));
+    lv_obj_set_height(times_row, LV_SIZE_CONTENT);
+    lv_obj_set_pos(times_row, 0, 24);
+    lv_obj_set_flex_flow(times_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(times_row, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(times_row, 0, 0);
+    lv_obj_remove_flag(times_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(times_row, LV_OBJ_FLAG_CLICKABLE);
+
+    lbl_time_elapsed = lv_label_create(times_row);
+    lv_obj_set_style_text_font(lbl_time_elapsed, &s_font_16, 0);
+    lv_obj_set_style_text_color(lbl_time_elapsed, lv_color_hex(0xE5E7EB), 0);
     lv_label_set_text(lbl_time_elapsed, "0:00");
-    lv_obj_align_to(lbl_time_elapsed, bar_progress, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 6);
 
-    lbl_time_total = lv_label_create(controls_zone);
-    lv_obj_set_style_text_font(lbl_time_total, &s_font_22, 0);
-    lv_obj_set_style_text_color(lbl_time_total, lv_color_make(0x88, 0x88, 0x88), 0);
+    lbl_time_total = lv_label_create(times_row);
+    lv_obj_set_style_text_font(lbl_time_total, &s_font_16, 0);
+    lv_obj_set_style_text_color(lbl_time_total, lv_color_hex(0x8A909A), 0);
     lv_label_set_text(lbl_time_total, "0:00");
-    lv_obj_align_to(lbl_time_total, bar_progress, LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 6);
 
-    /* Button row — floating frosted-glass transport, no background card */
+    /* Button row — floating frosted-glass transport */
     btn_row = lv_obj_create(controls_zone);
-    lv_obj_set_size(btn_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_align(btn_row, LV_ALIGN_BOTTOM_MID, 0, -BTN_BOTTOM_MARGIN);
+    lv_obj_remove_style_all(btn_row);
+    lv_obj_set_width(btn_row, LV_PCT(100));
+    lv_obj_set_height(btn_row, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(btn_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(btn_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(btn_row, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(btn_row, BTN_ROW_GAP, 0);
-    lv_obj_set_style_bg_opa(btn_row, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(btn_row, 0, 0);
     lv_obj_set_style_pad_all(btn_row, 0, 0);
+    lv_obj_set_style_margin_top(btn_row, 14, 0);
     lv_obj_remove_flag(btn_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(btn_row, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Previous / Play-Pause / Next — translucent glass discs, primary larger */
     create_glass_button(btn_row, &btn_prev, &lbl_prev, &gloss_prev,
                         BTN_SIDE_SIZE, LV_SYMBOL_PREV,
                         &s_font_26, false, prev_click_cb);
@@ -912,34 +1061,33 @@ static void create_controls(void)
                         BTN_SIDE_SIZE, LV_SYMBOL_NEXT,
                         &s_font_26, false, next_click_cb);
 
-    /* Minimal vertical volume rail — floating right-side line + small
-     * glass-matching knob, above the bottom controls with a speaker glyph
-     * below that tracks mute / mid / max. Sibling of controls_zone (rather
-     * than a child) so it can rise above that click zone; set_idle_state
-     * hides it along with the overlay. */
+    /* Vertical volume capsule: right side, just above the deck. */
     spotify_playback_t cached;
     spotify_client_get_cached_playback(&cached);
     int initial_volume = cached.has_volume ? cached.volume_percent : 50;
     if (initial_volume < 0) initial_volume = 0;
     if (initial_volume > 100) initial_volume = 100;
 
-    int vol_bottom = zone_y - 4;
     volume_col = lv_obj_create(spotify_page);
     lv_obj_remove_style_all(volume_col);
-    lv_obj_set_size(volume_col, VOL_COL_WIDTH, LV_SIZE_CONTENT);
-    lv_obj_align(volume_col, LV_ALIGN_BOTTOM_RIGHT, -SIDE_MARGIN,
-                 vol_bottom - screen_size());
-    lv_obj_set_style_pad_ver(volume_col, VOL_COL_PAD_V, 0);
-    lv_obj_set_style_pad_row(volume_col, VOL_ICON_GAP, 0);
+    lv_obj_set_size(volume_col, VOL_COL_WIDTH, VOL_COL_HEIGHT);
+    lv_obj_set_style_radius(volume_col, VOL_COL_WIDTH / 2, 0);
+    lv_obj_set_style_bg_color(volume_col, lv_color_hex(0x090C11), 0);
+    lv_obj_set_style_bg_opa(volume_col, 145, 0);
+    lv_obj_set_style_border_width(volume_col, 1, 0);
+    lv_obj_set_style_border_color(volume_col, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(volume_col, 36, 0);
+    lv_obj_set_style_pad_top(volume_col, VOL_COL_PAD_V, 0);
+    lv_obj_set_style_pad_bottom(volume_col, VOL_COL_PAD_V - 1, 0);
+    lv_obj_set_style_pad_row(volume_col, 0, 0);
     lv_obj_set_flex_flow(volume_col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(volume_col, LV_FLEX_ALIGN_CENTER,
+    lv_obj_set_flex_align(volume_col, LV_FLEX_ALIGN_SPACE_BETWEEN,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(volume_col, LV_OBJ_FLAG_SCROLLABLE);
-    /* Clickable so a tap on the bare track (where the LVGL slider's hit test
-     * only accepts the knob) can jump to that position. Keep vertical drags
-     * from turning into page swipes. */
     lv_obj_remove_flag(volume_col, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(volume_col, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(volume_col, volume_col_click_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_flag(volume_col, LV_OBJ_FLAG_HIDDEN);
 
     volume_slider = lv_slider_create(volume_col);
     lv_obj_set_width(volume_slider, VOL_TRACK_WIDTH);
@@ -975,6 +1123,7 @@ static void create_controls(void)
     lv_label_set_text(lbl_volume_icon, volume_icon_symbol(initial_volume));
 
     style_volume_control();
+    position_volume_rail();
 }
 
 /* ── Connect device selector (small pill + compact picker) ───────────── */
@@ -1026,6 +1175,16 @@ static void device_pill_update(void)
     }
 
     label_set_text_if_changed(lbl_device_pill, name);
+
+    /* Hug short device names and ellipsize long ones inside the pill. */
+    int max_w = SCREEN_ROUND ? 150 : 190;
+    lv_point_t sz;
+    lv_text_get_size(&sz, name, &s_font_16, 0, 0, LV_COORD_MAX,
+                     LV_TEXT_FLAG_NONE);
+    int w = sz.x;
+    if (w < 44) w = 44;
+    if (w > max_w) w = max_w;
+    lv_obj_set_width(lbl_device_pill, w);
 }
 
 /* ── THIS HOME: local HA players ─────────────────────────────────────── */
@@ -1354,17 +1513,20 @@ static void create_device_selector(void)
     lv_color_t text_c = lv_color_hex(0xE5E7EB);
     lv_color_t dim_c  = lv_color_hex(0x9CA3AF);
 
-    /* Small pill: speaker icon + current device name. Blends with the
-     * translucent control chrome; hidden with the overlay when idle. */
+    /* Small glass pill: speaker icon + current device name, top right. */
     device_pill = lv_button_create(spotify_page);
-    lv_obj_set_height(device_pill, 40);
+    lv_obj_remove_style_all(device_pill);
+    lv_obj_set_height(device_pill, 38);
     lv_obj_set_width(device_pill, LV_SIZE_CONTENT);
-    lv_obj_align(device_pill, LV_ALIGN_TOP_MID, 0, 24 + screen_safe_inset() / 2);
-    lv_obj_set_style_radius(device_pill, 20, 0);
-    lv_obj_set_style_bg_color(device_pill, lv_color_hex(0x1A1A1A), 0);
-    lv_obj_set_style_bg_opa(device_pill, LV_OPA_60, 0);
-    lv_obj_set_style_border_width(device_pill, 0, 0);
-    lv_obj_set_style_pad_hor(device_pill, 14, 0);
+    lv_obj_align(device_pill, LV_ALIGN_TOP_RIGHT, -PAGE_EDGE_PAD, TOP_BAR_Y);
+    lv_obj_set_style_radius(device_pill, 19, 0);
+    lv_obj_set_style_bg_color(device_pill, lv_color_hex(0x090C11), 0);
+    lv_obj_set_style_bg_opa(device_pill, 175, 0);
+    lv_obj_set_style_border_width(device_pill, 1, 0);
+    lv_obj_set_style_border_color(device_pill, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(device_pill, 36, 0);
+    lv_obj_set_style_pad_left(device_pill, 12, 0);
+    lv_obj_set_style_pad_right(device_pill, 11, 0);
     lv_obj_set_style_pad_ver(device_pill, 0, 0);
     lv_obj_set_flex_flow(device_pill, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(device_pill, LV_FLEX_ALIGN_CENTER,
@@ -1372,18 +1534,27 @@ static void create_device_selector(void)
     lv_obj_set_style_pad_column(device_pill, 8, 0);
     lv_obj_remove_flag(device_pill, LV_OBJ_FLAG_SCROLLABLE);
 
+    text_c = lv_color_hex(0xE8EDF5);
+    dim_c  = lv_color_hex(0x9CA3AF);
+
     device_pill_icon = lv_label_create(device_pill);
-    lv_label_set_text(device_pill_icon, LV_SYMBOL_AUDIO);
+    lv_label_set_text(device_pill_icon, LV_SYMBOL_VOLUME_MAX);
     lv_obj_set_style_text_font(device_pill_icon, &s_font_18, 0);
     lv_obj_set_style_text_color(device_pill_icon, text_c, 0);
 
     lbl_device_pill = lv_label_create(device_pill);
     lv_label_set_text(lbl_device_pill, "Active device");
-    lv_obj_set_style_text_font(lbl_device_pill, &s_font_18, 0);
+    lv_obj_set_style_text_font(lbl_device_pill, &s_font_16, 0);
     lv_obj_set_style_text_color(lbl_device_pill, text_c, 0);
-    lv_obj_set_style_text_align(lbl_device_pill, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_align(lbl_device_pill, LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(lbl_device_pill, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(lbl_device_pill, 190);
+    lv_obj_set_width(lbl_device_pill, 90);
+
+    lbl_device_chevron = lv_label_create(device_pill);
+    lv_label_set_text(lbl_device_chevron, LV_SYMBOL_DOWN);
+    lv_obj_set_style_text_font(lbl_device_chevron, &s_font_14, 0);
+    lv_obj_set_style_text_color(lbl_device_chevron, dim_c, 0);
+
     lv_obj_add_event_cb(device_pill, device_pill_click_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_flag(device_pill, LV_OBJ_FLAG_HIDDEN);
 
@@ -1540,6 +1711,148 @@ static void create_device_selector(void)
     device_pill_update();
 }
 
+/* ── Top-left now-playing status pill ────────────────────────────────── */
+
+static void create_now_playing_pill(void)
+{
+    lv_color_t accent = lv_color_hex(current_theme ? current_theme->progress_color
+                                                   : 0x2563eb);
+    now_playing_pill = lv_obj_create(spotify_page);
+    lv_obj_remove_style_all(now_playing_pill);
+    lv_obj_set_height(now_playing_pill, 38);
+    lv_obj_set_width(now_playing_pill, LV_SIZE_CONTENT);
+    lv_obj_align(now_playing_pill, LV_ALIGN_TOP_LEFT, PAGE_EDGE_PAD, TOP_BAR_Y);
+    lv_obj_set_style_radius(now_playing_pill, 19, 0);
+    lv_obj_set_style_bg_color(now_playing_pill, lv_color_hex(0x090C11), 0);
+    lv_obj_set_style_bg_opa(now_playing_pill, 175, 0);
+    lv_obj_set_style_border_width(now_playing_pill, 1, 0);
+    lv_obj_set_style_border_color(now_playing_pill, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(now_playing_pill, 36, 0);
+    lv_obj_set_style_pad_left(now_playing_pill, 14, 0);
+    lv_obj_set_style_pad_right(now_playing_pill, 15, 0);
+    lv_obj_set_style_pad_ver(now_playing_pill, 0, 0);
+    lv_obj_set_flex_flow(now_playing_pill, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(now_playing_pill, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(now_playing_pill, 8, 0);
+    lv_obj_remove_flag(now_playing_pill, LV_OBJ_FLAG_SCROLLABLE |
+                                         LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *eq = lv_obj_create(now_playing_pill);
+    lv_obj_remove_style_all(eq);
+    lv_obj_set_size(eq, 14, 14);
+    lv_obj_remove_flag(eq, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    static const lv_coord_t eq_x[3] = {0, 5, 10};
+    static const lv_coord_t eq_y[3] = {6, 0, 4};
+    static const lv_coord_t eq_h[3] = {8, 14, 10};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *bar = lv_obj_create(eq);
+        lv_obj_remove_style_all(bar);
+        lv_obj_set_size(bar, 3, eq_h[i]);
+        lv_obj_set_pos(bar, eq_x[i], eq_y[i]);
+        lv_obj_set_style_radius(bar, 2, 0);
+        lv_obj_set_style_bg_color(bar, accent, 0);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        np_eq_bar[i] = bar;
+    }
+
+    lbl_now_playing = lv_label_create(now_playing_pill);
+    lv_label_set_text(lbl_now_playing, "NOW PLAYING");
+    lv_obj_set_style_text_font(lbl_now_playing, &s_font_14, 0);
+    lv_obj_set_style_text_color(lbl_now_playing, lv_color_hex(0xE8EDF5), 0);
+    lv_obj_set_style_text_letter_space(lbl_now_playing, 1, 0);
+
+    lv_obj_add_flag(now_playing_pill, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* ── Idle caption (normal idle state) ────────────────────────────────── */
+
+static void create_idle_widgets(void)
+{
+    lv_color_t accent = lv_color_hex(current_theme ? current_theme->progress_color
+                                                   : 0x2563eb);
+    const int safe = screen_safe_inset();
+
+    idle_info_cont = lv_obj_create(spotify_page);
+    lv_obj_remove_style_all(idle_info_cont);
+    lv_obj_set_width(idle_info_cont, screen_size() - 118 - 2 * safe);
+    lv_obj_set_height(idle_info_cont, LV_SIZE_CONTENT);
+    lv_obj_align(idle_info_cont, LV_ALIGN_BOTTOM_LEFT,
+                 32 + safe, -(32 + safe));
+    lv_obj_set_flex_flow(idle_info_cont, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(idle_info_cont, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_all(idle_info_cont, 0, 0);
+    lv_obj_set_style_pad_row(idle_info_cont, 0, 0);
+    lv_obj_remove_flag(idle_info_cont, LV_OBJ_FLAG_SCROLLABLE |
+                                       LV_OBJ_FLAG_CLICKABLE);
+
+    idle_album_name = lv_label_create(idle_info_cont);
+    lv_label_set_text(idle_album_name, "");
+    lv_obj_set_style_text_font(idle_album_name, &s_font_14, 0);
+    lv_obj_set_style_text_color(idle_album_name, lv_color_hex(0xB0B5BD), 0);
+    lv_obj_set_style_text_align(idle_album_name, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_letter_space(idle_album_name, 2, 0);
+    lv_label_set_long_mode(idle_album_name, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(idle_album_name, LV_PCT(100));
+
+    idle_track_title = lv_label_create(idle_info_cont);
+    lv_label_set_text(idle_track_title, "");
+    lv_obj_set_style_text_font(idle_track_title, &s_font_36, 0);
+    lv_obj_set_style_text_color(idle_track_title, lv_color_white(), 0);
+    lv_obj_set_style_text_align(idle_track_title, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_letter_space(idle_track_title, -1, 0);
+    lv_obj_set_style_margin_top(idle_track_title, 8, 0);
+    lv_label_set_long_mode(idle_track_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(idle_track_title, LV_PCT(100));
+
+    idle_artist_name = lv_label_create(idle_info_cont);
+    lv_label_set_text(idle_artist_name, "");
+    lv_obj_set_style_text_font(idle_artist_name, &s_font_20, 0);
+    lv_obj_set_style_text_color(idle_artist_name, lv_color_hex(0xCFD4DC), 0);
+    lv_obj_set_style_text_align(idle_artist_name, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_margin_top(idle_artist_name, 8, 0);
+    lv_label_set_long_mode(idle_artist_name, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(idle_artist_name, LV_PCT(100));
+
+    idle_progress = lv_bar_create(idle_info_cont);
+    lv_obj_set_width(idle_progress, LV_PCT(100));
+    lv_obj_set_height(idle_progress, 3);
+    lv_obj_set_style_margin_top(idle_progress, 16, 0);
+    lv_obj_set_style_radius(idle_progress, 2, 0);
+    lv_obj_set_style_radius(idle_progress, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(idle_progress, lv_color_hex(0x4A505A), 0);
+    lv_obj_set_style_bg_color(idle_progress, accent, LV_PART_INDICATOR);
+    lv_bar_set_range(idle_progress, 0, 1000);
+    lv_bar_set_value(idle_progress, 0, LV_ANIM_OFF);
+    lv_obj_add_flag(idle_progress, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_add_flag(idle_info_cont, LV_OBJ_FLAG_HIDDEN);
+
+    idle_expand_hint = lv_obj_create(spotify_page);
+    lv_obj_remove_style_all(idle_expand_hint);
+    lv_obj_set_size(idle_expand_hint, 44, 44);
+    lv_obj_align(idle_expand_hint, LV_ALIGN_BOTTOM_RIGHT,
+                 -(24 + safe), -(38 + safe));
+    lv_obj_set_style_radius(idle_expand_hint, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(idle_expand_hint, lv_color_hex(0x090C11), 0);
+    lv_obj_set_style_bg_opa(idle_expand_hint, 145, 0);
+    lv_obj_set_style_border_width(idle_expand_hint, 1, 0);
+    lv_obj_set_style_border_color(idle_expand_hint, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(idle_expand_hint, 36, 0);
+    lv_obj_remove_flag(idle_expand_hint, LV_OBJ_FLAG_SCROLLABLE |
+                                         LV_OBJ_FLAG_CLICKABLE);
+
+    lbl_idle_expand = lv_label_create(idle_expand_hint);
+    lv_label_set_text(lbl_idle_expand, LV_SYMBOL_UP);
+    lv_obj_set_style_text_font(lbl_idle_expand, &s_font_18, 0);
+    lv_obj_set_style_text_color(lbl_idle_expand, lv_color_hex(0xE8EDF5), 0);
+    lv_obj_center(lbl_idle_expand);
+
+    lv_obj_add_flag(idle_expand_hint, LV_OBJ_FLAG_HIDDEN);
+}
+
 /* ── Minimal mode widgets ────────────────────────────────────────────── */
 
 static void create_minimal_widgets(void)
@@ -1676,9 +1989,13 @@ static void set_idle_state(bool idle)
     is_idle = idle;
 
     bool minimal = app_config_get()->spotify_minimal_mode;
-    lv_opa_t target_opa = idle
-        ? (minimal ? DIM_OPACITY_IDLE : DIM_OPACITY_IDLE_INFO)
-        : DIM_OPACITY_ACTIVE;
+    bool show_progress = app_config_get()->spotify_show_progress_bar;
+    lv_opa_t target_opa;
+    if (minimal) {
+        target_opa = idle ? DIM_OPACITY_IDLE : DIM_OPACITY_ACTIVE_MINIMAL;
+    } else {
+        target_opa = idle ? DIM_OPACITY_IDLE : DIM_OPACITY_ACTIVE_PLAYER;
+    }
 
     /* Animate dim overlay opacity */
     lv_anim_t a;
@@ -1694,82 +2011,98 @@ static void set_idle_state(bool idle)
     }
     lv_anim_start(&a);
 
-    /* Show/hide UI elements based on mode */
+    /* Scrims belong to the player (normal) presentation only; minimal mode
+     * keeps its clean heavily-dimmed art/art-only look. */
+    if (top_scrim) {
+        if (minimal) lv_obj_add_flag(top_scrim, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(top_scrim, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (bottom_scrim) {
+        if (minimal) lv_obj_add_flag(bottom_scrim, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(bottom_scrim, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* Volume rail: only on the full player overlay (never minimal/idle). */
     if (volume_col) {
-        if (idle || minimal) {
-            lv_obj_add_flag(volume_col, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_remove_flag(volume_col, LV_OBJ_FLAG_HIDDEN);
-        }
+        if (idle || minimal) lv_obj_add_flag(volume_col, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(volume_col, LV_OBJ_FLAG_HIDDEN);
     }
 
     if (idle) {
-        /* Transport controls always leave with the overlay. */
-        lv_obj_add_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
+        /* Idle never shows the deck, controls, or minimal-overlay widgets. */
+        if (spotify_deck) lv_obj_add_flag(spotify_deck, LV_OBJ_FLAG_HIDDEN);
+        if (controls_zone) lv_obj_add_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
+        if (track_info_cont) lv_obj_add_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
+        if (minimal_info_cont) lv_obj_add_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
+        if (minimal_progress) lv_obj_add_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
 
         if (minimal) {
-            /* Minimal idle: album art only. */
-            lv_obj_add_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            /* Normal idle: keep the title and artist, drop the album/subtitle
-             * and the whole control stack. */
-            lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
-            if (lbl_track_subtitle) {
-                lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
-            }
-            if (lbl_album_name) {
-                lv_obj_add_flag(lbl_album_name, LV_OBJ_FLAG_HIDDEN);
-            }
-            if (lbl_artist_name) {
-                lv_obj_remove_flag(lbl_artist_name, LV_OBJ_FLAG_HIDDEN);
-            }
-        }
-
-        /* If nothing is playing (no art, API already responded), show the
-         * "Nothing Playing" text so the user doesn't see a blank screen. */
-        if (!has_art && has_received_data) {
-            if (minimal) {
+            /* Minimal idle: album art only (unless the API says nothing is
+             * playing, in which case keep the fallback caption visible). */
+            if (idle_info_cont) lv_obj_add_flag(idle_info_cont, LV_OBJ_FLAG_HIDDEN);
+            if (idle_expand_hint) lv_obj_add_flag(idle_expand_hint, LV_OBJ_FLAG_HIDDEN);
+            if (idle_progress) lv_obj_add_flag(idle_progress, LV_OBJ_FLAG_HIDDEN);
+            if (!has_art && has_received_data && minimal_info_cont) {
                 lv_obj_remove_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
-            } else {
-                lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
+            }
+        } else {
+            /* Normal idle: ambient bottom-left caption over the bottom scrim. */
+            if (idle_info_cont) lv_obj_remove_flag(idle_info_cont, LV_OBJ_FLAG_HIDDEN);
+            if (idle_expand_hint) lv_obj_remove_flag(idle_expand_hint, LV_OBJ_FLAG_HIDDEN);
+            if (idle_progress) {
+                if (show_progress) lv_obj_remove_flag(idle_progress, LV_OBJ_FLAG_HIDDEN);
+                else lv_obj_add_flag(idle_progress, LV_OBJ_FLAG_HIDDEN);
             }
         }
     } else if (minimal) {
         /* Minimal overlay: centered track info, optional progress bar */
-        lv_obj_add_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
-        if (app_config_get()->spotify_show_progress_bar) {
-            lv_obj_remove_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
+        if (spotify_deck) lv_obj_add_flag(spotify_deck, LV_OBJ_FLAG_HIDDEN);
+        if (controls_zone) lv_obj_add_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
+        if (track_info_cont) lv_obj_add_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
+        if (idle_info_cont) lv_obj_add_flag(idle_info_cont, LV_OBJ_FLAG_HIDDEN);
+        if (idle_expand_hint) lv_obj_add_flag(idle_expand_hint, LV_OBJ_FLAG_HIDDEN);
+        if (idle_progress) lv_obj_add_flag(idle_progress, LV_OBJ_FLAG_HIDDEN);
+        if (minimal_info_cont) lv_obj_remove_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
+        if (minimal_progress) {
+            if (show_progress) lv_obj_remove_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
         }
         set_refr_period(REFR_PERIOD_ACTIVE_MS);
     } else {
-        /* Immersive overlay: full controls and all text lines back. */
-        lv_obj_add_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
-        if (lbl_artist_name) {
-            lv_obj_remove_flag(lbl_artist_name, LV_OBJ_FLAG_HIDDEN);
+        /* Player overlay: glass deck with track info, progress and controls. */
+        if (minimal_info_cont) lv_obj_add_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
+        if (minimal_progress) lv_obj_add_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
+        if (idle_info_cont) lv_obj_add_flag(idle_info_cont, LV_OBJ_FLAG_HIDDEN);
+        if (idle_expand_hint) lv_obj_add_flag(idle_expand_hint, LV_OBJ_FLAG_HIDDEN);
+        if (idle_progress) lv_obj_add_flag(idle_progress, LV_OBJ_FLAG_HIDDEN);
+
+        if (spotify_deck) lv_obj_remove_flag(spotify_deck, LV_OBJ_FLAG_HIDDEN);
+        if (track_info_cont) lv_obj_remove_flag(track_info_cont, LV_OBJ_FLAG_HIDDEN);
+        if (controls_zone) lv_obj_remove_flag(controls_zone, LV_OBJ_FLAG_HIDDEN);
+        if (lbl_artist_name) lv_obj_remove_flag(lbl_artist_name, LV_OBJ_FLAG_HIDDEN);
+        if (lbl_album_name) lv_obj_remove_flag(lbl_album_name, LV_OBJ_FLAG_HIDDEN);
+        if (lbl_track_subtitle) {
+            if (lv_label_get_text(lbl_track_subtitle)[0] != '\0') {
+                lv_obj_remove_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
+            }
         }
-        if (lbl_album_name) {
-            lv_obj_remove_flag(lbl_album_name, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (lbl_track_subtitle &&
-            lv_label_get_text(lbl_track_subtitle)[0] != '\0') {
-            lv_obj_remove_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
+        if (progress_wrap) {
+            if (show_progress) lv_obj_remove_flag(progress_wrap, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(progress_wrap, LV_OBJ_FLAG_HIDDEN);
         }
         set_refr_period(REFR_PERIOD_ACTIVE_MS);
     }
 
-    /* Idle normal mode swaps the title/album to a static ellipsis; active
-     * restores the configured scroll/wrap mode. */
     apply_label_long_mode();
 
-    /* Device pill follows the overlay; the picker must not stay open once the
+    /* Top chrome follows the overlay; the picker must not stay open once the
      * overlay auto-hides. */
+    if (now_playing_pill) {
+        if (idle) lv_obj_add_flag(now_playing_pill, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(now_playing_pill, LV_OBJ_FLAG_HIDDEN);
+    }
     if (device_pill) {
         if (idle) {
             lv_obj_add_flag(device_pill, LV_OBJ_FLAG_HIDDEN);
@@ -1778,6 +2111,13 @@ static void set_idle_state(bool idle)
             lv_obj_remove_flag(device_pill, LV_OBJ_FLAG_HIDDEN);
             device_pill_update();
         }
+    }
+
+    /* Re-position the rail and progress thumb after the deck becomes visible
+     * or its text block changed height. */
+    if (!idle && !minimal) {
+        position_volume_rail();
+        progress_thumb_update(progress_bar_value);
     }
 }
 
@@ -1924,10 +2264,10 @@ void nina_spotify_update(const spotify_playback_t *data)
     nina_empty_state_hide(idle_empty_state);
 
     bool minimal = app_config_get()->spotify_minimal_mode;
+    bool scroll = app_config_get()->spotify_scroll_text;
 
     if (minimal) {
         /* Minimal mode: update minimal labels */
-        bool scroll = app_config_get()->spotify_scroll_text;
         if (scroll) {
             label_set_text_if_changed(minimal_track_title, data->track_title);
             if (minimal_track_subtitle) {
@@ -1951,7 +2291,6 @@ void nina_spotify_update(const spotify_playback_t *data)
         }
         label_set_text_if_changed(minimal_artist_name, data->artist_name);
 
-        /* Album name: split first (if wrap mode), then uppercase for minimal mode */
         char album_buf[256];
         if (scroll) {
             strncpy(album_buf, data->album_name, sizeof(album_buf) - 1);
@@ -1959,36 +2298,34 @@ void nina_spotify_update(const spotify_playback_t *data)
         } else {
             split_album_name(data->album_name, album_buf, sizeof(album_buf));
         }
-        /* Uppercase transform */
         for (int i = 0; album_buf[i]; i++) {
             if (album_buf[i] >= 'a' && album_buf[i] <= 'z') album_buf[i] -= 32;
         }
         label_set_text_if_changed(minimal_album_name, album_buf);
 
-        /* Update minimal progress bar if enabled */
-        if (app_config_get()->spotify_show_progress_bar && data->duration_ms > 0) {
-            int64_t now_ms = esp_timer_get_time() / 1000;
-            int64_t elapsed_since_fetch = now_ms - data->fetched_at_ms;
-            int current_progress = data->progress_ms;
-            if (data->is_playing && elapsed_since_fetch > 0) {
-                current_progress += (int)elapsed_since_fetch;
-                if (current_progress > data->duration_ms) {
-                    current_progress = data->duration_ms;
-                }
-            }
-            int bar_val = (int)((int64_t)current_progress * 1000 / data->duration_ms);
-            lv_bar_set_value(minimal_progress, bar_val, LV_ANIM_ON);
+        /* Keep the normal-mode idle caption in sync if minimal mode is later
+         * switched off while the page is idle. */
+        if (idle_track_title) {
+            label_set_text_if_changed(idle_track_title,
+                                      lv_label_get_text(minimal_track_title));
+        }
+        if (idle_artist_name) {
+            label_set_text_if_changed(idle_artist_name, data->artist_name);
+        }
+        if (idle_album_name) {
+            char idle_album[256];
+            uppercase_copy(data->album_name, idle_album, sizeof(idle_album));
+            label_set_text_if_changed(idle_album_name, idle_album);
         }
     } else {
-        /* Immersive mode: update immersive labels */
-        bool scroll = app_config_get()->spotify_scroll_text;
+        /* Player overlay + idle caption share the same track metadata, but the
+         * active deck can wrap/scroll while the idle caption stays an ellipsis. */
         if (scroll) {
             label_set_text_if_changed(lbl_track_title, data->track_title);
             if (lbl_track_subtitle) {
                 lv_label_set_text(lbl_track_subtitle, "");
                 lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
             }
-            label_set_text_if_changed(lbl_album_name, data->album_name);
         } else {
             char main_buf[256], sub_buf[256];
             split_track_title(data->track_title, main_buf, sizeof(main_buf),
@@ -1999,39 +2336,64 @@ void nina_spotify_update(const spotify_playback_t *data)
                     label_set_text_if_changed(lbl_track_subtitle, sub_buf);
                     lv_obj_remove_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
                 } else {
-                    /* Idle keeps only title + album; the subtitle returns on
-                     * the next tap via set_idle_state(false). */
+                    /* The subtitle returns on the next tap via set_idle_state(false). */
                     label_set_text_if_changed(lbl_track_subtitle, sub_buf[0] ? sub_buf : "");
                     lv_obj_add_flag(lbl_track_subtitle, LV_OBJ_FLAG_HIDDEN);
                 }
             }
-            char split_buf[256];
-            split_album_name(data->album_name, split_buf, sizeof(split_buf));
-            label_set_text_if_changed(lbl_album_name, split_buf);
         }
         label_set_text_if_changed(lbl_artist_name, data->artist_name);
+
+        char album_buf[256];
+        if (scroll) {
+            uppercase_copy(data->album_name, album_buf, sizeof(album_buf));
+        } else {
+            split_album_name(data->album_name, album_buf, sizeof(album_buf));
+            for (int i = 0; album_buf[i]; i++) {
+                if (album_buf[i] >= 'a' && album_buf[i] <= 'z') album_buf[i] -= 32;
+            }
+        }
+        label_set_text_if_changed(lbl_album_name, album_buf);
+
+        /* Mirror into the bottom-left idle caption. */
+        if (idle_track_title) {
+            label_set_text_if_changed(idle_track_title,
+                                      lv_label_get_text(lbl_track_title));
+        }
+        if (idle_artist_name) {
+            label_set_text_if_changed(idle_artist_name, data->artist_name);
+        }
+        char idle_album[256];
+        uppercase_copy(data->album_name, idle_album, sizeof(idle_album));
+        if (idle_album_name) {
+            label_set_text_if_changed(idle_album_name, idle_album);
+        }
 
         /* Update play/pause icon */
         if (lbl_play_pause) {
             lv_label_set_text(lbl_play_pause,
                               data->is_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
         }
+    }
 
-        /* Update progress bar and time labels */
-        if (data->duration_ms > 0) {
-            int64_t now_ms = esp_timer_get_time() / 1000;
-            int64_t elapsed_since_fetch = now_ms - data->fetched_at_ms;
-            int current_progress = data->progress_ms;
-            if (data->is_playing && elapsed_since_fetch > 0) {
-                current_progress += (int)elapsed_since_fetch;
-                if (current_progress > data->duration_ms) {
-                    current_progress = data->duration_ms;
-                }
+    /* Update progress bars and time labels (active deck, idle line, minimal). */
+    if (data->duration_ms > 0) {
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        int64_t elapsed_since_fetch = now_ms - data->fetched_at_ms;
+        int current_progress = data->progress_ms;
+        if (data->is_playing && elapsed_since_fetch > 0) {
+            current_progress += (int)elapsed_since_fetch;
+            if (current_progress > data->duration_ms) {
+                current_progress = data->duration_ms;
             }
+        }
 
-            int bar_val = (int)((int64_t)current_progress * 1000 / data->duration_ms);
-            lv_bar_set_value(bar_progress, bar_val, LV_ANIM_ON);
+        int bar_val = (int)((int64_t)current_progress * 1000 / data->duration_ms);
+        progress_thumb_update(bar_val);
+        if (idle_progress) lv_bar_set_value(idle_progress, bar_val, LV_ANIM_ON);
+        if (minimal_progress) lv_bar_set_value(minimal_progress, bar_val, LV_ANIM_ON);
 
+        if (lbl_time_elapsed && lbl_time_total) {
             char buf[16];
             int elapsed_s = current_progress / 1000;
             snprintf(buf, sizeof(buf), "%d:%02d", elapsed_s / 60, elapsed_s % 60);
@@ -2041,6 +2403,11 @@ void nina_spotify_update(const spotify_playback_t *data)
             snprintf(buf, sizeof(buf), "%d:%02d", total_s / 60, total_s % 60);
             lv_label_set_text(lbl_time_total, buf);
         }
+    }
+
+    /* Keep the volume capsule anchored above the deck after text height changes. */
+    if (!minimal && !is_idle) {
+        position_volume_rail();
     }
 
     /* Volume slider — mirror the active device while no local edit is in
@@ -2157,8 +2524,14 @@ void nina_spotify_set_idle(void)
     if (minimal_album_name) lv_label_set_text(minimal_album_name, "");
     if (minimal_progress) lv_bar_set_value(minimal_progress, 0, LV_ANIM_OFF);
 
+    /* Clear the idle caption too */
+    if (idle_track_title) lv_label_set_text(idle_track_title, "Not Playing");
+    if (idle_artist_name) lv_label_set_text(idle_artist_name, "");
+    if (idle_album_name) lv_label_set_text(idle_album_name, "");
+    if (idle_progress) lv_bar_set_value(idle_progress, 0, LV_ANIM_OFF);
+
     /* Reset progress */
-    lv_bar_set_value(bar_progress, 0, LV_ANIM_OFF);
+    progress_thumb_update(0);
     lv_label_set_text(lbl_time_elapsed, "0:00");
     lv_label_set_text(lbl_time_total, "0:00");
     volume_pending_value = -1;
@@ -2193,139 +2566,144 @@ void spotify_page_apply_theme(void)
 {
     if (!spotify_page || !current_theme) return;
 
-    /* Red Night (star-party) only: recolor the player chrome that is normally
-     * left in Spotify-branded fixed colors (white/gray text, white buttons,
-     * blue progress). Every chrome pixel becomes a red shade or black. All
-     * other themes preserve the branded colors exactly (this branch is skipped).
-     */
-    if (theme_is_red_night(current_theme)) {
-        lv_color_t title_c  = lv_color_hex(current_theme->text_color);   /* bright red */
-        lv_color_t label_c  = lv_color_hex(current_theme->label_color);  /* dim red */
-        lv_color_t track_c  = lv_color_hex(current_theme->bento_border); /* dark red */
-        lv_color_t prog_c   = lv_color_hex(current_theme->progress_color);
+    bool red = theme_is_red_night(current_theme);
+    lv_color_t accent   = lv_color_hex(current_theme->progress_color);
+    lv_color_t title_c  = red ? lv_color_hex(current_theme->text_color)   /* bright red */
+                              : lv_color_white();
+    lv_color_t subtitle_c = red ? lv_color_hex(current_theme->label_color) /* dim red */
+                                : lv_color_hex(0x9CA3AF);
+    lv_color_t artist_c = red ? lv_color_hex(current_theme->text_color)
+                              : lv_color_hex(0xD6DBE3);
+    lv_color_t album_c  = red ? lv_color_hex(current_theme->label_color)
+                              : lv_color_hex(0x8F96A1);
+    lv_color_t track_c  = red ? lv_color_hex(current_theme->bento_border)
+                              : lv_color_hex(0x4A505A);
+    lv_color_t elapsed_c = red ? lv_color_hex(current_theme->text_color)
+                               : lv_color_hex(0xE5E7EB);
+    lv_color_t total_c  = red ? lv_color_hex(current_theme->label_color)
+                              : lv_color_hex(0x8A909A);
+    lv_color_t chrome_bg = red ? lv_color_hex(current_theme->bento_bg)
+                               : lv_color_hex(0x090C11);
+    lv_color_t chrome_border = red ? lv_color_hex(current_theme->bento_border)
+                                   : lv_color_white();
+    lv_opa_t chrome_border_opa = red ? 200 : 36;
+    lv_color_t chrome_text = red ? lv_color_hex(current_theme->text_color)
+                                 : lv_color_hex(0xE8EDF5);
+    lv_color_t chrome_dim  = red ? lv_color_hex(current_theme->label_color)
+                                 : lv_color_hex(0x9CA3AF);
 
-        /* Titles -> bright red */
-        if (lbl_track_title) {
-            lv_obj_set_style_text_color(lbl_track_title, title_c, 0);
-        }
-        if (minimal_track_title) {
-            lv_obj_set_style_text_color(minimal_track_title, title_c, 0);
-        }
-
-        /* Subtitles / artist / album -> dim red */
-        if (lbl_track_subtitle) {
-            lv_obj_set_style_text_color(lbl_track_subtitle, label_c, 0);
-        }
-        if (lbl_artist_name) {
-            lv_obj_set_style_text_color(lbl_artist_name, label_c, 0);
-        }
-        if (lbl_album_name) {
-            lv_obj_set_style_text_color(lbl_album_name, label_c, 0);
-        }
-        if (minimal_track_subtitle) {
-            lv_obj_set_style_text_color(minimal_track_subtitle, label_c, 0);
-        }
-        if (minimal_artist_name) {
-            lv_obj_set_style_text_color(minimal_artist_name, label_c, 0);
-        }
-        if (minimal_album_name) {
-            lv_obj_set_style_text_color(minimal_album_name, label_c, 0);
-        }
-
-        /* Time labels -> dim red */
-        if (lbl_time_elapsed) {
-            lv_obj_set_style_text_color(lbl_time_elapsed, label_c, 0);
-        }
-        if (lbl_time_total) {
-            lv_obj_set_style_text_color(lbl_time_total, label_c, 0);
-        }
-
-        /* Progress bars: track -> dark red, indicator -> theme progress red */
-        if (bar_progress) {
-            lv_obj_set_style_bg_color(bar_progress, track_c, LV_PART_MAIN);
-            lv_obj_set_style_bg_color(bar_progress, prog_c, LV_PART_INDICATOR);
-        }
-        if (minimal_progress) {
-            lv_obj_set_style_bg_color(minimal_progress, track_c, LV_PART_MAIN);
-            lv_obj_set_style_bg_color(minimal_progress, prog_c, LV_PART_INDICATOR);
-        }
-
-        /* Status panel + empty state still use theme colors (handled below). */
-    } else {
-        /* Non-red themes: restore the exact Spotify-branded chrome colors so a
-         * switch away from Red Night reverts cleanly. These mirror the literals
-         * used in create_track_info_container / create_controls /
-         * create_minimal_widgets, keeping non-red themes identical to as-built.
-         */
-        if (lbl_track_title) {
-            lv_obj_set_style_text_color(lbl_track_title, lv_color_white(), 0);
-        }
-        if (minimal_track_title) {
-            lv_obj_set_style_text_color(minimal_track_title, lv_color_white(), 0);
-        }
-        if (lbl_track_subtitle) {
-            lv_obj_set_style_text_color(lbl_track_subtitle,
-                lv_color_make(0xAA, 0xAA, 0xAA), 0);
-        }
-        if (lbl_artist_name) {
-            lv_obj_set_style_text_color(lbl_artist_name,
-                lv_color_make(0xAA, 0xAA, 0xAA), 0);
-        }
-        if (lbl_album_name) {
-            lv_obj_set_style_text_color(lbl_album_name,
-                lv_color_make(0xB8, 0xB8, 0xB8), 0);
-        }
-        if (minimal_track_subtitle) {
-            lv_obj_set_style_text_color(minimal_track_subtitle,
-                lv_color_make(0xAA, 0xAA, 0xAA), 0);
-        }
-        if (minimal_artist_name) {
-            lv_obj_set_style_text_color(minimal_artist_name,
-                lv_color_make(0xD1, 0xD5, 0xDB), 0);
-        }
-        if (minimal_album_name) {
-            lv_obj_set_style_text_color(minimal_album_name,
-                lv_color_make(0x9C, 0xA3, 0xAF), 0);
-        }
-        if (lbl_time_elapsed) {
-            lv_obj_set_style_text_color(lbl_time_elapsed,
-                lv_color_make(0x88, 0x88, 0x88), 0);
-        }
-        if (lbl_time_total) {
-            lv_obj_set_style_text_color(lbl_time_total,
-                lv_color_make(0x88, 0x88, 0x88), 0);
-        }
-        if (bar_progress) {
-            lv_obj_set_style_bg_color(bar_progress,
-                lv_color_make(0x44, 0x44, 0x44), LV_PART_MAIN);
-        }
-        if (minimal_progress) {
-            lv_obj_set_style_bg_color(minimal_progress,
-                lv_color_hex(0x1F2937), LV_PART_MAIN);
-            /* Indicator is set to progress_color by the shared code below,
-             * matching original non-red behavior. */
-        }
+    /* Active deck text */
+    if (lbl_track_title)   lv_obj_set_style_text_color(lbl_track_title, title_c, 0);
+    if (lbl_track_subtitle) lv_obj_set_style_text_color(lbl_track_subtitle, subtitle_c, 0);
+    if (lbl_artist_name)   lv_obj_set_style_text_color(lbl_artist_name, artist_c, 0);
+    if (lbl_album_name)    lv_obj_set_style_text_color(lbl_album_name, album_c, 0);
+    if (minimal_track_title) {
+        lv_obj_set_style_text_color(minimal_track_title,
+            red ? title_c : lv_color_white(), 0);
+    }
+    if (minimal_track_subtitle) {
+        lv_obj_set_style_text_color(minimal_track_subtitle,
+            red ? lv_color_hex(current_theme->label_color)
+                : lv_color_make(0xAA, 0xAA, 0xAA), 0);
+    }
+    if (minimal_artist_name) {
+        lv_obj_set_style_text_color(minimal_artist_name,
+            red ? lv_color_hex(current_theme->label_color)
+                : lv_color_make(0xD1, 0xD5, 0xDB), 0);
+    }
+    if (minimal_album_name) {
+        lv_obj_set_style_text_color(minimal_album_name,
+            red ? lv_color_hex(current_theme->label_color)
+                : lv_color_make(0x9C, 0xA3, 0xAF), 0);
     }
 
-    /* Transport buttons: rebuild the frosted-glass palette for the current
-     * theme (neutral white glass normally, translucent red glass in Red Night). */
+    /* Idle caption */
+    if (idle_track_title) lv_obj_set_style_text_color(idle_track_title, title_c, 0);
+    if (idle_artist_name) lv_obj_set_style_text_color(idle_artist_name, artist_c, 0);
+    if (idle_album_name)  lv_obj_set_style_text_color(idle_album_name, album_c, 0);
+
+    /* Times */
+    if (lbl_time_elapsed) lv_obj_set_style_text_color(lbl_time_elapsed, elapsed_c, 0);
+    if (lbl_time_total)   lv_obj_set_style_text_color(lbl_time_total, total_c, 0);
+
+    /* Progress bars */
+    if (bar_progress) {
+        lv_obj_set_style_bg_color(bar_progress, track_c, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(bar_progress, accent, LV_PART_INDICATOR);
+    }
+    if (progress_thumb) {
+        lv_obj_set_style_bg_color(progress_thumb,
+            red ? lv_color_hex(current_theme->text_color) : lv_color_white(), 0);
+    }
+    if (progress_thumb_halo) {
+        lv_obj_set_style_bg_color(progress_thumb_halo, accent, 0);
+    }
+    if (minimal_progress) {
+        lv_obj_set_style_bg_color(minimal_progress,
+            red ? lv_color_hex(current_theme->bento_border)
+                : lv_color_hex(0x1F2937), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(minimal_progress, accent, LV_PART_INDICATOR);
+    }
+    if (idle_progress) {
+        lv_obj_set_style_bg_color(idle_progress, track_c, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(idle_progress, accent, LV_PART_INDICATOR);
+    }
+
+    /* Deck */
+    if (spotify_deck) {
+        lv_obj_set_style_bg_color(spotify_deck,
+            red ? lv_color_hex(current_theme->bento_bg) : lv_color_hex(0x16191F), 0);
+        lv_obj_set_style_bg_main_opa(spotify_deck, red ? 230 : 225, 0);
+        lv_obj_set_style_bg_grad_color(spotify_deck,
+            red ? lv_color_hex(current_theme->bento_bg) : lv_color_hex(0x090B10), 0);
+        lv_obj_set_style_bg_grad_opa(spotify_deck, red ? 250 : 245, 0);
+        lv_obj_set_style_border_color(spotify_deck, chrome_border, 0);
+        lv_obj_set_style_border_opa(spotify_deck, red ? 200 : 34, 0);
+    }
+
+    /* Top pills, volume capsule and idle expand chip */
+    if (now_playing_pill) {
+        lv_obj_set_style_bg_color(now_playing_pill, chrome_bg, 0);
+        lv_obj_set_style_bg_opa(now_playing_pill, 175, 0);
+        lv_obj_set_style_border_color(now_playing_pill, chrome_border, 0);
+        lv_obj_set_style_border_opa(now_playing_pill, chrome_border_opa, 0);
+    }
+    if (lbl_now_playing) lv_obj_set_style_text_color(lbl_now_playing, chrome_text, 0);
+    for (int i = 0; i < 3; i++) {
+        if (np_eq_bar[i]) {
+            lv_obj_set_style_bg_color(np_eq_bar[i],
+                red ? lv_color_hex(current_theme->text_color) : accent, 0);
+        }
+    }
+    if (device_pill) {
+        lv_obj_set_style_bg_color(device_pill, chrome_bg, 0);
+        lv_obj_set_style_bg_opa(device_pill, 175, 0);
+        lv_obj_set_style_border_color(device_pill, chrome_border, 0);
+        lv_obj_set_style_border_opa(device_pill, chrome_border_opa, 0);
+    }
+    if (device_pill_icon) lv_obj_set_style_text_color(device_pill_icon, chrome_text, 0);
+    if (lbl_device_pill)  lv_obj_set_style_text_color(lbl_device_pill, chrome_text, 0);
+    if (lbl_device_chevron) lv_obj_set_style_text_color(lbl_device_chevron, chrome_dim, 0);
+    if (volume_col) {
+        lv_obj_set_style_bg_color(volume_col, chrome_bg, 0);
+        lv_obj_set_style_bg_opa(volume_col, 145, 0);
+        lv_obj_set_style_border_color(volume_col, chrome_border, 0);
+        lv_obj_set_style_border_opa(volume_col, chrome_border_opa, 0);
+    }
+    if (idle_expand_hint) {
+        lv_obj_set_style_bg_color(idle_expand_hint, chrome_bg, 0);
+        lv_obj_set_style_bg_opa(idle_expand_hint, 145, 0);
+        lv_obj_set_style_border_color(idle_expand_hint, chrome_border, 0);
+        lv_obj_set_style_border_opa(idle_expand_hint, chrome_border_opa, 0);
+    }
+    if (lbl_idle_expand) lv_obj_set_style_text_color(lbl_idle_expand, chrome_text, 0);
+
+    /* Transport buttons + volume slider palette. */
     style_transport_button(btn_prev, lbl_prev, gloss_prev, false);
     style_transport_button(btn_play_pause, lbl_play_pause,
                            gloss_play_pause, true);
     style_transport_button(btn_next, lbl_next, gloss_next, false);
     style_volume_control();
-
-    /* The Spotify page uses mostly fixed dark colors (white text on album art),
-     * so theme application is minimal. Apply theme accent to progress bar. */
-    if (bar_progress) {
-        lv_obj_set_style_bg_color(bar_progress,
-            lv_color_hex(current_theme->progress_color), LV_PART_INDICATOR);
-    }
-
-    if (minimal_progress) {
-        lv_obj_set_style_bg_color(minimal_progress,
-            lv_color_hex(current_theme->progress_color), LV_PART_INDICATOR);
-    }
 
     /* Status panel inherits theme colors (themed background + title/subtitle). */
     if (status_panel) {
@@ -2347,10 +2725,9 @@ void spotify_page_apply_theme(void)
                                      app_config_get()->color_brightness);
     }
 
-    /* Connect pill + picker chrome. Rebuild rows too so the selected-row
-     * text colour follows the theme. */
+    /* Picker chrome. Rebuild rows too so the selected-row text colour follows
+     * the theme. */
     if (device_pill) {
-        bool red = theme_is_red_night(current_theme);
         lv_color_t pill_bg  = red ? lv_color_hex(current_theme->bento_bg)
                                   : lv_color_hex(0x1A1A1A);
         lv_color_t row_bg   = red ? lv_color_hex(current_theme->bento_bg)
@@ -2361,10 +2738,6 @@ void spotify_page_apply_theme(void)
                                   : lv_color_hex(0xE5E7EB);
         lv_color_t dim      = red ? lv_color_hex(current_theme->label_color)
                                   : lv_color_hex(0x9CA3AF);
-
-        lv_obj_set_style_bg_color(device_pill, pill_bg, 0);
-        if (device_pill_icon) lv_obj_set_style_text_color(device_pill_icon, txt, 0);
-        if (lbl_device_pill)  lv_obj_set_style_text_color(lbl_device_pill, txt, 0);
 
         if (device_picker_panel) {
             lv_obj_set_style_bg_color(device_picker_panel, pill_bg, 0);
@@ -2464,16 +2837,17 @@ void nina_spotify_refresh_layout(void)
     apply_label_long_mode();
 
     bool force_overlay = app_config_get()->spotify_overlay_visible;
-    if (force_overlay && is_idle) {
-        /* Config says show overlay but we're idle — force overlay on */
-        set_idle_state(false);
-    } else if (!force_overlay && !is_idle) {
-        /* Config says hide overlay but it's showing — force idle */
-        set_idle_state(true);
-    } else if (!is_idle) {
-        /* Overlay visible, re-run to swap widgets (e.g. minimal mode changed) */
+    if (force_overlay) {
+        /* Config says show overlay — force overlay on */
         is_idle = true;  /* Force re-transition */
         set_idle_state(false);
+    } else if (!is_idle) {
+        /* Config says hide overlay but it's showing — force idle */
+        set_idle_state(true);
+    } else {
+        /* Idle already: re-run to reflect minimal/progress changes. */
+        is_idle = false;  /* Force re-transition */
+        set_idle_state(true);
     }
 }
 
