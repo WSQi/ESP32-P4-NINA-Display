@@ -2560,6 +2560,16 @@ void nina_spotify_set_idle(void)
     nina_empty_state_show(idle_empty_state);
 }
 
+void nina_spotify_set_fetch_failed(void)
+{
+    if (!spotify_page || has_received_data) return;
+    /* A failed first fetch (rate limit, network error, ...) must not leave the
+     * status panel on "Connecting to Spotify..." forever. Fall back to the
+     * nothing-playing screen; a later successful poll replaces it with real
+     * playback data or another idempotent idle update. */
+    nina_spotify_set_idle();
+}
+
 /* ── Public API: theme ───────────────────────────────────────────────── */
 
 void spotify_page_apply_theme(void)
@@ -2799,6 +2809,8 @@ void nina_spotify_on_show(void)
     /* Show the correct setup/connecting status (or hide it if art/data present)
      * so the right state appears immediately when landing on the page. */
     spotify_status_refresh();
+    /* Ensure the poll task wakes immediately for an active-page refresh. */
+    spotify_kick_poll();
 
     /* If a target device is pinned but we haven't resolved its friendly name
      * yet (fresh boot), fetch the device list once so the pill reads right. */

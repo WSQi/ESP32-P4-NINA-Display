@@ -45,6 +45,14 @@ void nina_spotify_set_album_art(const uint8_t *rgb565_data, uint32_t w, uint32_t
 void nina_spotify_set_idle(void);
 
 /**
+ * Fallback when the first playback fetch fails before any data arrives.
+ * Replaces the "Connecting..." placeholder with the nothing-playing state
+ * instead of leaving the page stuck; real playback data replaces it on the
+ * next successful poll. Must be called under LVGL display lock.
+ */
+void nina_spotify_set_fetch_failed(void);
+
+/**
  * Apply current theme colors to the Spotify page.
  */
 void spotify_page_apply_theme(void);

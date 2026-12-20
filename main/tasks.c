@@ -1017,6 +1017,7 @@ void spotify_poll_task(void *arg)
 
     char prev_track_id[SPOTIFY_MAX_TRACK_ID_LEN] = {0};
     int consecutive_errors = 0;
+    int presence_errors = 0;       /* background presence poll backoff */
     int art_retries = 0;           /* retries for current track's album art */
     int last_active_slot = spotify_auth_get_active_slot();
     bool last_acct_active = true;
@@ -1190,18 +1191,37 @@ void spotify_poll_task(void *arg)
 
         if (presence) {
             /* Presence-only: refresh the cached playback state for the nav
-             * arbiter when auto-home is enabled, but skip all UI and album-art
-             * work (nobody is looking at the Spotify page). Destroy the
+             * arbiter when auto-home is enabled, and mirror the result into
+             * the Spotify page's idle/playing state so returning to that page
+             * never starts on a stale "Connecting..." placeholder. Album-art
+             * fetching stays deferred to the active page. Destroy the
              * connection immediately after the fetch to return its TLS/DMA
              * memory. With auto-home off, only the presence gate needs work. */
             if (cfg->spotify_auto_home) {
                 spotify_playback_t pb;
-                spotify_client_get_currently_playing(&pb);
+                esp_err_t perr = spotify_client_get_currently_playing(&pb);
+                if (perr == ESP_OK || perr == ESP_ERR_NOT_FOUND) {
+                    presence_errors = 0;
+                    if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
+                        if (perr == ESP_OK) nina_spotify_update(&pb);
+                        else               nina_spotify_set_idle();
+                        bsp_display_unlock();
+                    }
+                } else if (presence_errors < 4) {
+                    presence_errors++;
+                }
             }
             spotify_client_destroy_connection();
             prev_track_id[0] = '\0';
             art_retries = 0;
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(SPOTIFY_PRESENCE_POLL_MS));
+            uint32_t presence_wait = SPOTIFY_PRESENCE_POLL_MS;
+            if (presence_errors > 0) {
+                /* Back off on 429/network failures so the rate-limit window can
+                 * clear instead of hammering the API every 15 s. */
+                presence_wait <<= presence_errors;
+                if (presence_wait > 120000) presence_wait = 120000;
+            }
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(presence_wait));
             continue;
         }
 
@@ -1322,20 +1342,28 @@ void spotify_poll_task(void *arg)
             /* Connection error — back off to avoid TLS handshake storm */
             consecutive_errors++;
             perf_counter_increment(&g_perf.spotify_error_count);
+            /* If this is the very first fetch since boot, don't leave the page
+             * stuck on "Connecting to Spotify...": fall back to the
+             * nothing-playing screen until a poll succeeds. */
+            if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
+                nina_spotify_set_fetch_failed();
+                bsp_display_unlock();
+            }
         }
 
         uint32_t interval = cfg->spotify_poll_interval_ms;
+        if (interval < 1000) interval = 1000;
         if (!spotify_page_active) {
             interval = 10000; /* Background: poll every 10s */
             /* When page goes inactive, clear prev_track_id so album art
              * is re-fetched when returning (buffer was freed by page transition). */
             prev_track_id[0] = '\0';
             art_retries = 0;
-        } else if (interval > 1000) {
-            /* Keep the visible page responsive without a fast poll when hidden:
-             * 1 s while on screen, the configured interval otherwise. */
-            interval = 1000;
         }
+        /* On the visible page honour the configured poll interval; control
+         * actions still wake the task early through spotify_kick_poll(), and
+         * the old forced 1 s poll violated the setting and burned the Spotify
+         * API rate limit (HTTP 429) until the page stopped updating. */
         /* Exponential backoff on errors: 2x, 4x, ... up to 30s */
         if (consecutive_errors > 0) {
             uint32_t backoff = interval * (1u << (consecutive_errors < 4 ? consecutive_errors : 4));
