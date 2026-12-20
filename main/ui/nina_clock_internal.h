@@ -37,18 +37,21 @@
 /* Classic editorial color palette (fixed, not theme-dependent) */
 
 #define CLK_BG          0x121110  /* Warm near-black */
-#define CLK_PRIMARY     0xE8E2D4  /* Warm cream (time, temp) */
-#define CLK_SECONDARY   0xC8C2B4  /* Muted cream (stat values) */
-#define CLK_TERTIARY    0x908A7E  /* Warm gray (date) */
-#define CLK_DIM         0x6A6458  /* Warm gray (labels, AM/PM, hi/lo) */
-#define CLK_CONDITION   0x908A7E  /* Warm gray (condition text) */
-#define CLK_RULE        0x2A2622  /* Barely visible warm divider */
-#define CLK_BAR_LABEL   0x5A5448  /* Forecast bar time labels */
-#define CLK_BAR_HOT     0xB86A3A  /* >75 F / >24 C */
+#define CLK_PRIMARY     0xE8E2D4  /* Warm cream (time, temp, stat values) */
+#define CLK_SECONDARY   0xC8C2B4  /* Muted cream (high/range values) */
+#define CLK_TERTIARY    0xA39C8D  /* Warm gray (date year, captions, condition) */
+#define CLK_DIM         0x7C7567  /* Warm gray (units, low value, AM/PM) */
+#define CLK_CONDITION   0xA39C8D  /* Warm gray (condition text) */
+#define CLK_RULE        0x2E2A25  /* Barely visible warm divider */
+#define CLK_BAR_LABEL   0x7C7567  /* Forecast bar time labels */
+#define CLK_BAR_HOT     0xC8824F  /* >75 F / >24 C */
 #define CLK_BAR_WARM    0xA8924A  /* 65-75 F / 18-24 C */
-#define CLK_BAR_COOL    0x5A7A5A  /* 55-65 F / 13-18 C */
-#define CLK_BAR_COLD    0x4A6A7A  /* <55 F / <13 C */
-#define CLK_ACCENT      0xB86A3A  /* Warm accent (mock --accent): AM/PM, dial, highs */
+#define CLK_BAR_COOL    0x5B7D6F  /* 55-65 F / 13-18 C (mock --bar-cool) */
+#define CLK_BAR_COLD    0x4B6D7B  /* <55 F / <13 C (mock --bar-cold) */
+#define CLK_ACCENT      0xC8824F  /* Warm accent (mock --accent) */
+#define CLK_RAIN        0x5A8CB4  /* Rain blue (mock --rain) */
+#define CLK_RAIN_NOW    0x3A80B6  /* Current-hour precipitation overlay */
+#define CLK_RANGE_TRACK 0x3D352C  /* Classic low/high range track */
 
 /* Console 92 palette (mock ins-b1) */
 

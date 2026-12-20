@@ -48,6 +48,10 @@ set(nina_round_srcs
 set(nina_square_srcs
     ui/octoprint_layout_overlay.c
     ui/octoprint_layout_letterbox.c
+    ui/lv_font_overpass_11.c
+    ui/lv_font_overpass_13.c
+    ui/lv_font_overpass_22.c
+    ui/lv_font_playfair_196.c
 )
 if(CONFIG_NINA_FAMILY_ROUND)
     list(APPEND nina_srcs ${nina_round_srcs})

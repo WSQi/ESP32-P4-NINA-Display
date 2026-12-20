@@ -70,6 +70,11 @@ static const char *TAG = "clock_ui";
 #define CLOCK_PADDING   40
 #define BAR_WIDTH       22
 #define BAR_GAP         4
+
+/* Classic combined chart geometry (720x720 layout). */
+#define COMBO_CHART_H    119
+#define COMBO_BASELINE_Y 118
+#define COMBO_TEMP_LBL_H 17   /* overpass_11 line height */
 #define BAR_MIN_H       21
 #define BAR_MAX_H       63
 
@@ -79,6 +84,12 @@ extern const lv_font_t lv_font_playfair_228;
 extern const lv_font_t lv_font_playfair_90;
 extern const lv_font_t lv_font_overpass_27;
 extern const lv_font_t lv_font_overpass_16;
+#if !CONFIG_NINA_FAMILY_ROUND
+extern const lv_font_t lv_font_overpass_11;
+extern const lv_font_t lv_font_overpass_13;
+extern const lv_font_t lv_font_overpass_22;
+extern const lv_font_t lv_font_playfair_196;
+#endif
 #if CONFIG_NINA_FAMILY_ROUND
 LV_FONT_DECLARE(lv_font_saira_black_230)   /* Broadside time, round column */
 #else
@@ -131,6 +142,11 @@ lv_obj_t *lbl_ampm = NULL;
 lv_obj_t *lbl_humid_val = NULL;
 lv_obj_t *lbl_dew_val   = NULL;
 lv_obj_t *lbl_wind_val  = NULL;
+static lv_obj_t *lbl_humid_cap  = NULL;
+static lv_obj_t *lbl_dew_cap    = NULL;
+static lv_obj_t *lbl_humid_unit = NULL;
+static lv_obj_t *lbl_dew_unit   = NULL;
+static lv_obj_t *cond_dot = NULL;
 static lv_obj_t *wind_arrow = NULL;
 static lv_obj_t *lbl_wind_cap = NULL;
 static int wind_arrow_size = 14;
@@ -138,6 +154,9 @@ static int wind_arrow_gap  = 6;
 static int wind_arrow_dy   = 2;
 static uint32_t wind_arrow_day = CLK_SECONDARY;
 static bool wind_arrow_right = false;
+static bool wind_arrow_in_flow = false;
+static bool wind_arrow_compass = false;
+static lv_point_precise_t wind_zero_pts[2] = {{8, 8}, {8, 8}};
 /* Rain-chance ink for the active layout (Red Night overrides the value).
  * chance_today is the remaining-day maximum, not the whole-day maximum. */
 static uint32_t chance_day_color = 0x5A8CB4;
@@ -157,7 +176,6 @@ static lv_obj_t *range_low;
 static lv_obj_t *range_high;
 static lv_obj_t *range_track;
 static lv_obj_t *range_line;
-static lv_obj_t *range_pill;
 static lv_obj_t *range_dot;
 
 /* Classic combined chart: current hour + next 11, temperature base bars with
@@ -166,6 +184,8 @@ static lv_obj_t *range_dot;
 static lv_obj_t *combo_row;
 static lv_obj_t *combo_caption;
 static lv_obj_t *combo_nowcast;
+static lv_obj_t *combo_nowcast_row;
+static lv_obj_t *combo_nowcast_dot;
 static lv_obj_t *combo_legend;
 static lv_obj_t *combo_bars;
 static lv_obj_t *combo_baseline;
@@ -175,6 +195,7 @@ static lv_obj_t *combo_temp_cap[COMBO_BARS];
 static lv_obj_t *combo_rain_top[COMBO_BARS];
 static lv_obj_t *combo_rain_body[COMBO_BARS];
 static lv_obj_t *combo_hour_lbl[COMBO_BARS];
+static lv_obj_t *combo_temp_lbl[COMBO_BARS];
 static lv_obj_t *combo_leg_rain;
 static lv_obj_t *combo_leg_temp_sample;
 static lv_obj_t *combo_leg_temp_lbl;
@@ -518,31 +539,58 @@ uint32_t bar_color_for_temp(float temp_f, bool red_night) {
 
 #if !CONFIG_NINA_FAMILY_ROUND
 /**
- * Create a stat column (value + label) for the stats strip.
+ * Create an open Classic stat column: caption top-left, value + small unit
+ * bottom-left. No card background; hairlines are added by the strip builder.
  */
-static lv_obj_t *make_stat_col(lv_obj_t *parent, const char *value_text,
-                                const char *label_text, lv_obj_t **out_val) {
+static lv_obj_t *make_classic_stat_col(lv_obj_t *parent,
+                                       const char *label_text,
+                                       const char *unit_text,
+                                       lv_obj_t **out_val,
+                                       lv_obj_t **out_cap,
+                                       lv_obj_t **out_unit,
+                                       int pad_l, int pad_r) {
     lv_obj_t *col = make_container(parent);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_flex_grow(col, 1);
-    lv_obj_set_height(col, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_row(col, 2, 0);
+    lv_obj_set_height(col, 92);
+    lv_obj_set_style_pad_top(col, 10, 0);
+    lv_obj_set_style_pad_bottom(col, 8, 0);
+    lv_obj_set_style_pad_left(col, pad_l, 0);
+    lv_obj_set_style_pad_right(col, pad_r, 0);
 
-    *out_val = make_label(col, &lv_font_overpass_27, CLK_SECONDARY, 0, value_text);
-    make_label(col, &lv_font_overpass_16, CLK_DIM, 1, label_text);
+    lv_obj_t *cap = make_label(col, &lv_font_overpass_11, CLK_TERTIARY, 2,
+                               label_text);
+    *out_cap = cap;
 
+    lv_obj_t *row = make_container(col);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(row, 6, 0);
+
+    lv_obj_t *val = make_label(row, &lv_font_overpass_27, CLK_PRIMARY, 0,
+                               "--");
+    *out_val = val;
+
+    lv_obj_t *unit = make_label(row, &lv_font_overpass_11, CLK_DIM, 0,
+                                unit_text);
+    int lift = (int)lv_font_overpass_27.base_line -
+               (int)lv_font_overpass_11.base_line;
+    lv_obj_set_style_margin_bottom(unit, lift, 0);
+    *out_unit = unit;
     return col;
 }
 
 /**
- * Create a 1px vertical divider for the stats strip.
+ * Create a 1px vertical divider for the open stats strip.
  */
 static lv_obj_t *make_vdivider(lv_obj_t *parent) {
     lv_obj_t *div = lv_obj_create(parent);
     lv_obj_remove_style_all(div);
-    lv_obj_set_size(div, 1, 40);
+    lv_obj_set_size(div, 1, 42);
     lv_obj_set_style_bg_color(div, lv_color_hex(CLK_RULE), 0);
     lv_obj_set_style_bg_opa(div, LV_OPA_COVER, 0);
     lv_obj_remove_flag(div, LV_OBJ_FLAG_SCROLLABLE);
@@ -902,7 +950,8 @@ static void wind_arrow_points(float from_deg) {
     const float s = (float)wind_arrow_size;
     const float cx = s * 0.5f, cy = s * 0.5f;
     const float r = s * 0.36f, head = s * 0.24f;
-    float rad = (from_deg + 180.0f) * 3.14159265f / 180.0f;
+    float deg = wind_arrow_compass ? from_deg : (from_deg + 180.0f);
+    float rad = deg * 3.14159265f / 180.0f;
     float sx = sinf(rad), sy = -cosf(rad);
     float tx = cx + sx * r, ty = cy + sy * r;
     float bx = cx - sx * r, by = cy - sy * r;
@@ -923,7 +972,7 @@ static void wind_arrow_points(float from_deg) {
 
 /** Keep the arrow glued to the (text-width-changing) wind value. */
 static void place_wind_arrow(void) {
-    if (!wind_arrow || !lbl_wind_val) return;
+    if (!wind_arrow || !lbl_wind_val || wind_arrow_in_flow) return;
     lv_obj_update_layout(lbl_wind_val);
     lv_obj_align_to(wind_arrow, lbl_wind_val,
                     wind_arrow_right ? LV_ALIGN_OUT_RIGHT_MID
@@ -976,56 +1025,79 @@ static uint32_t deepen_color(uint32_t c, int pct) {
 
 
 /**
- * Build the WIND stat column: downwind arrow + compass point + speed, over
- * a caption that carries the speed unit. The arrow is ignored by the flex
- * layout so the value/caption rows line up exactly with HUMID and DEW PT.
+ * Build the open WIND stat column: downwind arrow + compass point + speed
+ * in the value row, with the caption carrying the speed unit on top.
  */
-static lv_obj_t *make_wind_stat_col(lv_obj_t *parent) {
+static lv_obj_t *make_wind_stat_col(lv_obj_t *parent, int pad_l, int pad_r) {
     lv_obj_t *col = make_container(parent);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_flex_grow(col, 1);
-    lv_obj_set_height(col, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_row(col, 2, 0);
+    lv_obj_set_height(col, 92);
+    lv_obj_set_style_pad_top(col, 10, 0);
+    lv_obj_set_style_pad_bottom(col, 8, 0);
+    lv_obj_set_style_pad_left(col, pad_l, 0);
+    lv_obj_set_style_pad_right(col, pad_r, 0);
 
-    lbl_wind_val = make_label(col, &lv_font_overpass_27, CLK_SECONDARY, 0,
-                              "--");
+    const bool metric = (app_config_get()->weather_units == 1);
+    lbl_wind_cap = make_label(col, &lv_font_overpass_11, CLK_TERTIARY, 2,
+                              metric ? "WIND \xc2\xb7 KM/H" : "WIND \xc2\xb7 MPH");
 
-    attach_wind_arrow(lbl_wind_val, 14, 6, 2);
-    wind_arrow_day = CLK_SECONDARY;
+    lv_obj_t *row = make_container(col);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 8, 0);
 
-    /* The unit lives in the caption; the value row stays arrow + bearing +
-     * speed, which is narrow enough for the stat column. */
-    const char *unit = (app_config_get()->weather_units == 1) ? "WIND km/h"
-                                                              : "WIND mph";
-    lbl_wind_cap = make_label(col, &lv_font_overpass_16, CLK_DIM, 1, unit);
+    wind_arrow = lv_line_create(row);
+    lv_obj_clear_flag(wind_arrow,
+                      LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(wind_arrow, 16, 16);
+    lv_obj_set_style_line_width(wind_arrow, 2, 0);
+    lv_obj_set_style_line_color(wind_arrow, lv_color_hex(CLK_ACCENT), 0);
+    lv_line_set_points(wind_arrow, wind_zero_pts, 2);
+    wind_arrow_size = 16;
+    wind_arrow_gap = 8;
+    wind_arrow_dy = 0;
+    wind_arrow_day = CLK_ACCENT;
+    wind_arrow_right = false;
+    wind_arrow_in_flow = true;
+    wind_arrow_compass = true;
+
+    lbl_wind_val = make_label(row, &lv_font_overpass_27, CLK_PRIMARY, 0, "--");
     return col;
 }
 
 /**
- * Build the 3-column stats strip (HUMID / DEW PT / WIND) with
- * vertical dividers. Used by the Classic layout.
+ * Build the open 3-column Classic stats strip (HUMIDITY / DEW POINT / WIND)
+ * with short vertical hairline dividers instead of card backgrounds.
  */
 static void build_stats_strip(lv_obj_t *parent) {
     lv_obj_t *stats_strip = make_container(parent);
-    lv_obj_set_size(stats_strip, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_size(stats_strip, LV_PCT(100), 92);
     lv_obj_set_flex_flow(stats_strip, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(stats_strip, LV_FLEX_ALIGN_SPACE_EVENLY,
+    lv_obj_set_flex_align(stats_strip, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_ver(stats_strip, 8, 0);
 
-    make_stat_col(stats_strip, "--", "HUMID",  &lbl_humid_val);
+    const bool metric = (app_config_get()->weather_units == 1);
+    make_classic_stat_col(stats_strip, "HUMIDITY", "%",
+                          &lbl_humid_val, &lbl_humid_cap, &lbl_humid_unit,
+                          0, 20);
     make_vdivider(stats_strip);
-    make_stat_col(stats_strip, "--", "DEW PT", &lbl_dew_val);
+    make_classic_stat_col(stats_strip, "DEW POINT",
+                          metric ? "\xc2\xb0" "C" : "\xc2\xb0" "F",
+                          &lbl_dew_val, &lbl_dew_cap, &lbl_dew_unit,
+                          20, 20);
     make_vdivider(stats_strip);
-    make_wind_stat_col(stats_strip);
+    make_wind_stat_col(stats_strip, 20, 0);
 }
 
 /**
- * Build the Classic Low/High range row that replaces the old "H .. - L .."
- * line: optional rain chance, low label, track + current marker, high label.
- * Added to the header weather stack; hidden until weather data.
+ * Build the Classic Low/High range row: optional rain chance, low label,
+ * 122 px track with a 10 px accent marker in a 3 px background ring, high
+ * label. Hidden until weather data arrives.
  */
 static void build_range_row(lv_obj_t *parent) {
     range_row = make_container(parent);
@@ -1033,176 +1105,162 @@ static void build_range_row(lv_obj_t *parent) {
     lv_obj_set_flex_flow(range_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(range_row, LV_FLEX_ALIGN_END,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(range_row, 6, 0);
+    lv_obj_set_style_pad_column(range_row, 9, 0);
     lv_obj_add_flag(range_row, LV_OBJ_FLAG_HIDDEN);
 
-    range_low = make_label(range_row, &lv_font_overpass_27,
-                           CLK_SECONDARY, 1, "--");
+    range_low = make_label(range_row, &lv_font_overpass_13, CLK_DIM, 0, "--");
 
     range_track = make_container(range_row);
-    lv_obj_set_size(range_track, 96, 16);
+    lv_obj_set_size(range_track, 122, 16);
     lv_obj_set_layout(range_track, LV_LAYOUT_NONE);
 
     range_line = make_container(range_track);
-    lv_obj_set_size(range_line, 96, 4);
+    lv_obj_set_size(range_line, 122, 4);
     lv_obj_set_pos(range_line, 0, 6);
     lv_obj_set_style_radius(range_line, 2, 0);
-    lv_obj_set_style_bg_color(range_line, lv_color_hex(CLK_RULE), 0);
+    lv_obj_set_style_bg_color(range_line, lv_color_hex(CLK_RANGE_TRACK), 0);
     lv_obj_set_style_bg_opa(range_line, LV_OPA_COVER, 0);
 
-    range_pill = make_container(range_track);
-    lv_obj_set_size(range_pill, 22, 10);
-    lv_obj_set_pos(range_pill, 0, 3);
-    lv_obj_set_style_radius(range_pill, 5, 0);
-    lv_obj_set_style_bg_color(range_pill, lv_color_hex(CLK_ACCENT), 0);
-    lv_obj_set_style_bg_opa(range_pill, LV_OPA_COVER, 0);
-
     range_dot = make_container(range_track);
-    lv_obj_set_size(range_dot, 8, 8);
-    lv_obj_set_pos(range_dot, 0, 4);
+    lv_obj_set_size(range_dot, 16, 16);
+    lv_obj_set_pos(range_dot, 0, 0);
     lv_obj_set_style_radius(range_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(range_dot, lv_color_hex(CLK_PRIMARY), 0);
+    lv_obj_set_style_bg_color(range_dot, lv_color_hex(CLK_ACCENT), 0);
     lv_obj_set_style_bg_opa(range_dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(range_dot, 3, 0);
+    lv_obj_set_style_border_color(range_dot, lv_color_hex(CLK_BG), 0);
+    lv_obj_set_style_border_opa(range_dot, LV_OPA_COVER, 0);
 
-    range_high = make_label(range_row, &lv_font_overpass_27,
-                            CLK_SECONDARY, 1, "--");
+    range_high = make_label(range_row, &lv_font_overpass_13, CLK_SECONDARY, 0,
+                            "--");
 }
 
-
 /**
- * Build the Classic combined chart: caption + legend + 12 packed columns.
- * Each column has a temperature bar (wide, solid) and a narrower translucent
- * rain overlay from the same baseline. Every bar is a full-height top cap
- * plus a square body so it reads as round-top / sharp-bottom.
+ * Build the open Classic combined chart: caption + plain nowcast text/dot,
+ * 12 packed temperature columns with 22 px bars / 4 px gaps, 10 px rain
+ * overlay inside each bar, temperature labels above and hour labels below.
  */
 static void build_weather_combo(lv_obj_t *parent) {
     combo_row = make_container(parent);
-    lv_obj_set_size(combo_row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_size(combo_row, LV_PCT(100), 190);
     lv_obj_set_flex_flow(combo_row, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(combo_row, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(combo_row, 2, 0);
+    lv_obj_set_style_pad_top(combo_row, 13, 0);
+    lv_obj_set_style_pad_bottom(combo_row, 11, 0);
+    lv_obj_set_style_pad_row(combo_row, 0, 0);
     lv_obj_add_flag(combo_row, LV_OBJ_FLAG_HIDDEN);
 
+    /* Header: caption left, plain nowcast text + status dot right. */
     lv_obj_t *head = make_container(combo_row);
-    lv_obj_set_size(head, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_size(head, LV_PCT(100), 25);
     lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    combo_caption = make_label(head, &lv_font_overpass_16, CLK_DIM, 2,
-                               "TEMP \xc2\xb0" "C");
-    combo_nowcast = make_label(head, &lv_font_overpass_16, CLK_DIM, 2, "");
-
-    combo_legend = make_container(combo_row);
-    lv_obj_set_size(combo_legend, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(combo_legend, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(combo_legend, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(combo_legend, 6, 0);
+    combo_caption = make_label(head, &lv_font_overpass_11, CLK_TERTIARY, 2,
+                               "NEXT 12 HOURS \xc2\xb7 \xc2\xb0" "C");
 
-    combo_leg_temp_sample = make_container(combo_legend);
-    lv_obj_set_size(combo_leg_temp_sample, 8, 10);
-    lv_obj_set_style_radius(combo_leg_temp_sample, 3, 0);
-    lv_obj_set_style_bg_color(combo_leg_temp_sample, lv_color_hex(CLK_BAR_COOL), 0);
-    lv_obj_set_style_bg_opa(combo_leg_temp_sample, LV_OPA_COVER, 0);
-    combo_leg_temp_lbl = make_label(combo_legend, &lv_font_overpass_16, CLK_DIM, 1, "TEMP");
-
-    combo_leg_rain = make_container(combo_legend);
-    lv_obj_set_size(combo_leg_rain, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(combo_leg_rain, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(combo_leg_rain, LV_FLEX_ALIGN_START,
+    combo_nowcast_row = make_container(head);
+    lv_obj_set_size(combo_nowcast_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(combo_nowcast_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(combo_nowcast_row, LV_FLEX_ALIGN_END,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(combo_leg_rain, 4, 0);
+    lv_obj_set_style_pad_column(combo_nowcast_row, 7, 0);
+    lv_obj_add_flag(combo_nowcast_row, LV_OBJ_FLAG_HIDDEN);
 
-    combo_leg_rain_base = make_container(combo_leg_rain);
-    lv_obj_set_size(combo_leg_rain_base, 10, 10);
-    lv_obj_set_style_radius(combo_leg_rain_base, 2, 0);
-    lv_obj_set_style_bg_color(combo_leg_rain_base, lv_color_hex(CLK_BAR_COOL), 0);
-    lv_obj_set_style_bg_opa(combo_leg_rain_base, LV_OPA_COVER, 0);
-    combo_leg_rain_core = make_container(combo_leg_rain_base);
-    lv_obj_set_size(combo_leg_rain_core, 4, 10);
-    lv_obj_set_pos(combo_leg_rain_core, 3, 0);
-    lv_obj_set_style_radius(combo_leg_rain_core, 1, 0);
-    lv_obj_set_style_bg_color(combo_leg_rain_core, lv_color_hex(0x5A8CB4), 0);
-    lv_obj_set_style_bg_opa(combo_leg_rain_core, LV_OPA_70, 0);
-    combo_leg_rain_lbl = make_label(combo_leg_rain, &lv_font_overpass_16, CLK_DIM, 1, "RAIN");
+    combo_nowcast_dot = make_container(combo_nowcast_row);
+    lv_obj_set_size(combo_nowcast_dot, 6, 6);
+    lv_obj_set_style_radius(combo_nowcast_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(combo_nowcast_dot, lv_color_hex(CLK_BAR_COOL), 0);
+    lv_obj_set_style_bg_opa(combo_nowcast_dot, LV_OPA_COVER, 0);
+    combo_nowcast = make_label(combo_nowcast_row, &lv_font_overpass_11,
+                               CLK_TERTIARY, 2, "");
 
     combo_bars = make_container(combo_row);
-    lv_obj_set_size(combo_bars, LV_PCT(100), 78);
+    lv_obj_set_size(combo_bars, LV_PCT(100), COMBO_CHART_H);
     lv_obj_set_flex_flow(combo_bars, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(combo_bars, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_column(combo_bars, BAR_GAP, 0);
 
-    /* 1 px baseline under the packed chart, matching the mock. */
+    /* 1 px baseline under the packed chart. */
     int chart_w = COMBO_BARS * BAR_WIDTH + (COMBO_BARS - 1) * BAR_GAP;
     int chart_x = (screen_size() - 2 * CLOCK_PADDING - chart_w) / 2;
     combo_baseline = make_container(combo_bars);
     lv_obj_set_size(combo_baseline, chart_w, 1);
-    lv_obj_set_pos(combo_baseline, chart_x, 56);
+    lv_obj_set_pos(combo_baseline, chart_x, COMBO_BASELINE_Y);
     lv_obj_add_flag(combo_baseline, LV_OBJ_FLAG_FLOATING);
     lv_obj_set_style_bg_color(combo_baseline, lv_color_hex(CLK_RULE), 0);
     lv_obj_set_style_bg_opa(combo_baseline, LV_OPA_COVER, 0);
 
     for (int i = 0; i < COMBO_BARS; i++) {
         lv_obj_t *col = make_container(combo_bars);
-        lv_obj_set_size(col, BAR_WIDTH, 78);
+        lv_obj_set_size(col, BAR_WIDTH, COMBO_CHART_H);
         lv_obj_set_layout(col, LV_LAYOUT_NONE);
+
+        combo_temp_lbl[i] = make_label(col, &lv_font_overpass_11,
+                                       CLK_TERTIARY, 0, "");
+        lv_obj_set_width(combo_temp_lbl[i], BAR_WIDTH);
+        lv_obj_set_style_text_align(combo_temp_lbl[i],
+                                    LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(combo_temp_lbl[i], 0, 0);
 
         combo_temp_top[i] = lv_obj_create(col);
         lv_obj_remove_style_all(combo_temp_top[i]);
-        lv_obj_set_size(combo_temp_top[i], BAR_WIDTH, 10);
-        lv_obj_set_pos(combo_temp_top[i], 0, 46);
+        lv_obj_set_size(combo_temp_top[i], BAR_WIDTH, 30);
+        lv_obj_set_pos(combo_temp_top[i], 0, COMBO_BASELINE_Y - 30);
         lv_obj_set_style_radius(combo_temp_top[i], 3, 0);
-        lv_obj_set_style_bg_color(combo_temp_top[i], lv_color_hex(CLK_BAR_COOL), 0);
+        lv_obj_set_style_bg_color(combo_temp_top[i],
+                                  lv_color_hex(CLK_BAR_COOL), 0);
         lv_obj_set_style_bg_opa(combo_temp_top[i], LV_OPA_COVER, 0);
         lv_obj_clear_flag(combo_temp_top[i], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_clear_flag(combo_temp_top[i], LV_OBJ_FLAG_CLICKABLE);
 
         combo_temp_body[i] = lv_obj_create(col);
         lv_obj_remove_style_all(combo_temp_body[i]);
-        lv_obj_set_size(combo_temp_body[i], BAR_WIDTH, 1);
-        lv_obj_set_pos(combo_temp_body[i], 0, 55);
-        lv_obj_set_style_bg_color(combo_temp_body[i], lv_color_hex(CLK_BAR_COOL), 0);
+        lv_obj_set_size(combo_temp_body[i], BAR_WIDTH, 27);
+        lv_obj_set_pos(combo_temp_body[i], 0, COMBO_BASELINE_Y - 30 + 3);
+        lv_obj_set_style_bg_color(combo_temp_body[i],
+                                  lv_color_hex(CLK_BAR_COOL), 0);
         lv_obj_set_style_bg_opa(combo_temp_body[i], LV_OPA_COVER, 0);
         lv_obj_clear_flag(combo_temp_body[i], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_clear_flag(combo_temp_body[i], LV_OBJ_FLAG_CLICKABLE);
 
-        combo_temp_cap[i] = lv_obj_create(col);
-        lv_obj_remove_style_all(combo_temp_cap[i]);
-        lv_obj_set_size(combo_temp_cap[i], BAR_WIDTH - 4, 3);
-        lv_obj_set_pos(combo_temp_cap[i], 2, 47);
-        lv_obj_set_style_radius(combo_temp_cap[i], 2, 0);
-        lv_obj_set_style_bg_color(combo_temp_cap[i], lv_color_hex(CLK_PRIMARY), 0);
-        lv_obj_set_style_bg_opa(combo_temp_cap[i], LV_OPA_COVER, 0);
-        lv_obj_clear_flag(combo_temp_cap[i], LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(combo_temp_cap[i], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(combo_temp_cap[i], LV_OBJ_FLAG_HIDDEN);
-
         combo_rain_top[i] = lv_obj_create(col);
         lv_obj_remove_style_all(combo_rain_top[i]);
         lv_obj_set_size(combo_rain_top[i], 10, 4);
-        lv_obj_set_pos(combo_rain_top[i], 6, 52);
+        lv_obj_set_pos(combo_rain_top[i], 6, COMBO_BASELINE_Y - 4);
         lv_obj_set_style_radius(combo_rain_top[i], 2, 0);
-        lv_obj_set_style_bg_color(combo_rain_top[i], lv_color_hex(0x5A8CB4), 0);
+        lv_obj_set_style_bg_color(combo_rain_top[i], lv_color_hex(CLK_RAIN), 0);
         lv_obj_set_style_bg_opa(combo_rain_top[i], LV_OPA_70, 0);
         lv_obj_clear_flag(combo_rain_top[i], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_clear_flag(combo_rain_top[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(combo_rain_top[i], LV_OBJ_FLAG_HIDDEN);
 
         combo_rain_body[i] = lv_obj_create(col);
         lv_obj_remove_style_all(combo_rain_body[i]);
         lv_obj_set_size(combo_rain_body[i], 10, 1);
-        lv_obj_set_pos(combo_rain_body[i], 6, 55);
-        lv_obj_set_style_bg_color(combo_rain_body[i], lv_color_hex(0x5A8CB4), 0);
+        lv_obj_set_pos(combo_rain_body[i], 6, COMBO_BASELINE_Y - 2);
+        lv_obj_set_style_bg_color(combo_rain_body[i], lv_color_hex(CLK_RAIN), 0);
         lv_obj_set_style_bg_opa(combo_rain_body[i], LV_OPA_70, 0);
         lv_obj_clear_flag(combo_rain_body[i], LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_clear_flag(combo_rain_body[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(combo_rain_body[i], LV_OBJ_FLAG_HIDDEN);
+    }
 
-        combo_hour_lbl[i] = make_label(col, &lv_font_overpass_16,
+    lv_obj_t *hours = make_container(combo_row);
+    lv_obj_set_size(hours, LV_PCT(100), 22);
+    lv_obj_set_flex_flow(hours, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(hours, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_top(hours, 5, 0);
+    lv_obj_set_style_pad_column(hours, BAR_GAP, 0);
+    for (int i = 0; i < COMBO_BARS; i++) {
+        combo_hour_lbl[i] = make_label(hours, &lv_font_overpass_11,
                                        CLK_BAR_LABEL, 0, "");
         lv_obj_set_width(combo_hour_lbl[i], BAR_WIDTH);
-        lv_obj_set_style_text_align(combo_hour_lbl[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(combo_hour_lbl[i], 0, 60);
+        lv_obj_set_style_text_align(combo_hour_lbl[i],
+                                    LV_TEXT_ALIGN_CENTER, 0);
     }
 }
 #endif /* !CONFIG_NINA_FAMILY_ROUND */
@@ -1211,23 +1269,26 @@ static void build_weather_combo(lv_obj_t *parent) {
 
 #if !CONFIG_NINA_FAMILY_ROUND
 /**
- * Layout 0 — Classic. Pixel-identical to the original single layout.
+ * Layout 0 — Classic (V4 editorial clock face).
  */
 static void build_layout_classic(void) {
-    lv_obj_set_style_pad_all(clock_root, CLOCK_PADDING, 0);
+    lv_obj_set_style_pad_top(clock_root, 34, 0);
+    lv_obj_set_style_pad_bottom(clock_root, 32, 0);
+    lv_obj_set_style_pad_left(clock_root, CLOCK_PADDING, 0);
+    lv_obj_set_style_pad_right(clock_root, CLOCK_PADDING, 0);
+    lv_obj_set_style_pad_row(clock_root, 0, 0);
     lv_obj_set_flex_flow(clock_root, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(clock_root, LV_FLEX_ALIGN_SPACE_BETWEEN,
+    lv_obj_set_flex_align(clock_root, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(clock_root, 0, 0);  /* justify-between handles spacing */
 
     /* ── Header row (date left, weather right) ── */
     lv_obj_t *header_row = make_container(clock_root);
-    lv_obj_set_size(header_row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_size(header_row, LV_PCT(100), 126);
     lv_obj_set_flex_flow(header_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(header_row, LV_FLEX_ALIGN_SPACE_BETWEEN,
                           LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
-    /* Date stack (left) */
+    /* Date stack: accent weekday, cream date, quiet year. */
     lv_obj_t *date_stack = make_container(header_row);
     lv_obj_set_size(date_stack, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(date_stack, LV_FLEX_FLOW_COLUMN);
@@ -1235,77 +1296,80 @@ static void build_layout_classic(void) {
                           LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(date_stack, 0, 0);
 
-    lbl_day  = make_label(date_stack, &lv_font_overpass_27, CLK_TERTIARY, 2, "---");
-    lbl_date = make_label(date_stack, &lv_font_overpass_27, CLK_TERTIARY, 2, "---");
-    lbl_year = make_label(date_stack, &lv_font_overpass_27, CLK_TERTIARY, 2, "---");
+    lbl_day  = make_label(date_stack, &lv_font_overpass_13, CLK_ACCENT, 3, "---");
+    lbl_date = make_label(date_stack, &lv_font_overpass_27, CLK_PRIMARY, 3, "---");
+    lbl_year = make_label(date_stack, &lv_font_overpass_16, CLK_TERTIARY, 2, "----");
 
-    /* Weather stack (right) */
+    /* Weather stack: condition row with state dot, temperature, range bar. */
     lv_obj_t *weather_stack = make_container(header_row);
     lv_obj_set_size(weather_stack, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(weather_stack, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(weather_stack, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_row(weather_stack, 2, 0);
+    lv_obj_set_style_pad_row(weather_stack, 1, 0);
 
-    /* Temperature row: number + degree symbol side by side, aligned to top */
+    lv_obj_t *cond_row = make_container(weather_stack);
+    lv_obj_set_size(cond_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(cond_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(cond_row, LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(cond_row, 8, 0);
+
+    cond_dot = make_container(cond_row);
+    lv_obj_set_size(cond_dot, 7, 7);
+    lv_obj_set_style_radius(cond_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(cond_dot, lv_color_hex(CLK_ACCENT), 0);
+    lv_obj_set_style_bg_opa(cond_dot, LV_OPA_COVER, 0);
+
+    lbl_cond = make_label(cond_row, &lv_font_overpass_13, CLK_CONDITION, 2, "--");
+    lv_obj_set_style_transform_pivot_x(lbl_cond, LV_PCT(100), 0);
+    lv_obj_set_style_transform_pivot_y(lbl_cond, 0, 0);
+
+    range_chance = make_label(cond_row, &lv_font_overpass_11,
+                              CLK_RAIN, 2, "");
+    lv_obj_add_flag(range_chance, LV_OBJ_FLAG_HIDDEN);
+
     lv_obj_t *temp_row = make_container(weather_stack);
     lv_obj_set_size(temp_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(temp_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(temp_row, LV_FLEX_ALIGN_END,
                           LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_column(temp_row, 0, 0);
+    lv_obj_set_style_pad_column(temp_row, 2, 0);
 
     lbl_temp = make_label(temp_row, &lv_font_playfair_90, CLK_PRIMARY, 0, "");
-    /* Degree symbol using overpass font — aligns inline at top of digits */
-    lbl_deg = make_label(temp_row, &lv_font_overpass_16, CLK_PRIMARY, 0, "\xc2\xb0");
-    lv_obj_set_style_pad_top(lbl_deg, 2, 0);
-    lv_obj_add_flag(lbl_deg, LV_OBJ_FLAG_HIDDEN);  /* Hidden until weather data */
+    lbl_deg = make_label(temp_row, &lv_font_overpass_22, CLK_ACCENT, 0,
+                         "\xc2\xb0");
+    lv_obj_set_style_pad_top(lbl_deg, 5, 0);
+    lv_obj_add_flag(lbl_deg, LV_OBJ_FLAG_HIDDEN);
 
-    /* Condition + rain chance share one right-aligned line so the range row
-     * below keeps only the low/high scale. */
-    lv_obj_t *cond_row = make_container(weather_stack);
-    lv_obj_set_size(cond_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(cond_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(cond_row, LV_FLEX_ALIGN_END,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_column(cond_row, 8, 0);
-
-    range_chance = make_label(cond_row, &lv_font_overpass_16,
-                              CLK_BAR_COLD, 1, "");
-    lv_obj_add_flag(range_chance, LV_OBJ_FLAG_HIDDEN);
-
-    lbl_cond = make_label(cond_row, &lv_font_overpass_27, CLK_CONDITION, 1, "--");
-    lv_obj_set_style_pad_top(lbl_cond, 4, 0);
-    /* Long OWM descriptions (up to 545 px) plus the date stack can overrun
-     * the header row; fit_label_scale() shrinks from the right edge. */
-    lv_obj_set_style_transform_pivot_x(lbl_cond, LV_PCT(100), 0);
-    lv_obj_set_style_transform_pivot_y(lbl_cond, 0, 0);
     lbl_hilo = make_label(weather_stack, &lv_font_overpass_27, CLK_DIM, 1, "--");
-    lv_obj_add_flag(lbl_hilo, LV_OBJ_FLAG_HIDDEN);   /* replaced by range_row */
+    lv_obj_add_flag(lbl_hilo, LV_OBJ_FLAG_HIDDEN);
     build_range_row(weather_stack);
 
     /* ── Rule 1 ── */
     make_rule(clock_root);
 
-    /* ── Time container (centered) ── */
+    /* ── Time container (centered hero) ── */
     lv_obj_t *time_container = make_container(clock_root);
-    lv_obj_set_size(time_container, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_size(time_container, LV_PCT(100), 232);
     lv_obj_set_flex_flow(time_container, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(time_container, LV_FLEX_ALIGN_CENTER,
+    lv_obj_set_flex_align(time_container, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_top(time_container, 39, 0);
 
-    lbl_time = make_label(time_container, &lv_font_playfair_228, CLK_PRIMARY, -4, "");
+    lbl_time = make_label(time_container, &lv_font_playfair_196,
+                          CLK_PRIMARY, -4, "");
     lv_obj_set_style_text_line_space(lbl_time, 0, 0);
-    lbl_ampm = make_label(time_container, &lv_font_overpass_16, CLK_DIM, 3, "");
-    lv_obj_set_style_pad_top(lbl_ampm, 4, 0);
+    lbl_ampm = make_label(time_container, &lv_font_overpass_13, CLK_ACCENT, 4, "");
+    lv_obj_set_style_pad_top(lbl_ampm, 15, 0);
 
     /* ── Rule 2 ── */
     make_rule(clock_root);
 
-    /* ── Stats strip (4 columns with vertical dividers) ── */
+    /* ── Open stats strip with 1 px dividers ── */
     build_stats_strip(clock_root);
 
-    /* ── Combined temperature + rain chart (hidden until data arrives) ── */
+    /* ── Open combined temperature + rain chart (hidden until data) ── */
     build_weather_combo(clock_root);
 }
 #endif /* !CONFIG_NINA_FAMILY_ROUND */
@@ -2665,11 +2729,30 @@ static bool weather_chance(const weather_data_t *wd, int *pct) {
     return true;
 }
 
+/** True when the provider condition text describes active precipitation. */
+static bool condition_is_wet(const char *cond) {
+    if (!cond || !cond[0]) return false;
+    char up[32];
+    size_t n = 0;
+    for (; cond[n] && n < sizeof(up) - 1; n++) {
+        up[n] = (char)toupper((unsigned char)cond[n]);
+    }
+    up[n] = '\0';
+    return strstr(up, "RAIN") || strstr(up, "DRIZZLE") ||
+           strstr(up, "SHOWER") || strstr(up, "THUNDER") ||
+           strstr(up, "SNOW");
+}
+
 /** Point/recolour the shared wind arrow; hide it when the reading is blank. */
 static void update_wind_arrow(const weather_data_t *wd, bool red_night) {
     if (!wind_arrow) return;
     if (wd->wind_dir[0] == '-' || wd->wind_speed <= 0.0f) {
-        lv_obj_add_flag(wind_arrow, LV_OBJ_FLAG_HIDDEN);
+        if (wind_arrow_in_flow) {
+            lv_obj_remove_flag(wind_arrow, LV_OBJ_FLAG_HIDDEN);
+            lv_line_set_points(wind_arrow, wind_zero_pts, 2);
+        } else {
+            lv_obj_add_flag(wind_arrow, LV_OBJ_FLAG_HIDDEN);
+        }
         return;
     }
     lv_obj_remove_flag(wind_arrow, LV_OBJ_FLAG_HIDDEN);
@@ -2696,9 +2779,9 @@ static void update_chance(const weather_data_t *wd, bool red_night) {
 }
 
 /**
- * Fill the Classic precipitation strip from the latest sample: bar heights
- * scaled to today's peak, 3-hourly labels and a 15-minute nowcast caption.
- * Hides the row when the provider has no precipitation data.
+ * Fill the Classic low/high range bar from the latest sample: low/high
+ * labels and a 10 px accent marker in a 3 px background ring on a 122 px
+ * track. Hides the row when weather data is unavailable.
  */
 static void update_range_row(const weather_data_t *wd, bool red_night) {
     if (!range_row) return;
@@ -2730,42 +2813,39 @@ static void update_range_row(const weather_data_t *wd, bool red_night) {
     if (frac < 0.0f) frac = 0.0f;
     if (frac > 1.0f) frac = 1.0f;
 
-    /* The dot is the current temperature. The gold tint is the next-hour
-     * forecast, so its offset from the dot shows the temperature tendency. */
-    float next = (wd->hourly_valid && COMBO_BARS > 1)
-                     ? wd->hourly_temps[1] : cur;
-    float nfrac = (next - lo) / range;
-    if (nfrac < 0.0f) nfrac = 0.0f;
-    if (nfrac > 1.0f) nfrac = 1.0f;
-
-    int centre = 4 + (int)(frac * 88.0f + 0.5f);
-    int ncentre = 4 + (int)(nfrac * 88.0f + 0.5f);
-    if (range_pill) lv_obj_set_pos(range_pill, ncentre - 11, 3);
-    if (range_dot)  lv_obj_set_pos(range_dot, centre - 4, 4);
+    /* 16 px marker (10 px dot + 3 px ring); centre travels 8..114 px. */
+    int centre = 8 + (int)(frac * 106.0f + 0.5f);
+    if (range_dot) lv_obj_set_pos(range_dot, centre - 8, 0);
 
     update_chance(wd, red_night);
 
-    uint32_t sec = red_night ? 0xC08080 : CLK_SECONDARY;
-    if (range_low) lv_obj_set_style_text_color(range_low, lv_color_hex(sec), 0);
-    if (range_high) lv_obj_set_style_text_color(range_high, lv_color_hex(sec), 0);
+    if (range_low) {
+        lv_obj_set_style_text_color(range_low,
+            lv_color_hex(red_night ? 0xC08080 : CLK_DIM), 0);
+    }
+    if (range_high) {
+        lv_obj_set_style_text_color(range_high,
+            lv_color_hex(red_night ? 0xC08080 : CLK_SECONDARY), 0);
+    }
     if (range_line) {
         lv_obj_set_style_bg_color(range_line,
-            lv_color_hex(red_night ? 0x3A1A1A : CLK_RULE), 0);
-    }
-    if (range_pill) {
-        lv_obj_set_style_bg_color(range_pill,
-            lv_color_hex(red_night ? 0x900000 : CLK_ACCENT), 0);
+            lv_color_hex(red_night ? 0x3A1A1A : CLK_RANGE_TRACK), 0);
     }
     if (range_dot) {
         lv_obj_set_style_bg_color(range_dot,
-            lv_color_hex(red_night ? 0xD0A0A0 : CLK_PRIMARY), 0);
+            lv_color_hex(red_night ? 0xD0A0A0 : CLK_ACCENT), 0);
+        lv_obj_set_style_border_color(range_dot,
+            lv_color_hex(red_night
+                             ? (current_theme ? current_theme->bg_main : 0x000000)
+                             : CLK_BG), 0);
     }
 }
 
 /**
  * Fill the combined chart from the rolling 12-hour window. Temperature bars
- * always exist; the translucent rain overlay is present only when the window
- * has rain, so dry days leave a clean temperature chart.
+ * always exist; the wider translucent rain overlay is present only when the
+ * window has rain, so dry days leave a clean temperature chart. The current
+ * hour is the warm accent bar; remaining bars use cool/cold relative bands.
  */
 static void update_weather_combo(const weather_data_t *wd, bool red_night) {
     if (!combo_row) return;
@@ -2795,7 +2875,8 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
         if (wd->hourly_temps[i] < tmin) tmin = wd->hourly_temps[i];
         if (wd->hourly_temps[i] > tmax) tmax = wd->hourly_temps[i];
     }
-    if (tmax - tmin < 1.0f) tmax = tmin + 1.0f;
+    float t_range = tmax - tmin;
+    if (t_range < 1.0f) t_range = 1.0f;
 
     if (combo_baseline) {
         lv_obj_set_style_bg_color(combo_baseline,
@@ -2803,81 +2884,72 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
     }
 
     if (combo_caption) {
-        const char *unit = last_is_metric ? "TEMP \xc2\xb0" "C"
-                                          : "TEMP \xc2\xb0" "F";
-        char cap[40];
+        const char *unit = last_is_metric ? "\xc2\xb0" "C"
+                                          : "\xc2\xb0" "F";
+        char cap[56];
         if (any_amount) {
-            snprintf(cap, sizeof(cap), "%s / PRECIP mm/h", unit);
+            snprintf(cap, sizeof(cap),
+                     "NEXT %d HOURS \xc2\xb7 %s / mm/h", COMBO_BARS, unit);
         } else if (any_rain) {
-            snprintf(cap, sizeof(cap), "%s / RAIN CHANCE", unit);
+            snprintf(cap, sizeof(cap),
+                     "NEXT %d HOURS \xc2\xb7 %s / RAIN CHANCE",
+                     COMBO_BARS, unit);
         } else {
-            snprintf(cap, sizeof(cap), "%s", unit);
+            snprintf(cap, sizeof(cap), "NEXT %d HOURS \xc2\xb7 %s",
+                     COMBO_BARS, unit);
         }
         lv_label_set_text(combo_caption, cap);
         lv_obj_set_style_text_color(combo_caption,
-            lv_color_hex(red_night ? 0x9A7A7A : CLK_DIM), 0);
-    }
-    if (combo_leg_rain) {
-        if (any_rain) lv_obj_remove_flag(combo_leg_rain, LV_OBJ_FLAG_HIDDEN);
-        else          lv_obj_add_flag(combo_leg_rain, LV_OBJ_FLAG_HIDDEN);
-    }
-    if (combo_leg_temp_sample) {
-        lv_obj_set_style_bg_color(combo_leg_temp_sample,
-            lv_color_hex(red_night ? 0x500000 : CLK_BAR_COOL), 0);
-    }
-    if (combo_leg_temp_lbl) {
-        lv_obj_set_style_text_color(combo_leg_temp_lbl,
-            lv_color_hex(red_night ? 0x9A7A7A : CLK_DIM), 0);
-    }
-    if (combo_leg_rain_lbl) {
-        lv_obj_set_style_text_color(combo_leg_rain_lbl,
-            lv_color_hex(red_night ? 0x9A7A7A : CLK_DIM), 0);
-    }
-    if (combo_leg_rain_base) {
-        lv_obj_set_style_bg_color(combo_leg_rain_base,
-            lv_color_hex(red_night ? 0x500000 : CLK_BAR_COOL), 0);
-    }
-    if (combo_leg_rain_core) {
-        lv_obj_set_style_bg_color(combo_leg_rain_core,
-            lv_color_hex(red_night ? 0x700000 : 0x5A8CB4), 0);
+            lv_color_hex(red_night ? current_theme->label_color
+                                   : CLK_TERTIARY), 0);
     }
 
+    const int temp_lbl_h = COMBO_TEMP_LBL_H;
     for (int i = 0; i < COMBO_BARS; i++) {
         float t = wd->hourly_temps[i];
+        float frac = (t - tmin) / t_range;
+        if (frac < 0.0f) frac = 0.0f;
+        if (frac > 1.0f) frac = 1.0f;
         float temp_f = to_fahrenheit(t, last_is_metric);
         bool cur = (i == 0);
-        uint32_t tcol = bar_color_for_temp(temp_f, red_night);
-        if (cur) tcol = deepen_color(tcol, 82);
 
-        int th = 10 + (int)(((t - tmin) / (tmax - tmin)) * 34.0f + 0.5f);
-        if (th < 10) th = 10;
-        if (th > 44) th = 44;
-        int ty = 56 - th;
+        uint32_t tcol;
+        if (red_night) {
+            tcol = bar_color_for_temp(temp_f, true);
+            if (cur) tcol = deepen_color(tcol, 82);
+        } else if (cur) {
+            tcol = CLK_ACCENT;
+        } else {
+            tcol = (frac >= 0.5f) ? CLK_BAR_COOL : CLK_BAR_COLD;
+        }
+
+        int th = 30 + (int)(frac * 36.0f + 0.5f);
+        if (th < 30) th = 30;
+        if (th > 66) th = 66;
+        int ty = COMBO_BASELINE_Y - th;
 
         if (combo_temp_top[i]) {
             lv_obj_set_pos(combo_temp_top[i], 0, ty);
             lv_obj_set_height(combo_temp_top[i], th);
-            lv_obj_set_style_bg_color(combo_temp_top[i], lv_color_hex(tcol), 0);
+            lv_obj_set_style_bg_color(combo_temp_top[i],
+                                      lv_color_hex(tcol), 0);
         }
         if (combo_temp_body[i]) {
             int bh = th - 3;
             if (bh < 1) bh = 1;
             lv_obj_set_pos(combo_temp_body[i], 0, ty + 3);
             lv_obj_set_height(combo_temp_body[i], bh);
-            lv_obj_set_style_bg_color(combo_temp_body[i], lv_color_hex(tcol), 0);
+            lv_obj_set_style_bg_color(combo_temp_body[i],
+                                      lv_color_hex(tcol), 0);
         }
-        if (combo_temp_cap[i]) {
-            if (cur) {
-                lv_obj_set_pos(combo_temp_cap[i], 2, ty);
-                lv_obj_set_style_bg_color(combo_temp_cap[i],
-                    lv_color_hex(red_night ? 0xE0A0A0 : CLK_PRIMARY), 0);
-                lv_obj_remove_flag(combo_temp_cap[i], LV_OBJ_FLAG_HIDDEN);
-                /* The rain overlay is created after the cap; keep the cream
-                 * current-hour mark above it even when rain is taller. */
-                lv_obj_move_foreground(combo_temp_cap[i]);
-            } else {
-                lv_obj_add_flag(combo_temp_cap[i], LV_OBJ_FLAG_HIDDEN);
-            }
+        if (combo_temp_lbl[i]) {
+            char tb[16];
+            snprintf(tb, sizeof(tb), "%.0f\xc2\xb0", t);
+            lv_label_set_text(combo_temp_lbl[i], tb);
+            lv_obj_set_pos(combo_temp_lbl[i], 0, ty - 5 - temp_lbl_h);
+            lv_obj_set_style_text_color(combo_temp_lbl[i],
+                lv_color_hex(red_night ? current_theme->label_color
+                                       : CLK_TERTIARY), 0);
         }
 
         float rp = wd->hourly_precip[i];
@@ -2887,20 +2959,20 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
             bool chance_only = (rp < 0.1f);
             int rh;
             if (!chance_only) {
-                rh = 4 + (int)((rp / pmax) * 48.0f + 0.5f);
+                rh = 4 + (int)((rp / pmax) * 54.0f + 0.5f);
                 if (rh < 2) rh = 2;
-                if (rh > 52) rh = 52;
+                if (rh > 58) rh = 58;
             } else {
-                /* Stub height carries the probability (3 px at ~0%, 12 px
-                 * at 100%) since the amount is zero for these hours. */
+                /* Stub height carries the probability (3 px at ~0%,
+                 * 12 px at 100%) since the amount is zero for these hours. */
                 rh = 3 + (int)((rprob / 100.0f) * 9.0f + 0.5f);
             }
             uint32_t rcol = red_night ? (cur ? 0x700000 : 0x500000)
-                                      : (cur ? 0x3A80B6 : 0x5A8CB4);
+                                      : (cur ? CLK_RAIN_NOW : CLK_RAIN);
             lv_opa_t ropa = chance_only ? LV_OPA_50
                                         : (cur ? LV_OPA_90 : LV_OPA_70);
             if (combo_rain_top[i]) {
-                lv_obj_set_pos(combo_rain_top[i], 6, 56 - rh);
+                lv_obj_set_pos(combo_rain_top[i], 6, COMBO_BASELINE_Y - rh);
                 lv_obj_set_height(combo_rain_top[i], rh);
                 lv_obj_set_style_bg_color(combo_rain_top[i],
                                           lv_color_hex(rcol), 0);
@@ -2910,7 +2982,8 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
             if (combo_rain_body[i]) {
                 int bh = rh - 2;
                 if (bh < 1) bh = 1;
-                lv_obj_set_pos(combo_rain_body[i], 6, 56 - rh + 2);
+                lv_obj_set_pos(combo_rain_body[i], 6,
+                               COMBO_BASELINE_Y - rh + 2);
                 lv_obj_set_height(combo_rain_body[i], bh);
                 lv_obj_set_style_bg_color(combo_rain_body[i],
                                           lv_color_hex(rcol), 0);
@@ -2918,17 +2991,19 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
                 lv_obj_remove_flag(combo_rain_body[i], LV_OBJ_FLAG_HIDDEN);
             }
         } else {
-            if (combo_rain_top[i])  lv_obj_add_flag(combo_rain_top[i], LV_OBJ_FLAG_HIDDEN);
-            if (combo_rain_body[i]) lv_obj_add_flag(combo_rain_body[i], LV_OBJ_FLAG_HIDDEN);
+            if (combo_rain_top[i])
+                lv_obj_add_flag(combo_rain_top[i], LV_OBJ_FLAG_HIDDEN);
+            if (combo_rain_body[i])
+                lv_obj_add_flag(combo_rain_body[i], LV_OBJ_FLAG_HIDDEN);
         }
 
         if (combo_hour_lbl[i]) {
-            char lb[4] = "";
-            if ((i % 3) == 0) snprintf(lb, sizeof(lb), "%02d", wd->hourly_hours[i]);
+            char lb[4];
+            snprintf(lb, sizeof(lb), "%02d", wd->hourly_hours[i]);
             lv_label_set_text(combo_hour_lbl[i], lb);
             lv_obj_set_style_text_color(combo_hour_lbl[i],
-                lv_color_hex(cur ? (red_night ? 0xE0A0A0 : CLK_PRIMARY)
-                                 : (red_night ? 0x6A6458 : CLK_BAR_LABEL)), 0);
+                lv_color_hex(red_night ? current_theme->label_color
+                                       : CLK_BAR_LABEL), 0);
         }
     }
 
@@ -2936,10 +3011,16 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
         /* Only Open-Meteo has minute-scale data. OWM/WU forecast steps are
          * 1-3 h, so a "next 60 min" claim there would be invented. */
         if (!wd->nowcast_valid) {
-            lv_obj_add_flag(combo_nowcast, LV_OBJ_FLAG_HIDDEN);
+            if (combo_nowcast_row)
+                lv_obj_add_flag(combo_nowcast_row, LV_OBJ_FLAG_HIDDEN);
+            else
+                lv_obj_add_flag(combo_nowcast, LV_OBJ_FLAG_HIDDEN);
             return;
         }
-        lv_obj_remove_flag(combo_nowcast, LV_OBJ_FLAG_HIDDEN);
+        if (combo_nowcast_row)
+            lv_obj_remove_flag(combo_nowcast_row, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_remove_flag(combo_nowcast, LV_OBJ_FLAG_HIDDEN);
         char nb[40];
         bool rain_now = (wd->rain_eta_min >= 0);
         if (wd->rain_eta_min == 0) {
@@ -2954,8 +3035,21 @@ static void update_weather_combo(const weather_data_t *wd, bool red_night) {
             snprintf(nb, sizeof(nb), "DRY NEXT 60 MIN");
         }
         lv_label_set_text(combo_nowcast, nb);
+        uint32_t text_col;
+        uint32_t dot_col;
+        if (rain_now) {
+            text_col = red_night ? 0xB05050 : CLK_RAIN;
+            dot_col  = red_night ? 0xB05050 : CLK_RAIN;
+        } else {
+            text_col = red_night ? current_theme->label_color : CLK_TERTIARY;
+            dot_col  = red_night ? current_theme->label_color : CLK_BAR_COOL;
+        }
         lv_obj_set_style_text_color(combo_nowcast,
-            lv_color_hex(rain_now ? (red_night ? 0xB05050 : 0x5A8CB4) : CLK_DIM), 0);
+            lv_color_hex(text_col), 0);
+        if (combo_nowcast_dot) {
+            lv_obj_set_style_bg_color(combo_nowcast_dot,
+                lv_color_hex(dot_col), 0);
+        }
     }
 }
 
@@ -2970,6 +3064,9 @@ static void reset_widget_ptrs(void) {
     lbl_temp = lbl_deg = lbl_cond = lbl_hilo = NULL;
     lbl_time = lbl_ampm = NULL;
     lbl_humid_val = lbl_dew_val = lbl_wind_val = NULL;
+    lbl_humid_cap = lbl_dew_cap = NULL;
+    lbl_humid_unit = lbl_dew_unit = NULL;
+    cond_dot = NULL;
     wind_arrow = NULL;
     lbl_wind_cap = NULL;
     wind_arrow_size = 14;
@@ -2977,11 +3074,15 @@ static void reset_widget_ptrs(void) {
     wind_arrow_dy   = 2;
     wind_arrow_day  = CLK_SECONDARY;
     wind_arrow_right = false;
+    wind_arrow_in_flow = false;
+    wind_arrow_compass = false;
     chance_day_color = 0x5A8CB4;
     forecast_row = NULL;
     range_row = range_chance = range_low = range_high = NULL;
-    range_track = range_line = range_pill = range_dot = NULL;
-    combo_row = combo_caption = combo_nowcast = combo_legend = combo_bars = NULL;
+    range_track = range_line = range_dot = NULL;
+    combo_row = combo_caption = combo_nowcast = NULL;
+    combo_nowcast_row = combo_nowcast_dot = NULL;
+    combo_legend = combo_bars = NULL;
     combo_baseline = NULL;
     combo_leg_rain = combo_leg_temp_sample = combo_leg_temp_lbl = NULL;
     combo_leg_rain_lbl = combo_leg_rain_base = combo_leg_rain_core = NULL;
@@ -2989,6 +3090,7 @@ static void reset_widget_ptrs(void) {
         combo_temp_top[i] = combo_temp_body[i] = combo_temp_cap[i] = NULL;
         combo_rain_top[i] = combo_rain_body[i] = NULL;
         combo_hour_lbl[i] = NULL;
+        combo_temp_lbl[i] = NULL;
     }
     for (int i = 0; i < FORECAST_BARS; i++) {
         forecast_bars[i] = NULL;
@@ -3185,11 +3287,7 @@ void clock_page_update(void) {
             lv_obj_add_flag(lbl_ampm, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_remove_flag(lbl_ampm, LV_OBJ_FLAG_HIDDEN);
-            if (s_layout == 0) {
-                lv_label_set_text(lbl_ampm, tm_now.tm_hour < 12 ? "A M" : "P M");
-            } else {
-                lv_label_set_text(lbl_ampm, tm_now.tm_hour < 12 ? "AM" : "PM");
-            }
+            lv_label_set_text(lbl_ampm, tm_now.tm_hour < 12 ? "AM" : "PM");
         }
     }
 
@@ -3321,6 +3419,7 @@ void clock_page_update(void) {
             lv_label_set_text(lbl_cond, (s_layout == 2) ? "" : "--");
         }
         if (lbl_cond_big) lv_label_set_text(lbl_cond_big, "--");
+        if (cond_dot) lv_obj_add_flag(cond_dot, LV_OBJ_FLAG_HIDDEN);
         if (console_range) lv_label_set_text(console_range, "RANGE --");
         set_hilo_text(&wd, red_night);
         if (lbl_humid_val) lv_label_set_text(lbl_humid_val, "--");
@@ -3455,6 +3554,17 @@ void clock_page_update(void) {
             }
         }
     }
+    if (cond_dot) {
+        bool wet = condition_is_wet(cond_upper) ||
+                   (wd.nowcast_valid && wd.rain_eta_min == 0) ||
+                   (wd.nowcast_valid && wd.precip_now >= 0.1f);
+        lv_obj_remove_flag(cond_dot, LV_OBJ_FLAG_HIDDEN);
+        uint32_t dc = red_night
+                          ? (current_theme ? current_theme->text_color : 0xFF0000)
+                          : (wet ? CLK_RAIN : CLK_ACCENT);
+        lv_obj_set_style_bg_color(cond_dot, lv_color_hex(dc), 0);
+    }
+
     if (lbl_cond_big) {
         /* Console SKY cell: first word of the condition */
         char word[16];
@@ -3499,6 +3609,31 @@ void clock_page_update(void) {
                          wd.wind_speed, last_is_metric ? "km/h" : "mph");
                 lv_label_set_text(lbl_wind_val, sbuf);
             }
+        }
+        update_wind_arrow(&wd, red_night);
+    } else if (s_layout == 0) {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "%.0f", wd.humidity);
+        if (lbl_humid_val) lv_label_set_text(lbl_humid_val, buf);
+        snprintf(buf, sizeof(buf), "%.0f", wd.dew_point);
+        if (lbl_dew_val) lv_label_set_text(lbl_dew_val, buf);
+        if (lbl_humid_unit) lv_label_set_text(lbl_humid_unit, "%");
+        if (lbl_dew_unit) {
+            lv_label_set_text(lbl_dew_unit,
+                              last_is_metric ? "\xc2\xb0" "C" : "\xc2\xb0" "F");
+        }
+        if (lbl_wind_val) {
+            if (wd.wind_dir[0] == '-' || wd.wind_speed <= 0.0f) {
+                lv_label_set_text(lbl_wind_val, "--");
+            } else {
+                snprintf(buf, sizeof(buf), "%s %.0f", wd.wind_dir,
+                         wd.wind_speed);
+                lv_label_set_text(lbl_wind_val, buf);
+            }
+        }
+        if (lbl_wind_cap) {
+            lv_label_set_text(lbl_wind_cap,
+                last_is_metric ? "WIND \xc2\xb7 KM/H" : "WIND \xc2\xb7 MPH");
         }
         update_wind_arrow(&wd, red_night);
     } else {
@@ -3654,16 +3789,24 @@ void clock_page_apply_theme(void) {
     /* Background */
     lv_obj_set_style_bg_color(clock_root, lv_color_hex(p.bg), 0);
 
-    /* Date labels. Console prints the date in primary ink; the Broadside
-     * dateline alternates emphasis (day/mday primary, month/year gray). */
-    set_label_color(lbl_day,  (s_layout == 2) ? p.primary : p.tertiary);
-    set_label_color(lbl_date, (s_layout == 1) ? p.primary : p.tertiary);
+    /* Date labels. Classic uses the V4 hierarchy (accent weekday, cream
+     * date, quiet year). Console prints the date in primary ink; the
+     * Broadside dateline alternates emphasis. */
+    if (s_layout == 0) {
+        set_label_color(lbl_day, p.accent);
+        set_label_color(lbl_date, p.primary);
+        set_label_color(lbl_year, p.tertiary);
+    } else {
+        set_label_color(lbl_day,  (s_layout == 2) ? p.primary : p.tertiary);
+        set_label_color(lbl_date, (s_layout == 1) ? p.primary : p.tertiary);
+        set_label_color(lbl_year, p.tertiary);
+    }
     set_label_color(lbl_mday, p.primary);
-    set_label_color(lbl_year, p.tertiary);
 
     /* Weather header */
     set_label_color(lbl_temp, p.primary);
-    set_label_color(lbl_deg,  p.primary);
+    if (s_layout == 0) set_label_color(lbl_deg, p.accent);
+    else               set_label_color(lbl_deg, p.primary);
     if (s_layout == 1) {
         set_label_color(lbl_cond, p.dim);         /* console grid sub line */
     } else if (s_layout == 5 || s_layout == 6) {
@@ -3678,7 +3821,8 @@ void clock_page_apply_theme(void) {
 
     /* Time */
     set_label_color(lbl_time, (s_layout == 1) ? p.accent : p.primary);
-    if (s_layout == 1 || s_layout == 2 || s_layout == 5 || s_layout == 6) {
+    if (s_layout == 0 || s_layout == 1 || s_layout == 2 ||
+        s_layout == 5 || s_layout == 6) {
         set_label_color(lbl_ampm, p.accent);
     } else if (s_layout == 3) {
         set_label_color(lbl_ampm, p.primary);
@@ -3688,35 +3832,46 @@ void clock_page_apply_theme(void) {
         set_label_color(lbl_ampm, p.dim);
     }
 
-    /* Stats values (secondary). Their caption labels are siblings created
-     * inline; recolor those too via the parent containers. */
-    set_label_color(lbl_humid_val, p.secondary);
-    set_label_color(lbl_dew_val,   p.secondary);
-    set_label_color(lbl_wind_val,  p.secondary);
-    if (wind_arrow) {
-        lv_obj_set_style_line_color(wind_arrow,
-            lv_color_hex(red_night ? 0xC08080 : CLK_SECONDARY), 0);
-    }
-    if (lbl_wind_cap) {
-        lv_obj_set_style_text_color(lbl_wind_cap,
-            lv_color_hex(red_night ? 0x9A7A7A : CLK_DIM), 0);
-    }
-
-    /* Stat caption labels: the sibling children of each value's parent. */
-    lv_obj_t *val_labels[3] = {
-        lbl_humid_val, lbl_dew_val, lbl_wind_val
-    };
-    for (int i = 0; i < 3; i++) {
-        if (!val_labels[i]) continue;
-        lv_obj_t *col = lv_obj_get_parent(val_labels[i]);
-        if (!col) continue;
-        uint32_t child_cnt = lv_obj_get_child_count(col);
-        for (uint32_t c = 0; c < child_cnt; c++) {
-            lv_obj_t *child = lv_obj_get_child(col, c);
-            if (child && child != val_labels[i]) {
-                set_label_color(child, p.dim);
+    /* Stats values + captions. Classic has explicit caption/unit handles;
+     * the other layouts keep their inline caption sibling scan. */
+    if (s_layout == 0) {
+        set_label_color(lbl_humid_val, p.primary);
+        set_label_color(lbl_dew_val,   p.primary);
+        set_label_color(lbl_wind_val,  p.primary);
+        set_label_color(lbl_humid_cap, p.tertiary);
+        set_label_color(lbl_dew_cap,   p.tertiary);
+        set_label_color(lbl_wind_cap,  p.tertiary);
+        set_label_color(lbl_humid_unit, p.dim);
+        set_label_color(lbl_dew_unit,   p.dim);
+    } else {
+        set_label_color(lbl_humid_val, p.secondary);
+        set_label_color(lbl_dew_val,   p.secondary);
+        set_label_color(lbl_wind_val,  p.secondary);
+        if (lbl_wind_cap) {
+            lv_obj_set_style_text_color(lbl_wind_cap,
+                lv_color_hex(red_night ? 0x9A7A7A : CLK_DIM), 0);
+        }
+        lv_obj_t *val_labels[3] = {
+            lbl_humid_val, lbl_dew_val, lbl_wind_val
+        };
+        for (int i = 0; i < 3; i++) {
+            if (!val_labels[i]) continue;
+            lv_obj_t *col = lv_obj_get_parent(val_labels[i]);
+            if (!col) continue;
+            uint32_t child_cnt = lv_obj_get_child_count(col);
+            for (uint32_t c = 0; c < child_cnt; c++) {
+                lv_obj_t *child = lv_obj_get_child(col, c);
+                if (child && child != val_labels[i]) {
+                    set_label_color(child, p.dim);
+                }
             }
         }
+    }
+    if (wind_arrow) {
+        uint32_t arrow_col = red_night ? 0xC08080
+                             : (s_layout == 0 ? p.accent : CLK_SECONDARY);
+        lv_obj_set_style_line_color(wind_arrow,
+            lv_color_hex(arrow_col), 0);
     }
 
     /* Horizontal rules */
@@ -3937,6 +4092,19 @@ void clock_page_apply_theme(void) {
      * present they stay hidden, so the placeholder color is harmless. */
     weather_data_t wd;
     weather_client_get_data(&wd);
+    if (cond_dot) {
+        if (!wd.valid) {
+            lv_obj_add_flag(cond_dot, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            bool wet = condition_is_wet(wd.condition) ||
+                       (wd.nowcast_valid && wd.rain_eta_min == 0) ||
+                       (wd.nowcast_valid && wd.precip_now >= 0.1f);
+            lv_obj_remove_flag(cond_dot, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_color(cond_dot,
+                lv_color_hex(red_night ? p.accent
+                                       : (wet ? CLK_RAIN : CLK_ACCENT)), 0);
+        }
+    }
     if (wd.valid) {
         if (s_layout == 0) {
             for (int i = 0; i < FORECAST_BARS; i++) {
