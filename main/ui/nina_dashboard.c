@@ -310,6 +310,8 @@ static lv_obj_t *main_cont = NULL;
 #define SWIPE_PREVIEW_IN_MS     130
 #define SWIPE_PREVIEW_OUT_MS    150
 #define SWIPE_PREVIEW_RISE_PX   26
+/* Force prompt frames while the dock animates (the project default cadence). */
+#define SWIPE_PREVIEW_REFR_PERIOD_MS 25
 
 typedef struct {
     page_ref_t ref;
@@ -1437,6 +1439,19 @@ static void create_page_indicator(lv_obj_t *parent) {
 
 /* ── Swipe preview overlay ───────────────────────────────────────────── */
 
+/* Keep the display refresh timer at the active cadence during the brief
+ * preview animation. Some screens may otherwise leave it on a slow idle
+ * period, which makes the dock and its fade/rise animation appear frozen. */
+static void swipe_preview_boost_refresh(void)
+{
+    lv_display_t *disp = lv_display_get_default();
+    if (!disp) return;
+    lv_timer_t *rt = lv_display_get_refr_timer(disp);
+    if (!rt) return;
+    lv_timer_set_period(rt, SWIPE_PREVIEW_REFR_PERIOD_MS);
+    lv_timer_resume(rt);
+}
+
 static void swipe_preview_opa_cb(void *var, int32_t v)
 {
     lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
@@ -1468,6 +1483,7 @@ static void swipe_preview_timer_cb(lv_timer_t *t)
     if (!swipe_preview_panel || !swipe_preview_layer) return;
     if (lv_obj_has_flag(swipe_preview_layer, LV_OBJ_FLAG_HIDDEN)) return;
 
+    swipe_preview_boost_refresh();
     lv_anim_delete(swipe_preview_panel, NULL);
     lv_anim_t a;
     lv_anim_init(&a);
@@ -1506,52 +1522,10 @@ static uint32_t dash_ink_on(uint32_t c)
     return lum >= 140 ? 0x111827 : 0xF7F9FD;
 }
 
-static lv_obj_t *swipe_preview_rect(lv_obj_t *parent, int x, int y, int w, int h,
-                                    int r, uint32_t color, lv_opa_t opa)
-{
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_remove_style_all(o);
-    lv_obj_set_size(o, w, h);
-    lv_obj_set_pos(o, x, y);
-    lv_obj_set_style_radius(o, r, 0);
-    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_opa(o, opa, 0);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    return o;
-}
-
-/* Scaled rect on the 102 x 78 thumbnail design grid. */
-static lv_obj_t *swipe_preview_thumb_rect(lv_obj_t *p, int tw, int th,
-                                          int x, int y, int w, int h, int r,
-                                          uint32_t color, lv_opa_t opa)
-{
-    int sx = (x * tw + 50) / 102;
-    int sy = (y * th + 39) / 78;
-    int sw = (w * tw + 51) / 102;
-    int sh = (h * th + 39) / 78;
-    if (sw < 1) sw = 1;
-    if (sh < 1) sh = 1;
-    int sr;
-    if (r == LV_RADIUS_CIRCLE) {
-        sr = LV_RADIUS_CIRCLE;
-    } else {
-        sr = (r * tw + 51) / 102;
-        if (sr < 1) sr = 1;
-    }
-    return swipe_preview_rect(p, sx, sy, sw, sh, sr, color, opa);
-}
-
-/* Flat bordered thumbnail tile. */
-static lv_obj_t *swipe_preview_thumb_tile(lv_obj_t *p, int tw, int th,
-                                          int x, int y, int w, int h, int r,
-                                          uint32_t fill, uint32_t border)
-{
-    lv_obj_t *o = swipe_preview_thumb_rect(p, tw, th, x, y, w, h, r, fill, LV_OPA_COVER);
-    lv_obj_set_style_border_width(o, 1, 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(border), 0);
-    lv_obj_set_style_border_opa(o, LV_OPA_COVER, 0);
-    return o;
-}
+/* ── Thumbnail drawing ─────────────────────────────────────────────────
+ * Each miniature is painted in one custom-draw pass from the 102 x 78 design
+ * grid. Using a single widget per thumbnail (plus the live clock label) keeps
+ * the dock rebuild fast and avoids dozens of child objects per swipe. */
 
 /* Clock palette mapped through Red Night luminance before brightness. */
 static uint32_t swipe_preview_clock_col(uint32_t c)
@@ -1587,35 +1561,58 @@ static uint32_t swipe_preview_thumb_border(page_ref_t ref, bool selected)
     return dim;
 }
 
-/* Home Assistant emblem: flat house + antenna-node glyph (inspired by the
- * Home Assistant logomark), drawn straight into the thumbnail layer with the
- * two opaque colours used by the hero tile. Coordinates are in screen space,
- * matching lv_obj_get_coords() on the emblem host. */
-static void swipe_preview_ha_emblem_cb(lv_event_t *e)
+static void swipe_thumb_rect(lv_layer_t *layer, int ox, int oy, int iw, int ih,
+                             int x, int y, int w, int h, int r, uint32_t color,
+                             int border_w, uint32_t border_color)
 {
-    lv_layer_t *layer = lv_event_get_layer(e);
-    lv_obj_t *obj = lv_event_get_target_obj(e);
-    if (!layer || !obj || !current_theme) return;
+    int sx = ox + (x * iw + 50) / 102;
+    int sy = oy + (y * ih + 39) / 78;
+    int sw = (w * iw + 51) / 102;
+    int sh = (h * ih + 39) / 78;
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+    int sr;
+    if (r == LV_RADIUS_CIRCLE) {
+        sr = LV_RADIUS_CIRCLE;
+    } else {
+        sr = (r * iw + 51) / 102;
+        if (sr < 1) sr = 1;
+    }
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = lv_color_hex(color);
+    d.bg_opa = LV_OPA_COVER;
+    d.radius = sr;
+    if (border_w > 0) {
+        d.border_width = border_w;
+        d.border_color = lv_color_hex(border_color);
+        d.border_opa = LV_OPA_COVER;
+        d.border_side = LV_BORDER_SIDE_FULL;
+    }
+    lv_area_t a = { sx, sy, sx + sw - 1, sy + sh - 1 };
+    lv_draw_rect(layer, &d, &a);
+}
 
-    lv_area_t a;
-    lv_obj_get_coords(obj, &a);
-    int w = (int)(a.x2 - a.x1 + 1);
-    int h = (int)(a.y2 - a.y1 + 1);
-    if (w < 4 || h < 4) return;
+static void swipe_thumb_tile(lv_layer_t *layer, int ox, int oy, int iw, int ih,
+                             int x, int y, int w, int h, int r,
+                             uint32_t fill, uint32_t border)
+{
+    swipe_thumb_rect(layer, ox, oy, iw, ih, x, y, w, h, r, fill, 1, border);
+}
 
-    uint32_t bg = dash_bright(current_theme->bg_main);
-    uint32_t hfr = dash_bright(current_theme->hfr_color);
-    uint32_t hi = dash_bright(current_theme->text_color);
-    uint32_t house = dash_mix_color(hfr, hi, 35);
-    uint32_t cut = dash_mix_color(bg, hfr, 32);
-
-    int cx = a.x1 + w / 2;
-    int body_x1 = a.x1 + (w * 4) / 100;
-    int body_x2 = a.x2 - (w * 4) / 100;
-    int eave_y = a.y1 + (h * 52) / 100;
-    int roof_y = a.y1 + (h * 6) / 100;
+/* Home Assistant emblem: flat house + antenna-node glyph (inspired by the
+ * Home Assistant logomark), drawn with the hero tile's two opaque colours. */
+static void swipe_thumb_ha_house(lv_layer_t *layer, int gx, int gy, int gw, int gh,
+                                 uint32_t house, uint32_t cut)
+{
+    if (gw < 4 || gh < 4) return;
+    int cx = gx + gw / 2;
+    int body_x1 = gx + (gw * 4) / 100;
+    int body_x2 = gx + gw - 1 - (gw * 4) / 100;
+    int eave_y = gy + (gh * 52) / 100;
+    int roof_y = gy + (gh * 6) / 100;
     int body_y1 = eave_y - 1;
-    int body_y2 = a.y2 - (h * 7) / 100;
+    int body_y2 = gy + gh - 1 - (gh * 7) / 100;
 
     lv_draw_triangle_dsc_t tri;
     lv_draw_triangle_dsc_init(&tri);
@@ -1630,22 +1627,21 @@ static void swipe_preview_ha_emblem_cb(lv_event_t *e)
     lv_draw_rect_dsc_init(&body);
     body.bg_color = lv_color_hex(house);
     body.bg_opa = LV_OPA_COVER;
-    int corner = (h * 12) / 100;
+    int corner = (gh * 12) / 100;
     if (corner < 1) corner = 1;
     body.radius = corner;
     lv_area_t body_area = { body_x1, body_y1, body_x2, body_y2 };
     lv_draw_rect(layer, &body, &body_area);
 
-    /* Antenna cutout: vertical stem, two branches, three nodes. */
-    int node_r = (w * 8) / 100;
+    int node_r = (gw * 8) / 100;
     if (node_r < 2) node_r = 2;
-    int stem_w = (w * 7) / 100;
+    int stem_w = (gw * 7) / 100;
     if (stem_w < 1) stem_w = 1;
-    int node_top_y = a.y1 + (h * 30) / 100;
-    int left_x = a.x1 + (w * 32) / 100;
-    int left_y = a.y1 + (h * 72) / 100;
-    int right_x = a.x1 + (w * 68) / 100;
-    int right_y = a.y1 + (h * 58) / 100;
+    int node_top_y = gy + (gh * 30) / 100;
+    int left_x = gx + (gw * 32) / 100;
+    int left_y = gy + (gh * 72) / 100;
+    int right_x = gx + (gw * 68) / 100;
+    int right_y = gy + (gh * 58) / 100;
 
     lv_draw_rect_dsc_t stem;
     lv_draw_rect_dsc_init(&stem);
@@ -1665,10 +1661,10 @@ static void swipe_preview_ha_emblem_cb(lv_event_t *e)
     ln.width = stem_w;
     ln.round_start = 1;
     ln.round_end = 1;
-    ln.p1 = (lv_point_precise_t){ cx, a.y1 + (h * 77) / 100 };
+    ln.p1 = (lv_point_precise_t){ cx, gy + (gh * 77) / 100 };
     ln.p2 = (lv_point_precise_t){ left_x, left_y };
     lv_draw_line(layer, &ln);
-    ln.p1 = (lv_point_precise_t){ cx, a.y1 + (h * 69) / 100 };
+    ln.p1 = (lv_point_precise_t){ cx, gy + (gh * 69) / 100 };
     ln.p2 = (lv_point_precise_t){ right_x, right_y };
     lv_draw_line(layer, &ln);
 
@@ -1686,11 +1682,20 @@ static void swipe_preview_ha_emblem_cb(lv_event_t *e)
     }
 }
 
-/* Small stylized miniature of each screen type, using the active theme. */
-static void swipe_preview_thumbnail(lv_obj_t *p, page_ref_t ref, int tw, int th)
+static void swipe_preview_thumb_draw_cb(lv_event_t *e)
 {
-    if (!current_theme) return;
-    lv_obj_set_layout(p, LV_LAYOUT_NONE);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_obj_t *obj = lv_event_get_target_obj(e);
+    page_ref_t ref = (page_ref_t)(intptr_t)lv_event_get_user_data(e);
+    if (!layer || !obj || !current_theme) return;
+
+    lv_area_t a;
+    lv_obj_get_coords(obj, &a);
+    int ox = (int)a.x1 + 1;
+    int oy = (int)a.y1 + 1;
+    int iw = (int)(a.x2 - a.x1 - 1);
+    int ih = (int)(a.y2 - a.y1 - 1);
+    if (iw < 4 || ih < 4) return;
 
     uint32_t c_bg  = dash_bright(current_theme->bg_main);
     uint32_t c_dim = dash_bright(current_theme->bento_border);
@@ -1711,17 +1716,18 @@ static void swipe_preview_thumbnail(lv_obj_t *p, page_ref_t ref, int tw, int th)
     switch (ref) {
         case PAGE_REF_SPOTIFY: {
             /* Green-tinted record tile + progress + one play control. */
-            swipe_preview_thumb_rect(p, tw, th, 10, 7, 82, 26, 7, c_green_tint, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 43, 12, 16, 16, LV_RADIUS_CIRCLE, c_green_deep, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 48, 17, 6, 6, LV_RADIUS_CIRCLE, c_green_bright, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 10, 42, 82, 2, 1, c_dim, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 10, 42, 30, 2, 1, c_hfr, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 10, 51, 46, 4, 2, c_hi, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 79, 49, 12, 12, LV_RADIUS_CIRCLE, c_hfr, LV_OPA_COVER);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 10, 7, 82, 26, 7, c_green_tint, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 43, 12, 16, 16, LV_RADIUS_CIRCLE, c_green_deep, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 48, 17, 6, 6, LV_RADIUS_CIRCLE, c_green_bright, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 10, 42, 82, 2, 1, c_dim, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 10, 42, 30, 2, 1, c_hfr, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 10, 51, 46, 4, 2, c_hi, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 79, 49, 12, 12, LV_RADIUS_CIRCLE, c_hfr, 0, 0);
             break;
         }
         case PAGE_REF_CLOCK: {
-            /* Warm Classic face: date/condition, live time, amber/cool/cold bars. */
+            /* Warm Classic face: date/condition, rule and amber/cool/cold bars.
+             * The live time is the single label child drawn over this pass. */
             uint32_t clk_primary = swipe_preview_clock_col(0xE8E2D4);
             uint32_t clk_tertiary = swipe_preview_clock_col(0xA39C8D);
             uint32_t clk_accent = swipe_preview_clock_col(0xC8824F);
@@ -1729,41 +1735,16 @@ static void swipe_preview_thumbnail(lv_obj_t *p, page_ref_t ref, int tw, int th)
             uint32_t clk_cold = swipe_preview_clock_col(0x4B6D7B);
             uint32_t clk_rule = swipe_preview_clock_col(0x2E2A25);
 
-            swipe_preview_thumb_rect(p, tw, th, 9, 6, 20, 3, 1, clk_tertiary, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 9, 11, 30, 4, 2, clk_primary, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 77, 7, 14, 3, 1, clk_tertiary, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 93, 7, 4, 4, LV_RADIUS_CIRCLE, clk_accent, LV_OPA_COVER);
-
-            time_t now = time(NULL);
-            struct tm tmv;
-            localtime_r(&now, &tmv);
-            char tbuf[12];
-            if (app_config_get()->weather_time_format == 1) {
-                snprintf(tbuf, sizeof(tbuf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-            } else {
-                int h = tmv.tm_hour % 12;
-                if (h == 0) h = 12;
-                snprintf(tbuf, sizeof(tbuf), "%d:%02d", h, tmv.tm_min);
-            }
-            lv_obj_t *tm = lv_label_create(p);
-            lv_label_set_text(tm, tbuf);
-            const lv_font_t *tmf = (tw >= 106) ? &lv_font_montserrat_24
-                                 : (tw >= 90)  ? &lv_font_montserrat_20
-                                               : &lv_font_montserrat_16;
-            lv_obj_set_style_text_font(tm, tmf, 0);
-            lv_obj_set_style_text_color(tm, lv_color_hex(clk_primary), 0);
-            lv_obj_set_style_text_align(tm, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_set_width(tm, tw);
-            lv_obj_set_pos(tm, 0, (17 * th) / 78);
-
-            swipe_preview_thumb_rect(p, tw, th, 9, 51, 84, 1, 1, clk_rule, LV_OPA_COVER);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 9, 6, 20, 3, 1, clk_tertiary, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 9, 11, 30, 4, 2, clk_primary, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 77, 7, 14, 3, 1, clk_tertiary, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 93, 7, 4, 4, LV_RADIUS_CIRCLE, clk_accent, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 9, 51, 84, 1, 1, clk_rule, 0, 0);
             static const int bar_h[10] = {12, 14, 13, 11, 10, 9, 8, 7, 6, 5};
             for (int i = 0; i < 10; i++) {
                 uint32_t bc = (i == 0) ? clk_accent : (i < 5) ? clk_cool : clk_cold;
-                int bx = 10 + i * 8;
-                int by = 72 - bar_h[i];
-                swipe_preview_thumb_rect(p, tw, th, bx, by, 5, bar_h[i],
-                                         (i >= 8) ? 2 : 1, bc, LV_OPA_COVER);
+                swipe_thumb_rect(layer, ox, oy, iw, ih, 10 + i * 8, 72 - bar_h[i],
+                                 5, bar_h[i], (i >= 8) ? 2 : 1, bc, 0, 0);
             }
             break;
         }
@@ -1771,49 +1752,50 @@ static void swipe_preview_thumbnail(lv_obj_t *p, page_ref_t ref, int tw, int th)
         case PAGE_REF_HA2:
         case PAGE_REF_HA3: {
             /* Hero house/antenna emblem tile + one toggle + one slider. */
-            swipe_preview_thumb_tile(p, tw, th, 8, 8, 47, 62, 9,
-                                     c_green_tint_strong, c_dim);
-            lv_obj_t *emblem = swipe_preview_thumb_rect(p, tw, th, 14, 22, 35, 34,
-                                                        0, c_bg, LV_OPA_TRANSP);
-            lv_obj_set_style_bg_opa(emblem, LV_OPA_TRANSP, 0);
-            lv_obj_add_event_cb(emblem, swipe_preview_ha_emblem_cb,
-                                LV_EVENT_DRAW_MAIN_END, NULL);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 8, 8, 47, 62, 9,
+                             c_green_tint_strong, c_dim);
+            int gx = ox + (14 * iw + 50) / 102;
+            int gy = oy + (22 * ih + 39) / 78;
+            int gw = (35 * iw + 51) / 102;
+            int gh = (34 * ih + 39) / 78;
+            swipe_thumb_ha_house(layer, gx, gy, gw, gh, c_green_bright, c_green_tint_strong);
 
-            swipe_preview_thumb_tile(p, tw, th, 60, 8, 34, 29, 8, c_raised, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 66, 17, 22, 11, LV_RADIUS_CIRCLE,
-                                     c_hfr, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 79, 19, 7, 7, LV_RADIUS_CIRCLE,
-                                     c_hi, LV_OPA_COVER);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 60, 8, 34, 29, 8, c_raised, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 66, 17, 22, 11, LV_RADIUS_CIRCLE,
+                             c_hfr, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 79, 19, 7, 7, LV_RADIUS_CIRCLE,
+                             c_hi, 0, 0);
 
-            swipe_preview_thumb_tile(p, tw, th, 60, 42, 34, 28, 8, c_raised, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 66, 54, 22, 4, 2, c_dim, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 66, 54, 14, 4, 2, c_hfr, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 77, 53, 6, 6, LV_RADIUS_CIRCLE,
-                                     c_hi, LV_OPA_COVER);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 60, 42, 34, 28, 8, c_raised, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 66, 54, 22, 4, 2, c_dim, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 66, 54, 14, 4, 2, c_hfr, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 77, 53, 6, 6, LV_RADIUS_CIRCLE,
+                             c_hi, 0, 0);
             break;
         }
         case PAGE_REF_SYSINFO: {
             /* Four calm info tiles: one solid metric bar each. */
-            swipe_preview_thumb_tile(p, tw, th, 6, 6, 43, 30, 5, c_panel, c_dim);
-            swipe_preview_thumb_tile(p, tw, th, 53, 6, 43, 30, 5, c_panel, c_dim);
-            swipe_preview_thumb_tile(p, tw, th, 6, 42, 43, 30, 5, c_panel, c_dim);
-            swipe_preview_thumb_tile(p, tw, th, 53, 42, 43, 30, 5, c_panel, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 17, 18, 22, 6, 3, c_hfr, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 61, 18, 28, 6, 3, c_acc, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 20, 54, 16, 6, 3, c_flt, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 63, 54, 24, 6, 3, c_mid, LV_OPA_COVER);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 6, 6, 43, 30, 5, c_panel, c_dim);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 53, 6, 43, 30, 5, c_panel, c_dim);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 6, 42, 43, 30, 5, c_panel, c_dim);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 53, 42, 43, 30, 5, c_panel, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 17, 18, 22, 6, 3, c_hfr, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 61, 18, 28, 6, 3, c_acc, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 20, 54, 16, 6, 3, c_flt, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 63, 54, 24, 6, 3, c_mid, 0, 0);
             break;
         }
         case PAGE_REF_JSON: {
             /* Header chip + three quiet status rows. */
-            swipe_preview_thumb_rect(p, tw, th, 7, 6, 28, 4, 2, c_mid, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 78, 6, 17, 4, 2, c_acc, LV_OPA_COVER);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 7, 6, 28, 4, 2, c_mid, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 78, 6, 17, 4, 2, c_acc, 0, 0);
             for (int r = 0; r < 3; r++) {
                 int y = 19 + r * 17;
-                swipe_preview_thumb_rect(p, tw, th, 7, y, 4, 4, LV_RADIUS_CIRCLE,
-                                         c_acc, LV_OPA_COVER);
-                swipe_preview_thumb_rect(p, tw, th, 16, y, 52 - (r == 1 ? 10 : 4),
-                                         4, 2, (r == 1) ? c_mid : c_hi, LV_OPA_COVER);
+                swipe_thumb_rect(layer, ox, oy, iw, ih, 7, y, 4, 4, LV_RADIUS_CIRCLE,
+                                 c_acc, 0, 0);
+                swipe_thumb_rect(layer, ox, oy, iw, ih, 16, y,
+                                 52 - (r == 1 ? 10 : 4), 4, 2,
+                                 (r == 1) ? c_mid : c_hi, 0, 0);
             }
             break;
         }
@@ -1822,13 +1804,14 @@ static void swipe_preview_thumbnail(lv_obj_t *p, page_ref_t ref, int tw, int th)
         case PAGE_REF_NINA2:
         case PAGE_REF_NINA3: {
             /* Header + one accent hero tile + two quiet stacked tiles. */
-            swipe_preview_thumb_rect(p, tw, th, 7, 6, 30, 4, 2, c_mid, LV_OPA_COVER);
-            swipe_preview_thumb_tile(p, tw, th, 7, 16, 43, 50, 7, c_accent_tint, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 14, 28, 22, 6, 3, c_acc, LV_OPA_COVER);
-            swipe_preview_thumb_tile(p, tw, th, 54, 16, 41, 22, 6, c_raised, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 61, 24, 20, 4, 2, c_mid, LV_OPA_COVER);
-            swipe_preview_thumb_tile(p, tw, th, 54, 44, 41, 22, 6, c_raised, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 61, 52, 14, 4, 2, c_mid, LV_OPA_COVER);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 7, 6, 30, 4, 2, c_mid, 0, 0);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 7, 16, 43, 50, 7,
+                             c_accent_tint, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 14, 28, 22, 6, 3, c_acc, 0, 0);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 54, 16, 41, 22, 6, c_raised, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 61, 24, 20, 4, 2, c_mid, 0, 0);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 54, 44, 41, 22, 6, c_raised, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 61, 52, 14, 4, 2, c_mid, 0, 0);
             break;
         }
         case PAGE_REF_IMG_GOES:
@@ -1840,25 +1823,61 @@ static void swipe_preview_thumbnail(lv_obj_t *p, page_ref_t ref, int tw, int th)
             /* One image tile with sun, horizon band and a single caption line. */
             uint32_t c_hdr_tint = dash_mix_color(c_bg, c_hdr, 22);
             uint32_t c_hdr_band = dash_mix_color(c_bg, c_hdr, 8);
-            swipe_preview_thumb_tile(p, tw, th, 6, 6, 90, 44, 8, c_hdr_tint, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 73, 12, 8, 8, LV_RADIUS_CIRCLE,
-                                     c_hi, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 6, 32, 90, 18, 6,
-                                     c_hdr_band, LV_OPA_COVER);
-            swipe_preview_thumb_rect(p, tw, th, 10, 57, 48, 5, 2, c_hi, LV_OPA_COVER);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 6, 6, 90, 44, 8, c_hdr_tint, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 73, 12, 8, 8, LV_RADIUS_CIRCLE,
+                             c_hi, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 6, 32, 90, 18, 6,
+                             c_hdr_band, 0, 0);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 10, 57, 48, 5, 2, c_hi, 0, 0);
             break;
         }
         default: {
             /* Generic page: same quiet three-tile layout as Summary/NINA. */
-            swipe_preview_thumb_rect(p, tw, th, 7, 6, 30, 4, 2, c_mid, LV_OPA_COVER);
-            swipe_preview_thumb_tile(p, tw, th, 7, 16, 43, 50, 7, c_accent_tint, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 14, 28, 22, 6, 3, c_acc, LV_OPA_COVER);
-            swipe_preview_thumb_tile(p, tw, th, 54, 16, 41, 22, 6, c_raised, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 61, 24, 20, 4, 2, c_mid, LV_OPA_COVER);
-            swipe_preview_thumb_tile(p, tw, th, 54, 44, 41, 22, 6, c_raised, c_dim);
-            swipe_preview_thumb_rect(p, tw, th, 61, 52, 14, 4, 2, c_mid, LV_OPA_COVER);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 7, 6, 30, 4, 2, c_mid, 0, 0);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 7, 16, 43, 50, 7,
+                             c_accent_tint, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 14, 28, 22, 6, 3, c_acc, 0, 0);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 54, 16, 41, 22, 6, c_raised, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 61, 24, 20, 4, 2, c_mid, 0, 0);
+            swipe_thumb_tile(layer, ox, oy, iw, ih, 54, 44, 41, 22, 6, c_raised, c_dim);
+            swipe_thumb_rect(layer, ox, oy, iw, ih, 61, 52, 14, 4, 2, c_mid, 0, 0);
             break;
         }
+    }
+}
+
+/* Prime a thumbnail: background/border live on the widget itself; the custom
+ * draw callback paints the miniature. Clock adds one child label for live time. */
+static void swipe_preview_thumbnail(lv_obj_t *p, page_ref_t ref, int tw, int th)
+{
+    if (!current_theme) return;
+    lv_obj_set_layout(p, LV_LAYOUT_NONE);
+    lv_obj_add_event_cb(p, swipe_preview_thumb_draw_cb, LV_EVENT_DRAW_MAIN_END,
+                        (void *)(intptr_t)ref);
+
+    if (ref == PAGE_REF_CLOCK) {
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        char tbuf[12];
+        if (app_config_get()->weather_time_format == 1) {
+            snprintf(tbuf, sizeof(tbuf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+        } else {
+            int h = tmv.tm_hour % 12;
+            if (h == 0) h = 12;
+            snprintf(tbuf, sizeof(tbuf), "%d:%02d", h, tmv.tm_min);
+        }
+        lv_obj_t *tm = lv_label_create(p);
+        lv_label_set_text(tm, tbuf);
+        const lv_font_t *tmf = (tw >= 106) ? &lv_font_montserrat_24
+                             : (tw >= 90)  ? &lv_font_montserrat_20
+                                           : &lv_font_montserrat_16;
+        lv_obj_set_style_text_font(tm, tmf, 0);
+        lv_obj_set_style_text_color(tm,
+            lv_color_hex(swipe_preview_clock_col(0xE8E2D4)), 0);
+        lv_obj_set_style_text_align(tm, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_width(tm, tw);
+        lv_obj_set_pos(tm, 0, (17 * th) / 78);
     }
 }
 
@@ -2156,6 +2175,7 @@ static void swipe_preview_show(void)
     swipe_preview_visible = true;
     if (indicator_cont) lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(swipe_preview_layer, LV_OBJ_FLAG_HIDDEN);
+    swipe_preview_boost_refresh();
     lv_anim_delete(swipe_preview_panel, NULL);
     lv_obj_set_style_opa(swipe_preview_panel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_translate_y(swipe_preview_panel, SWIPE_PREVIEW_RISE_PX, 0);

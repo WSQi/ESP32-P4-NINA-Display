@@ -121,8 +121,11 @@ static void spotify_fonts_init(void)
 #define VOL_KNOB_PAD        7         /* 18 px knob = track + 2 * pad */
 #define VOL_HIT_PAD         11        /* 40 px touch target around the knob */
 #define VOL_SYNC_HOLD_MS    4000      /* Keep a local edit until Spotify confirms */
-#define REFR_PERIOD_IDLE_MS 5000      /* Slow LVGL refresh when showing static art */
-#define REFR_PERIOD_ACTIVE_MS 33      /* Normal ~30fps refresh when controls visible */
+/* Normal ~30fps refresh whenever Spotify is shown. Never throttle the display
+ * refresh timer while idle: LVGL's refresh timer is one-shot and already sleeps
+ * when nothing invalidates, so a multi-second period only stalls later swipes,
+ * overlays and animations (for example the swipe preview dock). */
+#define REFR_PERIOD_ACTIVE_MS 33
 
 /* ── Static widget pointers ──────────────────────────────────────────── */
 
@@ -1974,19 +1977,11 @@ static void dim_anim_cb(void *var, int32_t value)
     lv_obj_set_style_bg_opa((lv_obj_t *)var, (lv_opa_t)value, 0);
 }
 
-/* Called when the idle fade-out animation finishes — safe to throttle now */
-static void idle_anim_done_cb(lv_anim_t *a)
-{
-    (void)a;
-    if (is_idle && (has_art || has_received_data)) {
-        set_refr_period(REFR_PERIOD_IDLE_MS);
-    }
-}
-
 static void set_idle_state(bool idle)
 {
     if (is_idle == idle) return;
     is_idle = idle;
+    set_refr_period(REFR_PERIOD_ACTIVE_MS);
 
     bool minimal = app_config_get()->spotify_minimal_mode;
     bool show_progress = app_config_get()->spotify_show_progress_bar;
@@ -2004,11 +1999,6 @@ static void set_idle_state(bool idle)
     lv_anim_set_values(&a, lv_obj_get_style_bg_opa(dim_overlay, 0), target_opa);
     lv_anim_set_time(&a, 400);
     lv_anim_set_exec_cb(&a, dim_anim_cb);
-    if (idle) {
-        /* Defer refresh throttle until fade-out animation finishes,
-         * otherwise the 5 s idle period kills the smooth transition. */
-        lv_anim_set_completed_cb(&a, idle_anim_done_cb);
-    }
     lv_anim_start(&a);
 
     /* Scrims belong to the player (normal) presentation only; minimal mode
@@ -2067,7 +2057,6 @@ static void set_idle_state(bool idle)
             if (show_progress) lv_obj_remove_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
             else lv_obj_add_flag(minimal_progress, LV_OBJ_FLAG_HIDDEN);
         }
-        set_refr_period(REFR_PERIOD_ACTIVE_MS);
     } else {
         /* Player overlay: glass deck with track info, progress and controls. */
         if (minimal_info_cont) lv_obj_add_flag(minimal_info_cont, LV_OBJ_FLAG_HIDDEN);
@@ -2092,7 +2081,6 @@ static void set_idle_state(bool idle)
             if (show_progress) lv_obj_remove_flag(progress_wrap, LV_OBJ_FLAG_HIDDEN);
             else lv_obj_add_flag(progress_wrap, LV_OBJ_FLAG_HIDDEN);
         }
-        set_refr_period(REFR_PERIOD_ACTIVE_MS);
     }
 
     apply_label_long_mode();
@@ -2479,10 +2467,6 @@ void nina_spotify_set_album_art(const uint8_t *rgb565_data, uint32_t w, uint32_t
     if (!has_art) {
         spotify_status_hide();
         has_art = true;
-        /* Now safe to throttle refresh if idle */
-        if (is_idle) {
-            set_refr_period(REFR_PERIOD_IDLE_MS);
-        }
     }
 
     /* Scale to fill 720x720 screen from top-left corner.
@@ -2790,6 +2774,7 @@ void nina_spotify_on_show(void)
     if (!spotify_page) return;
 
     ESP_LOGI(TAG, "Spotify page shown");
+    set_refr_period(REFR_PERIOD_ACTIVE_MS);
 
     /* Warm the local Cast/AirPlay list so the picker opens with rows. */
     ha_page_request_local_media();
