@@ -437,7 +437,7 @@ void input_task(void *arg) {
              * for instant button feedback AND record a USER claim so the grace
              * window (nav_grace_s) protects this page until the next resolve(). */
             if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
-                nina_dashboard_show_page_animated(new_page, 0, 0);
+                nina_dashboard_show_page_user(new_page);
                 bsp_display_unlock();
             } else {
                 ESP_LOGW(TAG, "Display lock timeout (button page switch)");

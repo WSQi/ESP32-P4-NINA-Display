@@ -79,6 +79,20 @@ void ha_page_reset_tree(void);
  */
 int  ha_page_get_count(void);
 
+/** Compact tile cell record for the decorative HA page preview thumbnail. */
+#define HA_PREVIEW_MAX_TILES 12
+typedef struct {
+    uint8_t  x, y, w, h;   /* 4x4 grid position + span */
+    uint32_t color;        /* flat tinted card colour */
+} ha_preview_tile_t;
+
+/**
+ * @brief Read the tile layout summary for an HA sub-page (0..2) for previews.
+ * Returns the number of tiles written (0 when the page is empty/out of range).
+ * Caller holds the LVGL display lock (reads the UI-owned layout snapshot).
+ */
+int ha_page_preview_get(int subpage, ha_preview_tile_t *out, int max_count);
+
 /**
  * @brief Copy the last known local Spotify-capable device list (Cast / Android
  *        TV / Apple TV) for the native Spotify page.

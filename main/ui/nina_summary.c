@@ -390,7 +390,7 @@ static void summary_card_click_cb(lv_event_t *e) {
     int page = nina_dashboard_instance_to_page(instance_index);
     if (page >= 0 && instance_index >= 0 && instance_index < MAX_NINA_INSTANCES
         && nina_slot_available[instance_index]) {
-        nina_dashboard_show_page_animated(page, 0, 0);
+        nina_dashboard_show_page_user(page);
         nav_arbiter_submit_user(page, esp_timer_get_time() / 1000);
     }
 }

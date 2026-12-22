@@ -40,6 +40,12 @@ void nina_dashboard_show_page(int page_index, int instance_count);
 void nina_dashboard_show_page_animated(int page_index, int instance_count, int effect);
 
 /**
+ * @brief Switch page for a user click/tap/API action: cross-fade transition
+ * plus the brief swipe preview dock. Caller holds the display lock.
+ */
+void nina_dashboard_show_page_user(int page_index);
+
+/**
  * @brief Get the currently active page index
  * @return Active page index (0-2)
  */

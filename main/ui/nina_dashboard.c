@@ -319,17 +319,35 @@ typedef struct {
     const char *label;
 } nav_page_item_t;
 
-// Page dots (global swipe-order indicator)
+// Page dots (global swipe-order indicator + dock footer rail)
+typedef struct {
+    lv_obj_t *dots[DASH_NAV_MAX];
+    lv_obj_t *pill;
+    int count;
+} dot_rail_t;
+
+typedef struct {
+    dot_rail_t *rail;
+    int from;
+    int to;
+    float p0;
+    float p1;
+} dot_rail_motion_t;
+
 static lv_obj_t *indicator_cont = NULL;
-static lv_obj_t *indicator_dots[DASH_NAV_MAX];
+static dot_rail_t indicator_rail;
+static int indicator_active_pos = -1;
 static page_ref_t indicator_refs[DASH_NAV_MAX];
 static int indicator_count = 0;
+static dot_rail_t preview_rail;
+static dot_rail_motion_t s_rail_motion;
 
 // Swipe preview overlay
 static lv_obj_t *swipe_preview_layer = NULL;
 static lv_obj_t *swipe_preview_panel = NULL;
 static lv_timer_t *swipe_preview_timer = NULL;
 static bool swipe_preview_visible = false;
+static int swipe_preview_last_active = -1;
 
 // Swipe callback
 static nina_page_change_cb_t page_change_cb = NULL;
@@ -790,7 +808,7 @@ static void bottom_row_click_cb(lv_event_t *e) {
      * USER-nav sites (swipe, button, /api/page, summary card). Commit
      * immediately for instant feedback AND record a USER claim so the grace
      * window protects it from being overridden by the next resolve(). */
-    nina_dashboard_show_page_animated(PAGE_IDX_SUMMARY, 0, 0);
+    nina_dashboard_show_page_user(PAGE_IDX_SUMMARY);
     nav_arbiter_submit_user(PAGE_IDX_SUMMARY, esp_timer_get_time() / 1000);
 }
 
@@ -1393,6 +1411,140 @@ static uint32_t dash_bright(uint32_t color)
     return app_config_apply_brightness(color, app_config_get()->color_brightness);
 }
 
+/* ── Shared dot rail (HomeTiles-style fixed dots + gliding active pill) ──
+ * Geometry: 5 px dots, 5 px gaps, 16×5 active pill; the extra pill width is
+ * inserted after the active slot, matching HomeTiles home_bar.cpp rest_x(). */
+#define RAIL_DOT        5
+#define RAIL_ACTIVE_W   16
+#define RAIL_GAP        5
+#define RAIL_CONTENT_W(n) ((n) * (RAIL_DOT + RAIL_GAP) + (RAIL_ACTIVE_W - RAIL_DOT) - RAIL_GAP)
+
+static float rail_clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+static float rail_ease_in(float t) { return t * t; }
+static float rail_ease_out(float t) { return 1.0f - (1.0f - t) * (1.0f - t); }
+static int rail_rest_x(int k, int active) {
+    return k * (RAIL_DOT + RAIL_GAP) + (k > active ? (RAIL_ACTIVE_W - RAIL_DOT) : 0);
+}
+
+static void rail_lay_out(dot_rail_t *r, int from, int to, float p) {
+    if (!r || !r->pill || r->count <= 0) return;
+    if (from < 0 || from >= r->count) from = 0;
+    if (to < 0 || to >= r->count) to = 0;
+    if (r->count == 1) {
+        lv_obj_set_x(r->dots[0], 0);
+        lv_obj_set_style_bg_opa(r->dots[0], 0, 0);
+        lv_obj_set_x(r->pill, 0);
+        lv_obj_set_width(r->pill, RAIL_ACTIVE_W);
+        return;
+    }
+    const float l0 = (float)rail_rest_x(from, from);
+    const float l1 = (float)rail_rest_x(to, to);
+    float left = l0, right = l0 + RAIL_ACTIVE_W;
+    if (to > from) {
+        left = l0 + (l1 - l0) * rail_ease_in(p);
+        right = l0 + RAIL_ACTIVE_W + (l1 - l0) * rail_ease_out(p);
+    } else if (to < from) {
+        left = l0 + (l1 - l0) * rail_ease_out(p);
+        right = l0 + RAIL_ACTIVE_W + (l1 - l0) * rail_ease_in(p);
+    }
+    for (int k = 0; k < r->count; k++) {
+        lv_obj_t *dot = r->dots[k];
+        if (!dot) continue;
+        const float fx = (float)rail_rest_x(k, from);
+        const float tx = (float)rail_rest_x(k, to);
+        const float x = (k == from) ? tx : (k == to) ? fx : fx + (tx - fx) * p;
+        float shown = 1.0f;
+        if (k == from && to == from) shown = 0.0f;
+        else if (k == from) {
+            shown = to > from ? rail_clamp01((left - x) / RAIL_DOT)
+                              : rail_clamp01((x + RAIL_DOT - right) / RAIL_DOT);
+        } else if (k == to) {
+            shown = to > from ? rail_clamp01((x + RAIL_DOT - right) / RAIL_DOT)
+                              : rail_clamp01((left - x) / RAIL_DOT);
+        }
+        lv_obj_set_x(dot, (int32_t)lroundf(x));
+        lv_obj_set_style_bg_opa(dot, (lv_opa_t)lroundf(shown * 200.0f), 0);
+    }
+    const int32_t l = (int32_t)lroundf(left);
+    const int32_t rr = (int32_t)lroundf(right);
+    lv_obj_set_x(r->pill, l);
+    lv_obj_set_width(r->pill, rr - l);
+}
+
+static void rail_motion_step(void *var, int32_t value) {
+    (void)var;
+    const float t = (float)value / 1024.0f;
+    rail_lay_out(s_rail_motion.rail, s_rail_motion.from, s_rail_motion.to,
+                 s_rail_motion.p0 + (s_rail_motion.p1 - s_rail_motion.p0) * t);
+}
+
+static void rail_motion_done(lv_anim_t *a) {
+    (void)a;
+    dot_rail_t *r = s_rail_motion.rail;
+    const int page = s_rail_motion.p1 >= 1.0f ? s_rail_motion.to : s_rail_motion.from;
+    if (r) rail_lay_out(r, page, page, 0.0f);
+    memset(&s_rail_motion, 0, sizeof(s_rail_motion));
+}
+
+static void rail_motion_stop(void) {
+    lv_anim_delete(&s_rail_motion, rail_motion_step);
+    memset(&s_rail_motion, 0, sizeof(s_rail_motion));
+}
+
+static void rail_glide(dot_rail_t *r, int from, int to, uint32_t duration) {
+    if (!r || !r->pill || from < 0 || to < 0 || from >= r->count || to >= r->count) return;
+    if (from == to || duration == 0) {
+        if (s_rail_motion.rail == r) rail_motion_stop();
+        rail_lay_out(r, to, to, 0.0f);
+        return;
+    }
+    rail_motion_stop();
+    s_rail_motion.rail = r;
+    s_rail_motion.from = from;
+    s_rail_motion.to = to;
+    s_rail_motion.p0 = 0.0f;
+    s_rail_motion.p1 = 1.0f;
+    rail_lay_out(r, from, to, 0.0f);
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, &s_rail_motion);
+    lv_anim_set_exec_cb(&anim, rail_motion_step);
+    lv_anim_set_values(&anim, 0, 1024);
+    lv_anim_set_duration(&anim, duration);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
+    lv_anim_set_ready_cb(&anim, rail_motion_done);
+    lv_anim_start(&anim);
+}
+
+/* Build the fixed grey dots and one trailing active pill inside @p parent
+ * (which must already have its content box and size set). */
+static void rail_populate(dot_rail_t *r, lv_obj_t *parent, int total,
+                          uint32_t inactive_col, uint32_t active_col) {
+    if (s_rail_motion.rail == r) rail_motion_stop();
+    memset(r, 0, sizeof(*r));
+    r->count = total;
+    for (int i = 0; i < total && i < DASH_NAV_MAX; i++) {
+        lv_obj_t *dot = lv_obj_create(parent);
+        lv_obj_remove_style_all(dot);
+        lv_obj_set_size(dot, RAIL_DOT, RAIL_DOT);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(inactive_col), 0);
+        lv_obj_set_style_bg_opa(dot, 200, 0);
+        lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_pos(dot, 0, 7);
+        r->dots[i] = dot;
+    }
+    lv_obj_t *pill = lv_obj_create(parent);
+    lv_obj_remove_style_all(pill);
+    lv_obj_set_size(pill, RAIL_ACTIVE_W, RAIL_DOT);
+    lv_obj_set_style_radius(pill, 3, 0);
+    lv_obj_set_style_bg_color(pill, lv_color_hex(active_col), 0);
+    lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(pill, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(pill, 0, 7);
+    r->pill = pill;
+}
+
 /* ── Global page indicator (tiny dots, current page as a short pill) ─── */
 
 static void create_page_indicator(lv_obj_t *parent) {
@@ -1400,18 +1552,21 @@ static void create_page_indicator(lv_obj_t *parent) {
      * enable/disable cycles do not leak internal heap. Deleting indicator_cont
      * deletes its child dots in one call. */
     if (indicator_cont) {
+        if (s_rail_motion.rail == &indicator_rail) rail_motion_stop();
+        memset(&indicator_rail, 0, sizeof(indicator_rail));
         lv_obj_delete(indicator_cont);
         indicator_cont = NULL;
     }
     indicator_count = 0;
+    indicator_active_pos = -1;
     for (int i = 0; i < DASH_NAV_MAX; i++) {
-        indicator_dots[i] = NULL;
         indicator_refs[i] = PAGE_REF_ID_MAX;
     }
+    memset(&indicator_rail, 0, sizeof(indicator_rail));
 
     indicator_cont = lv_obj_create(parent);
     lv_obj_remove_style_all(indicator_cont);
-    lv_obj_set_size(indicator_cont, LV_SIZE_CONTENT, 22);
+    lv_obj_set_size(indicator_cont, RAIL_CONTENT_W(4) + 18, 22);
     /* Square: dot capsule just above the bottom edge. Round: keep the old
      * radial placement inside the lower rim gap. */
     if (SCREEN_ROUND) {
@@ -1419,12 +1574,8 @@ static void create_page_indicator(lv_obj_t *parent) {
     } else {
         lv_obj_align(indicator_cont, LV_ALIGN_BOTTOM_MID, 0, -8);
     }
-    lv_obj_set_flex_flow(indicator_cont, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(indicator_cont, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_hor(indicator_cont, 8, 0);
     lv_obj_set_style_pad_ver(indicator_cont, 0, 0);
-    lv_obj_set_style_pad_column(indicator_cont, 5, 0);
     lv_obj_set_style_radius(indicator_cont, LV_RADIUS_CIRCLE, 0);
     uint32_t ind_bg = current_theme ? dash_bright(current_theme->bg_main) : 0x050505;
     uint32_t ind_bd = current_theme ? dash_bright(current_theme->bento_border) : 0x222222;
@@ -1434,6 +1585,7 @@ static void create_page_indicator(lv_obj_t *parent) {
     lv_obj_set_style_border_color(indicator_cont, lv_color_hex(ind_bd), 0);
     lv_obj_set_style_border_opa(indicator_cont, LV_OPA_COVER, 0);
     lv_obj_clear_flag(indicator_cont, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_layout(indicator_cont, LV_LAYOUT_NONE);
     lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -1465,6 +1617,7 @@ static void swipe_preview_y_cb(void *var, int32_t v)
 static void swipe_preview_hide_done_cb(lv_anim_t *a)
 {
     (void)a;
+    if (s_rail_motion.rail == &preview_rail) rail_motion_stop();
     if (swipe_preview_layer) lv_obj_add_flag(swipe_preview_layer, LV_OBJ_FLAG_HIDDEN);
     if (swipe_preview_panel) {
         lv_obj_set_style_opa(swipe_preview_panel, LV_OPA_COVER, 0);
@@ -1682,6 +1835,50 @@ static void swipe_thumb_ha_house(lv_layer_t *layer, int gx, int gy, int gw, int 
     }
 }
 
+static void swipe_draw_flat_rect(lv_layer_t *layer, int x, int y, int w, int h,
+                                 int radius, uint32_t color)
+{
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = lv_color_hex(color);
+    d.bg_opa = LV_OPA_COVER;
+    d.radius = radius;
+    lv_area_t a = { x, y, x + w - 1, y + h - 1 };
+    lv_draw_rect(layer, &d, &a);
+}
+
+/* Dynamic HA preview: mini 4x4 map of the saved page tiles (HomeTiles
+ * page_preview.cpp concept), falling back to the house emblem if empty. */
+static bool swipe_draw_ha_preview(lv_layer_t *layer, int ox, int oy, int iw, int ih,
+                                  int subpage, uint32_t house, uint32_t cutout)
+{
+    ha_preview_tile_t tiles[HA_PREVIEW_MAX_TILES];
+    int n = ha_page_preview_get(subpage, tiles, HA_PREVIEW_MAX_TILES);
+    if (n <= 0) return false;
+
+    int gx = ox + (8 * iw + 50) / 102;
+    int gy = oy + (7 * ih + 39) / 78;
+    int gw = (86 * iw + 51) / 102;
+    int gh = (64 * ih + 39) / 78;
+    int gap = (3 * iw + 51) / 102;
+    if (gap < 1) gap = 1;
+    int cw = (gw - gap * 3) / 4;
+    int ch = (gh - gap * 3) / 4;
+    if (cw < 2) cw = 2;
+    if (ch < 2) ch = 2;
+    for (int i = 0; i < n; i++) {
+        int x = gx + tiles[i].x * (cw + gap);
+        int y = gy + tiles[i].y * (ch + gap);
+        int w = tiles[i].w * cw + (tiles[i].w - 1) * gap;
+        int h = tiles[i].h * ch + (tiles[i].h - 1) * gap;
+        int rad = (tiles[i].w > 1 || tiles[i].h > 1) ? 4 : 3;
+        swipe_draw_flat_rect(layer, x, y, w, h, rad, tiles[i].color);
+    }
+    return true;
+}
+
 static void swipe_preview_thumb_draw_cb(lv_event_t *e)
 {
     lv_layer_t *layer = lv_event_get_layer(e);
@@ -1751,26 +1948,17 @@ static void swipe_preview_thumb_draw_cb(lv_event_t *e)
         case PAGE_REF_HA:
         case PAGE_REF_HA2:
         case PAGE_REF_HA3: {
-            /* Hero house/antenna emblem tile + one toggle + one slider. */
-            swipe_thumb_tile(layer, ox, oy, iw, ih, 8, 8, 47, 62, 9,
-                             c_green_tint_strong, c_dim);
-            int gx = ox + (14 * iw + 50) / 102;
-            int gy = oy + (22 * ih + 39) / 78;
-            int gw = (35 * iw + 51) / 102;
-            int gh = (34 * ih + 39) / 78;
-            swipe_thumb_ha_house(layer, gx, gy, gw, gh, c_green_bright, c_green_tint_strong);
-
-            swipe_thumb_tile(layer, ox, oy, iw, ih, 60, 8, 34, 29, 8, c_raised, c_dim);
-            swipe_thumb_rect(layer, ox, oy, iw, ih, 66, 17, 22, 11, LV_RADIUS_CIRCLE,
-                             c_hfr, 0, 0);
-            swipe_thumb_rect(layer, ox, oy, iw, ih, 79, 19, 7, 7, LV_RADIUS_CIRCLE,
-                             c_hi, 0, 0);
-
-            swipe_thumb_tile(layer, ox, oy, iw, ih, 60, 42, 34, 28, 8, c_raised, c_dim);
-            swipe_thumb_rect(layer, ox, oy, iw, ih, 66, 54, 22, 4, 2, c_dim, 0, 0);
-            swipe_thumb_rect(layer, ox, oy, iw, ih, 66, 54, 14, 4, 2, c_hfr, 0, 0);
-            swipe_thumb_rect(layer, ox, oy, iw, ih, 77, 53, 6, 6, LV_RADIUS_CIRCLE,
-                             c_hi, 0, 0);
+            int sub = (ref == PAGE_REF_HA) ? 0 : (ref == PAGE_REF_HA2) ? 1 : 2;
+            bool has_tiles = swipe_draw_ha_preview(layer, ox, oy, iw, ih, sub,
+                                                   c_green_bright, c_green_tint_strong);
+            if (!has_tiles) {
+                int gx = ox + (30 * iw + 50) / 102;
+                int gy = oy + (18 * ih + 39) / 78;
+                int gw = (40 * iw + 51) / 102;
+                int gh = (39 * ih + 39) / 78;
+                swipe_thumb_ha_house(layer, gx, gy, gw, gh,
+                                     c_green_bright, c_green_tint_strong);
+            }
             break;
         }
         case PAGE_REF_SYSINFO: {
@@ -1976,6 +2164,8 @@ static void swipe_preview_build(const nav_page_item_t *items, int total, int act
 {
     if (!swipe_preview_panel || !current_theme || total <= 1 || active_idx < 0) return;
 
+    rail_motion_stop();
+    memset(&preview_rail, 0, sizeof(preview_rail));
     lv_obj_clean(swipe_preview_panel);
 
     int start = active_idx - SWIPE_PREVIEW_MAX_CARDS / 2;
@@ -2090,12 +2280,9 @@ static void swipe_preview_build(const nav_page_item_t *items, int total, int act
 
     lv_obj_t *rail = lv_obj_create(foot);
     lv_obj_remove_style_all(rail);
-    lv_obj_set_size(rail, LV_SIZE_CONTENT, SWIPE_PREVIEW_FOOTER_H);
-    lv_obj_set_flex_flow(rail, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(rail, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_size(rail, RAIL_CONTENT_W(total) + 18, SWIPE_PREVIEW_FOOTER_H);
     lv_obj_set_style_pad_hor(rail, 8, 0);
-    lv_obj_set_style_pad_column(rail, 5, 0);
+    lv_obj_set_style_pad_ver(rail, 0, 0);
     lv_obj_set_style_radius(rail, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(rail, lv_color_hex(c_bg), 0);
     lv_obj_set_style_bg_opa(rail, LV_OPA_COVER, 0);
@@ -2103,24 +2290,17 @@ static void swipe_preview_build(const nav_page_item_t *items, int total, int act
     lv_obj_set_style_border_color(rail, lv_color_hex(c_dim), 0);
     lv_obj_set_style_border_opa(rail, LV_OPA_COVER, 0);
     lv_obj_clear_flag(rail, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_layout(rail, LV_LAYOUT_NONE);
     lv_obj_align(rail, LV_ALIGN_CENTER, 0, 0);
 
     uint32_t active_dot = dash_mix_color(c_bg, c_hi, 92);
-    uint32_t idle_dot = dash_mix_color(c_bg, c_mid, 78);
-    for (int i = 0; i < total; i++) {
-        lv_obj_t *dot = lv_obj_create(rail);
-        lv_obj_remove_style_all(dot);
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        if (i == active_idx) {
-            lv_obj_set_size(dot, 16, 5);
-            lv_obj_set_style_radius(dot, 3, 0);
-            lv_obj_set_style_bg_color(dot, lv_color_hex(active_dot), 0);
-        } else {
-            lv_obj_set_size(dot, 5, 5);
-            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(dot, lv_color_hex(idle_dot), 0);
-        }
+    rail_populate(&preview_rail, rail, total, c_mid, active_dot);
+    const int prev_active = swipe_preview_last_active;
+    swipe_preview_last_active = active_idx;
+    if (prev_active >= 0 && prev_active < total && prev_active != active_idx) {
+        rail_glide(&preview_rail, prev_active, active_idx, 180);
+    } else {
+        rail_lay_out(&preview_rail, active_idx, active_idx, 0.0f);
     }
 
     char pos_buf[16];
@@ -2303,8 +2483,7 @@ static void gesture_event_cb(lv_event_t *e) {
      * previous instant cut read as a glitch; the 500 ms cross-fade is cheap
      * because only the two page roots are invalidated, and the idle refresh
      * throttle resumes as soon as it lands. */
-    nina_dashboard_show_page_animated(new_page, 0, 1);
-    swipe_preview_show();
+    nina_dashboard_show_page_user(new_page);
     nav_arbiter_submit_user(new_page, esp_timer_get_time() / 1000);
 
     /* Swallow the rest of this press. LVGL raises one gesture per press, then
@@ -2343,7 +2522,7 @@ static void default_tap_return_cb(lv_timer_t *t) {
     if (esp_timer_get_time() / 1000 < s_tap_return_deadline_ms) return;
     int home = nav_arbiter_home_page();
     if (home >= 0 && home != active_page) {
-        nina_dashboard_show_page_animated(home, 0, 0);
+        nina_dashboard_show_page_user(home);
         nav_arbiter_submit_user(home, esp_timer_get_time() / 1000);
     }
     s_tap_return_target = -1;
@@ -2369,7 +2548,7 @@ static void default_tap_click_cb(lv_event_t *e) {
      * window before the hold exists it sees the default rung (Home) and yanks
      * the page straight back. */
     nav_arbiter_notify_tap_hold(target, deadline_ms);
-    nina_dashboard_show_page_animated(target, 0, 0);
+    nina_dashboard_show_page_user(target);
     nav_arbiter_submit_user(target, now_ms);
     s_tap_return_target = target;
     s_tap_return_deadline_ms = deadline_ms;
@@ -2656,6 +2835,10 @@ void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
     swipe_preview_layer = NULL;
     swipe_preview_panel = NULL;
     swipe_preview_visible = false;
+    swipe_preview_last_active = -1;
+    rail_motion_stop();
+    memset(&preview_rail, 0, sizeof(preview_rail));
+    memset(&indicator_rail, 0, sizeof(indicator_rail));
     if (swipe_preview_timer) {
         lv_timer_delete(swipe_preview_timer);
         swipe_preview_timer = NULL;
@@ -2990,6 +3173,17 @@ void nina_dashboard_show_page(int page_index, int instance_count) {
     }
 }
 
+void nina_dashboard_show_page_user(int page_index)
+{
+    if (page_index < 0 || page_index >= total_page_count) return;
+    if (!page_is_navigable(page_index) || page_index == active_page) return;
+    const int prev = active_page;
+    nina_dashboard_show_page_animated(page_index, 0, 1);
+    if (active_page == page_index && prev != page_index) {
+        swipe_preview_show();
+    }
+}
+
 int nina_dashboard_get_active_page(void) {
     return active_page;
 }
@@ -3177,33 +3371,6 @@ static void update_indicators(void)
             if (indicator_refs[i] != items[i].ref) { changed = true; break; }
         }
     }
-    if (changed) {
-        lv_obj_clean(indicator_cont);
-        indicator_count = total;
-        for (int i = 0; i < DASH_NAV_MAX; i++) {
-            indicator_dots[i] = NULL;
-            indicator_refs[i] = PAGE_REF_ID_MAX;
-        }
-        for (int i = 0; i < total; i++) {
-            indicator_refs[i] = items[i].ref;
-            lv_obj_t *dot = lv_obj_create(indicator_cont);
-            lv_obj_remove_style_all(dot);
-            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-            lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            indicator_dots[i] = dot;
-        }
-    }
-
-    int active_pos = -1;
-    for (int i = 0; i < total; i++) {
-        if (items[i].page_idx == active_page) { active_pos = i; break; }
-    }
-    if (total <= 1 || active_pos < 0) {
-        lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    lv_obj_remove_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
 
     int gb = app_config_get()->color_brightness;
     uint32_t bg_col = app_config_apply_brightness(current_theme->bg_main, gb);
@@ -3211,25 +3378,58 @@ static void update_indicators(void)
     uint32_t text_col = app_config_apply_brightness(current_theme->text_color, gb);
     uint32_t label_col = app_config_apply_brightness(current_theme->label_color, gb);
     uint32_t active_col = dash_mix_color(bg_col, text_col, 92);
-    uint32_t inactive_col = dash_mix_color(bg_col, label_col, 78);
+
+    if (changed) {
+        lv_obj_clean(indicator_cont);
+        if (s_rail_motion.rail == &indicator_rail) rail_motion_stop();
+        memset(&indicator_rail, 0, sizeof(indicator_rail));
+        indicator_count = total;
+        for (int i = 0; i < DASH_NAV_MAX; i++) indicator_refs[i] = PAGE_REF_ID_MAX;
+        for (int i = 0; i < total && i < DASH_NAV_MAX; i++) indicator_refs[i] = items[i].ref;
+        const int shown_count = total > 0 ? total : 1;
+        lv_obj_set_size(indicator_cont, RAIL_CONTENT_W(shown_count) + 18, 22);
+        if (total > 0) {
+            rail_populate(&indicator_rail, indicator_cont, total, label_col, active_col);
+        }
+        indicator_active_pos = -1;
+    }
+
+    int active_pos = -1;
+    for (int i = 0; i < total; i++) {
+        if (items[i].page_idx == active_page) { active_pos = i; break; }
+    }
+    if (total <= 1 || active_pos < 0) {
+        if (s_rail_motion.rail == &indicator_rail) rail_motion_stop();
+        lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
     lv_obj_set_style_bg_color(indicator_cont, lv_color_hex(bg_col), 0);
     lv_obj_set_style_bg_opa(indicator_cont, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(indicator_cont, lv_color_hex(bd_col), 0);
-    for (int i = 0; i < total; i++) {
-        lv_obj_t *dot = indicator_dots[i];
-        if (!dot) continue;
-        if (i == active_pos) {
-            lv_obj_set_size(dot, 16, 5);
-            lv_obj_set_style_radius(dot, 3, 0);
-            lv_obj_set_style_bg_color(dot, lv_color_hex(active_col), 0);
-            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        } else {
-            lv_obj_set_size(dot, 5, 5);
-            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(dot, lv_color_hex(inactive_col), 0);
-            lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    if (indicator_rail.count == total) {
+        for (int i = 0; i < total; i++) {
+            lv_obj_t *dot = indicator_rail.dots[i];
+            if (dot) lv_obj_set_style_bg_color(dot, lv_color_hex(label_col), 0);
+        }
+        if (indicator_rail.pill) {
+            lv_obj_set_style_bg_color(indicator_rail.pill, lv_color_hex(active_col), 0);
         }
     }
+
+    const int prev = indicator_active_pos;
+    indicator_active_pos = active_pos;
+    if (prev != active_pos) {
+        if (prev < 0 || swipe_preview_visible) {
+            if (s_rail_motion.rail == &indicator_rail) rail_motion_stop();
+            rail_lay_out(&indicator_rail, active_pos, active_pos, 0.0f);
+        } else {
+            rail_glide(&indicator_rail, prev, active_pos, 180);
+        }
+    } else if (s_rail_motion.rail != &indicator_rail) {
+        rail_lay_out(&indicator_rail, active_pos, active_pos, 0.0f);
+    }
+
     if (swipe_preview_visible) lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
 }

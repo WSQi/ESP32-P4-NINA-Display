@@ -508,7 +508,7 @@ esp_err_t page_post_handler(httpd_req_t *req)
         if (page >= 0 && page < total) {
             nav_arbiter_submit_user(page, esp_timer_get_time() / 1000);
             if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
-                nina_dashboard_show_page_animated(page, 0, 0);
+                nina_dashboard_show_page_user(page);
                 bsp_display_unlock();
             }
             ESP_LOGI(TAG, "Page switched to %d via web (USER claim)", page);

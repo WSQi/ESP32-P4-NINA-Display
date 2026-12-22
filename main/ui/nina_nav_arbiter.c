@@ -486,7 +486,11 @@ void nav_arbiter_resolve(int64_t now_ms) {
             if (next != desired) image_page_prefetch(PAGE_IDX_IS_IMAGE(next) ? next : -1);
         }
         if (bsp_display_lock(LVGL_LOCK_TIMEOUT_MS)) {
-            nina_dashboard_show_page_animated(desired, 0, effect);
+            if (src == NAV_SRC_USER) {
+                nina_dashboard_show_page_user(desired);
+            } else {
+                nina_dashboard_show_page_animated(desired, 0, effect);
+            }
             /* Manual navigation onto an image page that has nothing to show yet
              * (not warm): put the loading overlay up now, before the poller's
              * first pass, so the user never sees a black panel. A warm page shows

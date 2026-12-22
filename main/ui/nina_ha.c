@@ -49,6 +49,24 @@
 
 static const char *TAG = "nina_ha";
 
+/* Material Symbols Outlined subset (24 px, Apache 2.0) for HA domain chips.
+ * Generated with lv_font_conv; codepoint macros below are UTF-8 literals. */
+LV_FONT_DECLARE(lv_font_material_ha_24);
+#define HA_ICON_LIGHT   "\xee\xa4\x8f"  /* U+E90F lightbulb */
+#define HA_ICON_SWITCH  "\xef\x87\x94"  /* U+F1D4 outlet */
+#define HA_ICON_CLIMATE "\xef\x81\xb6"  /* U+F076 thermostat */
+#define HA_ICON_FAN     "\xef\x85\xa8"  /* U+F168 mode_fan */
+#define HA_ICON_COVER   "\xee\x8a\x86"  /* U+E286 blinds */
+#define HA_ICON_SENSOR  "\xee\xa7\xa4"  /* U+E9E4 speed */
+#define HA_ICON_BINARY  "\xef\x86\xb5"  /* U+F1B5 sensor_door */
+#define HA_ICON_MEDIA   "\xee\x81\x90"  /* U+E050 volume_up */
+#define HA_ICON_CAMERA  "\xee\x90\x92"  /* U+E412 photo_camera */
+#define HA_ICON_VACUUM  "\xf3\xbf\xbd\xad"  /* U+FFF6D vacuum_2 */
+#define HA_ICON_ALARM   "\xee\xa7\xa0"  /* U+E9E0 shield */
+#define HA_ICON_WEATHER "\xef\x85\xb2"  /* U+F172 partly_cloudy_day */
+#define HA_ICON_DROPLET "\xee\x9e\x98"  /* U+E798 water_drop */
+#define HA_ICON_POWER   "\xee\x98\xbc"  /* U+E63C power */
+
 #define HA_COLS       4
 #define HA_ROWS       4
 #define HA_GAP        12
@@ -129,24 +147,48 @@ static uint32_t domain_accent(ha_domain_t domain) {
     }
 }
 
-/* Map the schema's icon key (which defaults to the domain name) onto a built-in
- * LVGL symbol. The firmware's generated Material font only covers the idle
- * state glyphs, so the built-in Montserrat symbol set is the safe choice. */
+/* Map the schema's icon key onto the HA Material Symbols subset. The default
+ * key for binary sensors is "gauge" (shared with generic sensors), so the
+ * domain disambiguates it to the contact/door glyph. Unknown keys and domains
+ * fall back to the gauge glyph. */
 static const char *symbol_for_icon(const char *icon, ha_domain_t domain) {
     const char *k = (icon && icon[0]) ? icon : ha_icon_for_domain(domain);
-    if (strcmp(k, "light") == 0 || strcmp(k, "switch") == 0) return LV_SYMBOL_POWER;
-    if (strcmp(k, "button") == 0) return LV_SYMBOL_OK;
-    if (strcmp(k, "thermostat") == 0) return LV_SYMBOL_SETTINGS;
-    if (strcmp(k, "fan") == 0) return LV_SYMBOL_REFRESH;
-    if (strcmp(k, "droplet") == 0) return LV_SYMBOL_TINT;
-    if (strcmp(k, "blinds") == 0) return LV_SYMBOL_DIRECTORY;
-    if (strcmp(k, "shield") == 0) return LV_SYMBOL_WARNING;
-    if (strcmp(k, "music") == 0) return LV_SYMBOL_AUDIO;
-    if (strcmp(k, "robot") == 0 || strcmp(k, "mower") == 0) return LV_SYMBOL_REFRESH;
-    if (strcmp(k, "weather") == 0) return LV_SYMBOL_TINT;
-    if (strcmp(k, "camera") == 0) return LV_SYMBOL_IMAGE;
-    if (strcmp(k, "gauge") == 0) return LV_SYMBOL_LIST;
-    return LV_SYMBOL_LIST;
+    if (strcmp(k, "light") == 0) return HA_ICON_LIGHT;
+    if (strcmp(k, "switch") == 0) return HA_ICON_SWITCH;
+    if (strcmp(k, "button") == 0) return HA_ICON_POWER;
+    if (strcmp(k, "thermostat") == 0) return HA_ICON_CLIMATE;
+    if (strcmp(k, "fan") == 0) return HA_ICON_FAN;
+    if (strcmp(k, "droplet") == 0) return HA_ICON_DROPLET;
+    if (strcmp(k, "blinds") == 0) return HA_ICON_COVER;
+    if (strcmp(k, "shield") == 0) return HA_ICON_ALARM;
+    if (strcmp(k, "music") == 0) return HA_ICON_MEDIA;
+    if (strcmp(k, "robot") == 0 || strcmp(k, "mower") == 0) return HA_ICON_VACUUM;
+    if (strcmp(k, "weather") == 0) return HA_ICON_WEATHER;
+    if (strcmp(k, "camera") == 0) return HA_ICON_CAMERA;
+    if (strcmp(k, "gauge") == 0) {
+        return (domain == HA_DOMAIN_BINARY_SENSOR) ? HA_ICON_BINARY : HA_ICON_SENSOR;
+    }
+    /* Unrecognized key: follow the domain family, else the sensor gauge. */
+    switch (domain) {
+    case HA_DOMAIN_LIGHT: return HA_ICON_LIGHT;
+    case HA_DOMAIN_SWITCH:
+    case HA_DOMAIN_INPUT_BOOLEAN: return HA_ICON_SWITCH;
+    case HA_DOMAIN_BUTTON: return HA_ICON_POWER;
+    case HA_DOMAIN_CLIMATE:
+    case HA_DOMAIN_WATER_HEATER: return HA_ICON_CLIMATE;
+    case HA_DOMAIN_FAN: return HA_ICON_FAN;
+    case HA_DOMAIN_HUMIDIFIER: return HA_ICON_DROPLET;
+    case HA_DOMAIN_COVER: return HA_ICON_COVER;
+    case HA_DOMAIN_ALARM: return HA_ICON_ALARM;
+    case HA_DOMAIN_MEDIA_PLAYER: return HA_ICON_MEDIA;
+    case HA_DOMAIN_VACUUM:
+    case HA_DOMAIN_LAWN_MOWER: return HA_ICON_VACUUM;
+    case HA_DOMAIN_WEATHER: return HA_ICON_WEATHER;
+    case HA_DOMAIN_CAMERA:
+    case HA_DOMAIN_IMAGE: return HA_ICON_CAMERA;
+    case HA_DOMAIN_BINARY_SENSOR: return HA_ICON_BINARY;
+    default: return HA_ICON_SENSOR;
+    }
 }
 
 static inline uint32_t theme_text(int gb) {
@@ -265,6 +307,8 @@ typedef struct {
     lv_obj_t *alarm_btn;
     lv_obj_t *alarm_lbl;
     lv_obj_t *fill;            /* light brightness fill behind the card content */
+    int       slider_pct;      /* custom level-bar fill, 0..100 */
+    bool      bar_dragging;    /* custom level-bar touch drag in progress */
 
     /* Rich media_player card (artwork + transport). */
     lv_obj_t *media_art;
@@ -312,6 +356,7 @@ typedef struct {
     uint32_t cached_value_color;
     uint32_t cached_accent;
     int      w, h;
+    int      text_w;           /* header text column width for font fitting */
 } ha_tile_w_t;
 
 static lv_obj_t *s_parent = NULL;
@@ -495,12 +540,143 @@ static void tile_clicked_cb(lv_event_t *e) {
     ha_optimistic_apply(tw);
 }
 
+/* ── Flat HomeTiles-style level bar for brightness / speed tiles ───────── */
+static bool ha_area_intersect(const lv_area_t *a, const lv_area_t *b, lv_area_t *out) {
+    out->x1 = a->x1 > b->x1 ? a->x1 : b->x1;
+    out->y1 = a->y1 > b->y1 ? a->y1 : b->y1;
+    out->x2 = a->x2 < b->x2 ? a->x2 : b->x2;
+    out->y2 = a->y2 < b->y2 ? a->y2 : b->y2;
+    return out->x1 <= out->x2 && out->y1 <= out->y2;
+}
+
+static void ha_draw_flat_rect(lv_layer_t *layer, const lv_area_t *area,
+                              lv_color_t color, int radius) {
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.base.layer = layer;
+    d.bg_color = color;
+    d.bg_opa = LV_OPA_COVER;
+    d.border_opa = LV_OPA_TRANSP;
+    d.radius = radius;
+    lv_draw_rect(layer, &d, area);
+}
+
+static void ha_levelbar_draw_cb(lv_event_t *e) {
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_obj_t *bar = lv_event_get_current_target(e);
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!layer || !bar || !tw) return;
+    int pct = tw->slider_pct;
+    if (pct <= 0) return;
+    if (pct > 100) pct = 100;
+
+    lv_area_t area;
+    lv_obj_get_coords(bar, &area);
+    int w = lv_area_get_width(&area);
+    int h = lv_area_get_height(&area);
+    if (w < 8 || h < 6) return;
+
+    int radius = lv_obj_get_style_radius(bar, LV_PART_MAIN);
+    if (radius > h / 2) radius = h / 2;
+    int end_radius = h / 4;
+    if (end_radius < 2) end_radius = 2;
+    int min_fill = radius + end_radius;
+    if (min_fill > w) min_fill = w;
+    int fill = pct >= 100 ? w : (w * pct + 50) / 100;
+    if (fill < min_fill) fill = min_fill;
+    if (fill > w) fill = w;
+
+    lv_color_t accent = lv_color_hex(tw->cached_accent);
+    const lv_area_t clip_ori = layer->_clip_area;
+    lv_area_t clip;
+    lv_area_t start_range = { area.x1, area.y1, area.x1 + fill - end_radius - 1, area.y2 };
+    if (ha_area_intersect(&clip_ori, &start_range, &clip)) {
+        layer->_clip_area = clip;
+        ha_draw_flat_rect(layer, &area, accent, radius);
+    }
+    lv_area_t end_range = { area.x1 + fill - end_radius, area.y1, area.x1 + fill - 1, area.y2 };
+    if (ha_area_intersect(&clip_ori, &end_range, &clip)) {
+        layer->_clip_area = clip;
+        lv_area_t end_piece = { area.x1 + fill - 2 * end_radius, area.y1,
+                                area.x1 + fill - 1, area.y2 };
+        ha_draw_flat_rect(layer, &end_piece, accent, end_radius);
+    }
+    layer->_clip_area = clip_ori;
+
+    /* Card-coloured handle line at the fill end (HomeTiles level_bar). */
+    int hw = h * 7 / 100;
+    if (hw < 3) hw = 3;
+    int hh = h * 42 / 100;
+    if (hh < 6) hh = 6;
+    int cx = area.x1 + fill - 1;
+    int hx = cx - hw / 2;
+    int hy = area.y1 + (h - hh) / 2;
+    lv_area_t handle = { hx, hy, hx + hw - 1, hy + hh - 1 };
+    ha_draw_flat_rect(layer, &handle,
+                      lv_obj_get_style_bg_color(tw->tile, LV_PART_MAIN), hw / 2);
+}
+
+static int ha_bar_pct_at_x(ha_tile_w_t *tw, lv_coord_t x) {
+    if (!tw || !tw->slider) return 0;
+    lv_area_t area;
+    lv_obj_get_coords(tw->slider, &area);
+    int w = lv_area_get_width(&area);
+    if (w <= 0) return 0;
+    int rel = (int)x - area.x1;
+    int pct = (rel * 100 + w / 2) / w;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return pct;
+}
+
+static void ha_bar_update_from_point(ha_tile_w_t *tw) {
+    lv_indev_t *indev = lv_indev_active();
+    if (!tw || !indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    int pct = ha_bar_pct_at_x(tw, p.x);
+    if (pct != tw->slider_pct) {
+        tw->slider_pct = pct;
+        if (tw->slider) lv_obj_invalidate(tw->slider);
+    }
+}
+
+static void slider_pressed_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+    tw->bar_dragging = true;
+    tw->pre_view = tw->view;
+    ha_bar_update_from_point(tw);
+}
+
+static void slider_pressing_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw || !tw->bar_dragging) return;
+    ha_bar_update_from_point(tw);
+}
+
+static void slider_clicked_cb(lv_event_t *e) {
+    lv_event_stop_bubbling(e);
+}
+
+static void slider_cancel_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    tw->bar_dragging = false;
+    if (tw->view_valid) {
+        tw->slider_pct = tw->view.percent;
+        if (tw->slider) lv_obj_invalidate(tw->slider);
+    }
+}
+
 static void slider_released_cb(lv_event_t *e) {
     ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
     lv_obj_t *slider = lv_event_get_target(e);
     if (!tw || !slider || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+    if (tw->bar_dragging) ha_bar_update_from_point(tw);
+    tw->bar_dragging = false;
 
-    int pct = (int)lv_slider_get_value(slider);
+    int pct = tw->slider_pct;
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
 
@@ -708,6 +884,39 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
     return l;
 }
 
+/* HomeTiles-style text fitting: step the state/subtitle font down through the
+ * existing Montserrat ladder until the line fits the tile's text column. The
+ * fallback keeps the smallest font and lets LV_LABEL_LONG_DOT ellipsize. */
+static const lv_font_t *ha_fit_font(const char *text, int width, const lv_font_t *largest) {
+    if (!text || width <= 0 || !largest) return largest;
+    static const lv_font_t *const ladder[] = {
+        &lv_font_montserrat_16, &lv_font_montserrat_14,
+        &lv_font_montserrat_12, &lv_font_montserrat_10,
+    };
+    const int max_h = lv_font_get_line_height(largest);
+    const lv_font_t *pick = largest;
+    for (size_t i = 0; i < sizeof(ladder) / sizeof(ladder[0]); i++) {
+        if (lv_font_get_line_height(ladder[i]) > max_h) continue;
+        pick = ladder[i];
+        lv_point_t size;
+        lv_text_get_size(&size, text, ladder[i], 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (size.x <= width) return ladder[i];
+    }
+    return pick;
+}
+
+static void ha_set_fitted_text(lv_obj_t *lbl, const char *text, int width,
+                               const lv_font_t *largest) {
+    if (!lbl) return;
+    const lv_font_t *f = ha_fit_font(text, width, largest);
+    if (lv_obj_get_style_text_font(lbl, LV_PART_MAIN) != f) {
+        lv_obj_set_style_text_font(lbl, f, 0);
+    }
+    const int lh = lv_font_get_line_height(f);
+    if (lv_obj_get_height(lbl) != lh) lv_obj_set_height(lbl, lh);
+    set_text_if_changed(lbl, text);
+}
+
 /* Full-height accent fill strip across the left edge of a tile (V3 style). */
 static void tile_add_fill(ha_tile_w_t *tw, uint32_t accent, int w, int h, int pad)
 {
@@ -762,8 +971,7 @@ static lv_obj_t *make_chip(lv_obj_t *parent, const char *symbol, uint32_t accent
     lv_obj_set_style_border_opa(chip, 48, 0);
     lv_obj_set_style_shadow_width(chip, 0, 0);
 
-    const lv_font_t *ifont = size >= 38 ? &lv_font_montserrat_20 : &lv_font_montserrat_18;
-    lv_obj_t *icon = make_label(chip, symbol ? symbol : "", ifont,
+    lv_obj_t *icon = make_label(chip, symbol ? symbol : "", &lv_font_material_ha_24,
                                 ink_for_accent(accent));
     lv_obj_center(icon);
     if (icon_out) *icon_out = icon;
@@ -789,6 +997,14 @@ static lv_obj_t *build_header(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
 
     tw->chip = make_chip(header, symbol_for_icon(cfg->icon, cfg->domain),
                          accent, chip_size, &tw->icon);
+
+    int content_w = lv_obj_get_content_width(tw->tile);
+    if (content_w <= 0) {
+        content_w = lv_obj_get_width(tw->tile) -
+                    2 * lv_obj_get_style_pad_left(tw->tile, LV_PART_MAIN);
+    }
+    tw->text_w = content_w - chip_size - (tiny ? 7 : 9);
+    if (tw->text_w < 30) tw->text_w = 30;
 
     lv_obj_t *htxt = lv_obj_create(header);
     lv_obj_remove_style_all(htxt);
@@ -2110,26 +2326,32 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
                               cfg->domain == HA_DOMAIN_FAN ||
                               cfg->domain == HA_DOMAIN_HUMIDIFIER);
         if (room && slider_domain) {
-            tw->slider = lv_slider_create(body);
+            /* HomeTiles-style flat level bar: rounded track + custom-drawn
+             * fill/end cap/handle line, full-bar touch with no knob hit box. */
+            tw->slider = lv_obj_create(body);
+            lv_obj_remove_style_all(tw->slider);
             lv_obj_set_width(tw->slider, LV_PCT(100));
-            lv_obj_set_height(tw->slider, 8);
+            lv_obj_set_height(tw->slider, 20);
             lv_obj_set_style_margin_top(tw->slider, 10, 0);
-            lv_slider_set_range(tw->slider, 0, 100);
-            lv_slider_set_value(tw->slider, 0, LV_ANIM_OFF);
-            lv_obj_set_style_radius(tw->slider, 4, LV_PART_MAIN);
-            lv_obj_set_style_bg_color(tw->slider, lv_color_hex(0x08101d), LV_PART_MAIN);
-            lv_obj_set_style_bg_opa(tw->slider, 120, LV_PART_MAIN);
-            lv_obj_set_style_radius(tw->slider, 4, LV_PART_INDICATOR);
-            lv_obj_set_style_bg_color(tw->slider, lv_color_hex(accent), LV_PART_INDICATOR);
-            lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, LV_PART_INDICATOR);
-            lv_obj_set_style_radius(tw->slider, LV_RADIUS_CIRCLE, LV_PART_KNOB);
-            lv_obj_set_style_bg_color(tw->slider, lv_color_white(), LV_PART_KNOB);
-            lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, LV_PART_KNOB);
-            lv_obj_set_style_border_width(tw->slider, 0, LV_PART_KNOB);
-            lv_obj_set_style_shadow_width(tw->slider, 0, LV_PART_KNOB);
-            lv_obj_set_style_pad_all(tw->slider, 5, LV_PART_KNOB);
-            lv_obj_clear_flag(tw->slider, LV_OBJ_FLAG_GESTURE_BUBBLE);
+            lv_obj_set_style_radius(tw->slider, 10, 0);
+            lv_obj_set_style_bg_color(tw->slider,
+                lv_color_hex(rnight ? 0x130202 : 0x0b1626), 0);
+            lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_width(tw->slider, 1, 0);
+            lv_obj_set_style_border_color(tw->slider,
+                lv_color_hex(rnight ? 0x3a1212 : 0xffffff), 0);
+            lv_obj_set_style_border_opa(tw->slider, 20, 0);
+            lv_obj_clear_flag(tw->slider, LV_OBJ_FLAG_SCROLLABLE |
+                                             LV_OBJ_FLAG_GESTURE_BUBBLE |
+                                             LV_OBJ_FLAG_EVENT_BUBBLE);
+            lv_obj_add_flag(tw->slider, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+            lv_obj_add_event_cb(tw->slider, ha_levelbar_draw_cb,
+                                LV_EVENT_DRAW_MAIN_END, tw);
+            lv_obj_add_event_cb(tw->slider, slider_pressed_cb, LV_EVENT_PRESSED, tw);
+            lv_obj_add_event_cb(tw->slider, slider_pressing_cb, LV_EVENT_PRESSING, tw);
             lv_obj_add_event_cb(tw->slider, slider_released_cb, LV_EVENT_RELEASED, tw);
+            lv_obj_add_event_cb(tw->slider, slider_cancel_cb, LV_EVENT_PRESS_LOST, tw);
+            lv_obj_add_event_cb(tw->slider, slider_clicked_cb, LV_EVENT_CLICKED, tw);
         }
 
         if ((cfg->domain == HA_DOMAIN_CLIMATE || cfg->domain == HA_DOMAIN_WATER_HEATER) &&
@@ -2213,7 +2435,7 @@ static void apply_tile_accent(ha_tile_w_t *tw, uint32_t accent, int gb)
         lv_obj_set_style_bg_color(tw->fill, lv_color_hex(tile_fill_bg(accent)), 0);
     }
     if (tw->slider) {
-        lv_obj_set_style_bg_color(tw->slider, lv_color_hex(accent), LV_PART_INDICATOR);
+        lv_obj_invalidate(tw->slider);
     }
     if (tw->media_bar) {
         lv_obj_set_style_bg_color(tw->media_bar, lv_color_hex(lift_color(accent, 35)),
@@ -2243,7 +2465,7 @@ static void render_media_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
         if (tw->pill) {
             const char *sub = ok ? (artist[0] ? artist : (view->media_source[0] ? view->media_source : "Media"))
                                  : "Offline";
-            set_text_if_changed(tw->pill, sub);
+            ha_set_fitted_text(tw->pill, sub, tw->text_w, &lv_font_montserrat_12);
         }
     } else if (hero) {
         if (tw->media_overline) {
@@ -2268,7 +2490,7 @@ static void render_media_tile(ha_tile_w_t *tw, const ha_entity_view_t *view,
             } else {
                 snprintf(sbuf, sizeof(sbuf), "Unavailable");
             }
-            set_text_if_changed(tw->pill, sbuf);
+            ha_set_fitted_text(tw->pill, sbuf, tw->text_w, &lv_font_montserrat_12);
         }
     }
 
@@ -2472,7 +2694,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
     bool show_fill = false;
 
     if (!ok) {
-        if (tw->pill) set_text_if_changed(tw->pill, "Unavailable");
+        if (tw->pill) ha_set_fitted_text(tw->pill, "Unavailable", tw->text_w, &lv_font_montserrat_12);
         if (tw->cfg.domain == HA_DOMAIN_COVER) {
             if (tw->value) set_text_if_changed(tw->value, "--");
             if (tw->secondary) set_text_if_changed(tw->secondary, "");
@@ -2601,7 +2823,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         } else {
             snprintf(sub_buf, sizeof(sub_buf), "%s", view->value);
         }
-        if (tw->pill) set_text_if_changed(tw->pill, sub_buf);
+        if (tw->pill) ha_set_fitted_text(tw->pill, sub_buf, tw->text_w, &lv_font_montserrat_12);
         if (tw->value) set_text_if_changed(tw->value, view->value);
         if (tw->secondary) set_text_if_changed(tw->secondary, view->secondary);
         if (tw->cover_row) lv_obj_remove_flag(tw->cover_row, LV_OBJ_FLAG_HIDDEN);
@@ -2611,7 +2833,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         fill_pct = view->percent;
         show_fill = true;
     } else {
-        if (tw->pill) set_text_if_changed(tw->pill, sub_buf);
+        if (tw->pill) ha_set_fitted_text(tw->pill, sub_buf, tw->text_w, &lv_font_montserrat_12);
         if (tw->value) set_text_if_changed(tw->value, val_buf);
         if (tw->unit) set_text_if_changed(tw->unit, unit_buf);
         if (tw->secondary) set_text_if_changed(tw->secondary, cap_buf);
@@ -2638,11 +2860,13 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         }
         if (show) {
             lv_obj_remove_flag(tw->slider, LV_OBJ_FLAG_HIDDEN);
-            if (!lv_obj_has_state(tw->slider, LV_STATE_PRESSED)) {
-                lv_slider_set_value(tw->slider, pct, LV_ANIM_OFF);
+            if (!tw->bar_dragging && tw->slider_pct != pct) {
+                tw->slider_pct = pct;
+                lv_obj_invalidate(tw->slider);
             }
         } else {
             lv_obj_add_flag(tw->slider, LV_OBJ_FLAG_HIDDEN);
+            tw->slider_pct = pct;
         }
     }
 
@@ -2903,6 +3127,36 @@ static void ha_ensure_tree(lv_obj_t *parent) {
         layout.rows = HA_DASH_GRID_ROWS;
     }
     build_all(&layout);
+}
+
+int ha_page_preview_get(int subpage, ha_preview_tile_t *out, int max_count) {
+    if (!out || max_count <= 0 || subpage < 0 || subpage >= HA_DASH_MAX_PAGES) return 0;
+    const int gb = app_config_get()->color_brightness;
+    const bool rnight = current_theme && theme_is_red_night(current_theme);
+    int n = 0;
+    const int limit = s_tile_count < HA_DASH_MAX_TILES ? s_tile_count : HA_DASH_MAX_TILES;
+    for (int i = 0; i < limit && n < max_count; i++) {
+        const ha_tile_cfg_t *cfg = &s_layout.tiles[i];
+        if (cfg->page != subpage) continue;
+        uint32_t base_accent = cfg->has_accent
+            ? app_config_apply_brightness(cfg->accent, gb)
+            : app_config_apply_brightness(domain_accent(cfg->domain), gb);
+        uint32_t accent = theme_accent(base_accent);
+        uint32_t card;
+        if (cfg->has_bg) {
+            card = app_config_apply_brightness(cfg->bg, gb);
+            if (rnight) card = theme_red_luma(card);
+        } else {
+            card = tile_card_bg(accent);
+        }
+        out[n].x = cfg->x;
+        out[n].y = cfg->y;
+        out[n].w = cfg->w;
+        out[n].h = cfg->h;
+        out[n].color = card;
+        n++;
+    }
+    return n;
 }
 
 void ha_page_reset_tree(void) {
