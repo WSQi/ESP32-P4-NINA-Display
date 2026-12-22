@@ -118,13 +118,13 @@ static bool ha_avail2(void) { return app_config_get()->ha_enabled && ha_page_get
 
 static const page_ops_t s_ha_page_ops[HA_DASH_MAX_PAGES] = {
     { .create = ha_create0, .destroy = NULL, .get_obj = ha_ops_get_obj0,
-      .show = NULL, .hide = NULL, .apply_theme = ha_page_apply_theme,
+      .show = NULL, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
       .is_available = ha_avail0 },
     { .create = ha_create1, .destroy = NULL, .get_obj = ha_ops_get_obj1,
-      .show = NULL, .hide = NULL, .apply_theme = ha_page_apply_theme,
+      .show = NULL, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
       .is_available = ha_avail1 },
     { .create = ha_create2, .destroy = NULL, .get_obj = ha_ops_get_obj2,
-      .show = NULL, .hide = NULL, .apply_theme = ha_page_apply_theme,
+      .show = NULL, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
       .is_available = ha_avail2 },
 };
 
@@ -335,6 +335,18 @@ typedef struct {
 } dot_rail_motion_t;
 
 static lv_obj_t *indicator_cont = NULL;
+static lv_timer_t *auto_theme_timer = NULL;
+static bool s_auto_theme_light = false;
+static void auto_theme_tick_cb(lv_timer_t *t) {
+    (void)t;
+    const app_config_t *cfg = app_config_get();
+    if (!cfg || cfg->theme_index != 10) return;
+    bool now_light = themes_get(10)->is_light;
+    if (now_light != s_auto_theme_light) {
+        s_auto_theme_light = now_light;
+        nina_dashboard_apply_theme(10);
+    }
+}
 static dot_rail_t indicator_rail;
 static int indicator_active_pos = -1;
 static page_ref_t indicator_refs[DASH_NAV_MAX];
@@ -359,6 +371,8 @@ void nina_dashboard_invalidate_disconnect_gate(int instance);
 
 static void update_indicators(void);
 static void swipe_preview_show(void);
+static void swipe_preview_dismiss(void);
+static void swipe_preview_gesture_cb(lv_event_t *e);
 static void layout_cycle_tick_cb(lv_timer_t *t);
 static void fade_anim_cb(void *obj, int32_t v);
 static bool layout_uses_round_overlay(uint8_t layout);
@@ -1547,6 +1561,12 @@ static void rail_populate(dot_rail_t *r, lv_obj_t *parent, int total,
 
 /* ── Global page indicator (tiny dots, current page as a short pill) ─── */
 
+static void indicator_click_cb(lv_event_t *e) {
+    lv_event_stop_bubbling(e);
+    if (swipe_preview_visible) swipe_preview_dismiss();
+    else swipe_preview_show();
+}
+
 static void create_page_indicator(lv_obj_t *parent) {
     /* Idempotent on re-call: tear down any prior strip first so repeated
      * enable/disable cycles do not leak internal heap. Deleting indicator_cont
@@ -1584,9 +1604,11 @@ static void create_page_indicator(lv_obj_t *parent) {
     lv_obj_set_style_border_width(indicator_cont, 1, 0);
     lv_obj_set_style_border_color(indicator_cont, lv_color_hex(ind_bd), 0);
     lv_obj_set_style_border_opa(indicator_cont, LV_OPA_COVER, 0);
-    lv_obj_clear_flag(indicator_cont, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(indicator_cont, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_layout(indicator_cont, LV_LAYOUT_NONE);
     lv_obj_add_flag(indicator_cont, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(indicator_cont, indicator_click_cb, LV_EVENT_CLICKED, NULL);
 }
 
 /* ── Swipe preview overlay ───────────────────────────────────────────── */
@@ -2083,6 +2105,20 @@ static int swipe_preview_card_height(int dist)
                        : SWIPE_PREVIEW_CARD_OUT_H;
 }
 
+static void swipe_preview_card_cb(lv_event_t *e) {
+    lv_event_stop_bubbling(e);
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    if (idx < 0 || idx >= total_page_count) return;
+    if (idx == active_page) {
+        swipe_preview_dismiss();
+        return;
+    }
+    nina_dashboard_show_page_user(idx);
+    if (active_page == idx) {
+        nav_arbiter_submit_user(idx, esp_timer_get_time() / 1000);
+    }
+}
+
 static lv_obj_t *swipe_preview_card(lv_obj_t *parent, const nav_page_item_t *item,
                                     int dist, int x, int y)
 {
@@ -2125,8 +2161,11 @@ static lv_obj_t *swipe_preview_card(lv_obj_t *parent, const nav_page_item_t *ite
         lv_color_hex(dash_bright(selected ? current_theme->progress_color
                                          : current_theme->bento_border)), 0);
     lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
-    lv_obj_clear_flag(card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_layout(card, LV_LAYOUT_NONE);
+    lv_obj_add_event_cb(card, swipe_preview_card_cb, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)item->page_idx);
 
     lv_obj_t *thumb = lv_obj_create(card);
     lv_obj_remove_style_all(thumb);
@@ -2328,7 +2367,11 @@ static void swipe_preview_create(lv_obj_t *parent)
 
     swipe_preview_panel = lv_obj_create(swipe_preview_layer);
     lv_obj_remove_style_all(swipe_preview_panel);
-    lv_obj_clear_flag(swipe_preview_panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_opa(swipe_preview_panel, LV_OPA_COVER, 0);
+    lv_obj_add_flag(swipe_preview_panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(swipe_preview_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(swipe_preview_panel, swipe_preview_gesture_cb,
+                        LV_EVENT_GESTURE, NULL);
     lv_obj_align(swipe_preview_panel, LV_ALIGN_BOTTOM_MID, 0, SWIPE_PREVIEW_DOCK_EXTRA_B);
     lv_obj_set_style_opa(swipe_preview_panel, LV_OPA_COVER, 0);
     lv_obj_set_layout(swipe_preview_panel, LV_LAYOUT_NONE);
@@ -2337,6 +2380,36 @@ static void swipe_preview_create(lv_obj_t *parent)
                                           SWIPE_PREVIEW_HOLD_MS, NULL);
     lv_timer_set_repeat_count(swipe_preview_timer, -1);
     lv_timer_pause(swipe_preview_timer);
+}
+
+static void swipe_preview_dismiss(void)
+{
+    if (!swipe_preview_layer || !swipe_preview_panel) return;
+    if (lv_obj_has_flag(swipe_preview_layer, LV_OBJ_FLAG_HIDDEN)) return;
+    swipe_preview_timer_cb(swipe_preview_timer);
+}
+
+static void swipe_preview_gesture_cb(lv_event_t *e) {
+    (void)e;
+    if (!swipe_preview_visible) return;
+    lv_indev_t *indev = lv_indev_get_act();
+    if (!indev) return;
+    lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+    if (dir != LV_DIR_LEFT && dir != LV_DIR_RIGHT) return;
+    nav_page_item_t items[DASH_NAV_MAX];
+    int total = nav_collect_items(items, DASH_NAV_MAX);
+    int cur = -1;
+    for (int i = 0; i < total; i++) {
+        if (items[i].page_idx == active_page) { cur = i; break; }
+    }
+    if (cur < 0 || total <= 1) return;
+    int next = (cur + (dir == LV_DIR_LEFT ? 1 : total - 1)) % total;
+    int idx = items[next].page_idx;
+    nina_dashboard_show_page_user(idx);
+    if (active_page == idx) {
+        nav_arbiter_submit_user(idx, esp_timer_get_time() / 1000);
+    }
+    lv_indev_wait_release(indev);
 }
 
 static void swipe_preview_show(void)
@@ -2388,10 +2461,20 @@ void nina_dashboard_set_page_change_cb(nina_page_change_cb_t cb) {
     page_change_cb = cb;
 }
 
-/* Any touch on the screen — sets flag to wake from screen sleep */
+/* Any touch on the screen — sets flag to wake from screen sleep and records
+ * the press position for the top/bottom edge-swipe shortcuts. */
+static lv_coord_t screen_press_y = -1;
+static lv_coord_t screen_press_x = -1;
 static void screen_press_cb(lv_event_t *e) {
     LV_UNUSED(e);
     screen_touch_wake = true;
+    lv_indev_t *indev = lv_indev_active();
+    if (indev) {
+        lv_point_t p;
+        lv_indev_get_point(indev, &p);
+        screen_press_x = p.x;
+        screen_press_y = p.y;
+    }
 }
 
 /* Walk the user-defined page order. Returns the next navigable absolute page
@@ -2444,6 +2527,17 @@ static void gesture_event_cb(lv_event_t *e) {
     if (active_page == SETTINGS_PAGE_IDX(page_count)) return;
 
     lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+    /* Edge swipes: top edge down opens Settings; bottom edge up goes Home. */
+    if (dir == LV_DIR_BOTTOM && screen_press_y >= 0 && screen_press_y < 56) {
+        nina_dashboard_open_settings_user();
+        lv_indev_wait_release(lv_indev_active());
+        return;
+    }
+    if (dir == LV_DIR_TOP && screen_press_y >= screen_size() - 56) {
+        nina_dashboard_go_home_user();
+        lv_indev_wait_release(lv_indev_active());
+        return;
+    }
     int new_page = active_page;
 
     if (dir == LV_DIR_LEFT) {
@@ -3034,6 +3128,10 @@ void create_nina_dashboard(lv_obj_t *parent, int instance_count) {
     if (!s_cycle_timer) s_cycle_timer = lv_timer_create(layout_cycle_tick_cb, 1000, NULL);
 
     nina_dashboard_apply_theme(cfg->theme_index);
+    s_auto_theme_light = themes_get(10)->is_light;
+    if (!auto_theme_timer) {
+        auto_theme_timer = lv_timer_create(auto_theme_tick_cb, 60000, NULL);
+    }
 }
 
 bool nina_dashboard_slot_available(int instance) {
@@ -3182,6 +3280,25 @@ void nina_dashboard_show_page_user(int page_index)
     if (active_page == page_index && prev != page_index) {
         swipe_preview_show();
     }
+}
+
+void nina_dashboard_open_settings_user(void) {
+    int settings_idx = SETTINGS_PAGE_IDX(page_count);
+    if (active_page == settings_idx) return;
+    if (!page_is_navigable(settings_idx)) return;
+    nina_dashboard_show_page_animated(settings_idx, 0, 1);
+    nav_arbiter_submit_user(settings_idx, esp_timer_get_time() / 1000);
+}
+
+void nina_dashboard_go_home_user(void) {
+    int home = nav_arbiter_home_page();
+    if (home < 0 || home == SETTINGS_PAGE_IDX(page_count)) {
+        home = PAGE_IDX_CLOCK;
+        if (!page_is_navigable(home)) home = PAGE_IDX_SUMMARY;
+    }
+    if (home < 0 || home == active_page || !page_is_navigable(home)) return;
+    nina_dashboard_show_page_user(home);
+    nav_arbiter_submit_user(home, esp_timer_get_time() / 1000);
 }
 
 int nina_dashboard_get_active_page(void) {

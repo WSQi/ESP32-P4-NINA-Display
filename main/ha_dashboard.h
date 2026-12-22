@@ -60,6 +60,25 @@ extern "C" {
 #define HA_DASH_MAX_TILES      12
 #define HA_DASH_MAX_PAGES       3
 #define HA_DASH_GRID_COLS       4
+#define HA_DASH_TYPE_LEN       16
+#define HA_DASH_AUX_LEN        48
+#define HA_RULE_MAX             3
+#define HA_RULE_STATE_LEN      24
+#define HA_VIEW_HISTORY_POINTS 16
+#define HA_VIEW_MAX_OPTIONS     8
+#define HA_VIEW_OPTION_LEN     32
+#define HA_CAL_EVENTS_MAX       4
+#define HA_CAL_TITLE_LEN       40
+#define HA_CAL_WHEN_LEN        20
+#define HA_VIEW_MODES_MAX       6
+#define HA_VIEW_MODE_LEN       20
+#define HA_STATUS_MAX_NOTES     4
+#define HA_NOTE_TITLE_LEN      48
+#define HA_NOTE_MSG_LEN       128
+#define HA_STATUS_MAX_TIMERS    4
+#define HA_TIMER_NAME_LEN      40
+#define HA_TIMER_STATE_LEN     12
+#define HA_TIMER_FINISH_LEN    32
 
 /* Upper bound for a media_player tile's output-device picker. */
 #define HA_MEDIA_MAX_SOURCES    6
@@ -104,6 +123,14 @@ typedef enum {
     HA_DOMAIN_WEATHER,
     HA_DOMAIN_CAMERA,
     HA_DOMAIN_IMAGE,
+    HA_DOMAIN_NUMBER,
+    HA_DOMAIN_SELECT,
+    HA_DOMAIN_DATETIME,
+    HA_DOMAIN_LOCK,
+    HA_DOMAIN_CALENDAR,
+    HA_DOMAIN_ENERGY,
+    HA_DOMAIN_POWER_FLOW,
+    HA_DOMAIN_FOLDER,
 } ha_domain_t;
 
 /** Capability bits — one mapping table drives both the web editor and the
@@ -125,6 +152,12 @@ typedef enum {
     HA_CAP_MOWER_ACTIONS    = 1u << 12,
     HA_CAP_PRESS            = 1u << 13,
     HA_CAP_CAMERA           = 1u << 14,
+    HA_CAP_NUMBER           = 1u << 15,
+    HA_CAP_SELECT           = 1u << 16,
+    HA_CAP_DATETIME         = 1u << 17,
+    HA_CAP_LOCK             = 1u << 18,
+    HA_CAP_HISTORY          = 1u << 19,
+    HA_CAP_CALENDAR         = 1u << 20,
 } ha_capability_t;
 
 /** Static per-domain description (capabilities + the service names used). */
@@ -138,6 +171,18 @@ typedef struct {
     const char *off_service;       /* "" = none */
 } ha_domain_info_t;
 
+/** Optional per-tile state/value rule (color or icon override). */
+typedef struct {
+    char     state[HA_RULE_STATE_LEN]; /* raw state match (or on/off); empty = any */
+    bool     has_above;
+    float    above;
+    bool     has_below;
+    float    below;
+    bool     has_color;
+    uint32_t color;
+    char     icon[HA_DASH_ICON_LEN];
+} ha_tile_rule_t;
+
 /** One tile in the saved layout. */
 typedef struct {
     char        id[HA_DASH_ID_LEN];
@@ -146,8 +191,16 @@ typedef struct {
     char        icon[HA_DASH_ICON_LEN];
     char        unit[HA_DASH_UNIT_LEN];
     char        attribute[HA_DASH_ATTR_LEN];
+    char        type[HA_DASH_TYPE_LEN]; /* optional override: energy/power_flow/folder */
+    char        aux[3][HA_DASH_AUX_LEN]; /* extra entities (power flow / folder target) */
     uint8_t     x, y, w, h;
     uint8_t     page;              /* 0..HA_DASH_MAX_PAGES-1 */
+    uint8_t     display_mode;      /* sensor/energy view: 0 auto,1 value,2 bar,3 gauge,4 graph */
+    uint8_t     popup_mode;        /* 0 default,1 long press,2 tap,3 never */
+    uint8_t     decimals;          /* number display precision */
+    bool        has_decimals;
+    uint8_t     rule_count;
+    ha_tile_rule_t rules[HA_RULE_MAX];
     ha_domain_t domain;
     bool        has_accent;
     uint32_t    accent;            /* 0xRRGGBB */
@@ -197,7 +250,70 @@ typedef struct {
      * it for its "Play on" picker. */
     uint8_t  media_source_count;
     char     media_sources[HA_MEDIA_MAX_SOURCES][HA_MEDIA_SOURCE_LEN];
+
+    /* Number / select / datetime / lock / weather / light extras. */
+    bool     has_range;
+    float    min_val;
+    float    max_val;
+    float    step;
+    uint8_t  option_count;
+    char     options[HA_VIEW_MAX_OPTIONS][HA_VIEW_OPTION_LEN];
+    bool     has_date;
+    bool     has_time;
+    int      year, month, day;
+    int      hour, minute, second;
+    bool     supports_color_temp;
+    float    color_temp;
+    float    min_color_temp;
+    float    max_color_temp;
+    float    humidity;
+    float    wind_speed;
+    float    pressure;
+    bool     has_humidity;
+    bool     has_wind;
+    bool     has_pressure;
+    uint8_t  mode_count;
+    char     modes[HA_VIEW_MODES_MAX][HA_VIEW_MODE_LEN];
+    bool     supports_tilt;
+    float    tilt;
+    bool     supports_volume;
+    float    volume;
+
+    /* Additional entities (Power Flow: primary = solar/home, aux = grid/battery/etc). */
+    float    aux_values[3];
+    bool     aux_valid[3];
+
+    /* History / calendar cache (filled by the HA poll task). */
+    float    history[HA_VIEW_HISTORY_POINTS];
+    uint8_t  history_count;
+    bool     history_binary;
+    bool     history_valid;
+    uint8_t  calendar_count;
+    char     calendar_titles[HA_CAL_EVENTS_MAX][HA_CAL_TITLE_LEN];
+    char     calendar_when[HA_CAL_EVENTS_MAX][HA_CAL_WHEN_LEN];
 } ha_entity_view_t;
+
+/** One persistent notification from Home Assistant (Status card). */
+typedef struct {
+    char title[HA_NOTE_TITLE_LEN];
+    char message[HA_NOTE_MSG_LEN];
+} ha_note_t;
+
+/** One running timer from Home Assistant (Status card / head-bar pill). */
+typedef struct {
+    char entity_id[HA_DASH_ENTITY_LEN];
+    char name[HA_TIMER_NAME_LEN];
+    char state[HA_TIMER_STATE_LEN];        /* active | paused */
+    char finishes_at[HA_TIMER_FINISH_LEN]; /* ISO timestamp, may be empty */
+} ha_timer_t;
+
+/** Home-wide status snapshot (notifications + running timers). */
+typedef struct {
+    uint8_t    note_count;
+    ha_note_t  notes[HA_STATUS_MAX_NOTES];
+    uint8_t    timer_count;
+    ha_timer_t timers[HA_STATUS_MAX_TIMERS];
+} ha_status_t;
 
 /** One local Spotify-capable player from homeassistant's media_player list. */
 typedef struct {
@@ -278,6 +394,29 @@ void ha_label_from_entity(const char *entity_id, char *out, size_t out_len);
 
 /** Resolve the tile's default icon key from its domain. */
 const char *ha_icon_for_domain(ha_domain_t domain);
+
+/** Apply a tile's optional state/value rules to @p view. The first rule whose
+ *  conditions all match wins and may override the accent colour and/or icon
+ *  key. Returns true when a rule matched. Pure (host-tested). */
+bool ha_tile_rules_apply(const ha_tile_cfg_t *cfg, const ha_entity_view_t *view,
+                         bool *has_color, uint32_t *color,
+                         char *icon, size_t icon_len);
+
+/** Parse one HA /api/history/period response (series array of state objects)
+ *  into a downsampled numeric series. Binary sensors are normalized to 0/1.
+ *  Returns the number of points written (0..max_points). */
+int ha_history_parse(const char *json, bool binary, float *out, int max_points);
+
+/** Parse one HA /api/calendars/<entity> response (array of events) into
+ *  @p view's calendar_* fields and update value/secondary for the tile. */
+int ha_calendar_parse(const char *json, ha_entity_view_t *view);
+
+/** Parse the small JSON status template response (notifications + timers)
+ *  into @p out. Returns the total number of entries written. */
+int ha_status_parse(const char *json, ha_status_t *out);
+
+/** Parse a numeric HA state string (full-string match, finite). */
+bool ha_state_to_number(const char *raw, float *out);
 
 #ifdef __cplusplus
 }

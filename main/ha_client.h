@@ -61,6 +61,12 @@ typedef struct {
     uint8_t          local_media_count;
     uint32_t         local_media_gen;    /* bumped on every completed attempt */
     bool             local_media_loaded; /* an attempt finished (ok or not) */
+
+    /* Home-wide status snapshot (persistent notifications + running timers)
+     * used by the HA head bar and Status card. Polled at a slow cadence. */
+    ha_status_t      status;
+    uint32_t         status_gen;
+    bool             status_loaded;
 } ha_data_t;
 
 /** A queued service call. Built by the LVGL tile callbacks, executed by the
@@ -75,6 +81,8 @@ typedef struct {
     float temperature;
     bool has_percentage;
     int  percentage;        /* 0..100 */
+    bool has_humidity;
+    int  humidity;          /* 0..100 (humidifier.set_humidity) */
     bool has_hvac_mode;
     char hvac_mode[24];
     bool has_position;
@@ -84,6 +92,21 @@ typedef struct {
     bool has_media;         /* media_player.play_media (launch app on a device) */
     char media_content_type[16];
     char media_content_id[80];
+    bool has_value;         /* number.set_value / input_number.set_value */
+    float value;
+    bool has_option;        /* select.select_option / input_select.select_option */
+    char option[HA_VIEW_OPTION_LEN];
+    bool has_volume_level;  /* media_player.volume_set (0.0..1.0) */
+    float volume_level;
+    bool has_tilt;          /* cover.set_cover_tilt_position (0..100) */
+    int tilt_position;
+    bool has_datetime;      /* datetime.set_datetime / input_datetime.set_datetime */
+    char dt_date[16];       /* YYYY-MM-DD, empty = omit */
+    char dt_time[16];       /* HH:MM:SS, empty = omit */
+    bool has_color_temp;    /* light.turn_on color_temp_kelvin */
+    int  color_temp_kelvin;
+    bool has_duration;      /* timer.change duration string */
+    char duration[16];
 } ha_service_call_t;
 
 /** Callback used by ha_client_poll_cameras() to hand a fetched JPEG to the UI

@@ -178,15 +178,26 @@ static void fit_theme_screen(lv_obj_t *screen)
         if (ui_chord_half(half_h) >= half_w) break;
         gap--;
     }
+    uint32_t n = lv_obj_get_child_count(hub_grid_obj);
+    int rows = (int)((n + 2) / 3);
+    if (rows < 1) rows = 1;
     int grid_w = 3 * HUBR_CARD_W + 2 * gap;
-    int grid_h = 3 * HUBR_CARD_H + 2 * gap;
+    int grid_h = rows * HUBR_CARD_H + (rows - 1) * gap;
+    int max_h = screen_size() - 240;
+    bool scroll = (grid_h > max_h);
 
     lv_obj_set_layout(hub_grid_obj, LV_LAYOUT_NONE);
-    lv_obj_set_size(hub_grid_obj, grid_w, grid_h);
+    lv_obj_set_size(hub_grid_obj, grid_w, scroll ? max_h : grid_h);
     lv_obj_set_style_pad_all(hub_grid_obj, 0, 0);
-    lv_obj_align(hub_grid_obj, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_align(hub_grid_obj, LV_ALIGN_CENTER, 0, scroll ? -16 : 0);
+    if (scroll) {
+        lv_obj_add_flag(hub_grid_obj, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_dir(hub_grid_obj, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(hub_grid_obj, LV_SCROLLBAR_MODE_OFF);
+    } else {
+        lv_obj_clear_flag(hub_grid_obj, LV_OBJ_FLAG_SCROLLABLE);
+    }
 
-    uint32_t n = lv_obj_get_child_count(hub_grid_obj);
     for (uint32_t i = 0; i < n; i++) {
         lv_obj_t *card = lv_obj_get_child(hub_grid_obj, i);
         lv_obj_set_size(card, HUBR_CARD_W, HUBR_CARD_H);

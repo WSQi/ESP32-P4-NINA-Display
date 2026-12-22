@@ -23,10 +23,15 @@ typedef struct {
     uint32_t rms_color;
     uint32_t hfr_color;
     bool is_red_night;
+    bool is_light;
 } theme_t;
 
 static inline bool theme_is_red_night(const theme_t *t) {
     return t && t->is_red_night;
+}
+
+static inline bool theme_is_light(const theme_t *t) {
+    return t && t->is_light;
 }
 
 /**

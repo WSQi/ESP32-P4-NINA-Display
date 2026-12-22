@@ -45,6 +45,12 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
  */
 void nina_dashboard_show_page_user(int page_index);
 
+/** Open Settings as a user action (cross-fade; modal freeze via show_page_at). */
+void nina_dashboard_open_settings_user(void);
+
+/** Go to the configured Home Page as a user action (edge-swipe shortcut). */
+void nina_dashboard_go_home_user(void);
+
 /**
  * @brief Get the currently active page index
  * @return Active page index (0-2)

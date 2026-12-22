@@ -355,6 +355,18 @@ typedef struct {
  * fixed palette (Classic keeps the original editorial constants verbatim).
  */
 static void resolve_palette(clk_palette_t *p, bool red_night) {
+    if (current_theme && current_theme->is_light) {
+        p->bg        = current_theme->bg_main;
+        p->primary   = current_theme->text_color;
+        p->secondary = current_theme->text_color;
+        p->tertiary  = current_theme->label_color;
+        p->dim       = current_theme->label_color;
+        p->condition = current_theme->progress_color;
+        p->rule      = current_theme->bento_border;
+        p->bar_label = current_theme->label_color;
+        p->accent    = current_theme->progress_color;
+        return;
+    }
     if (red_night) {
         p->bg        = current_theme->bg_main;        /* black */
         p->primary   = current_theme->text_color;     /* bright red */

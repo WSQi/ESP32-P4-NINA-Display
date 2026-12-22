@@ -159,6 +159,25 @@
     #ha-root .dev-tile .t-sub { font-size:2.6cqmin; color:var(--ha-label); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     #ha-root .ha-device-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
       color:var(--ha-label); font-size:3.4cqmin; text-align:center; padding:8cqmin; }
+    #ha-root .ha-rule-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+      padding:8px; border:1px solid rgba(255,255,255,0.08); border-radius:8px; margin-bottom:6px; }
+    #ha-root .ha-rule-row .input { padding:5px 8px; font-size:0.76rem; min-height:0; width:auto; }
+    #ha-root .ha-rule-row input[type="number"] { width:68px; }
+    #ha-root .ha-rule-row .swatch { width:32px; height:30px; }
+    #ha-root .dev-viz { flex:1; min-height:0; display:flex; align-items:stretch; margin-top:1.4cqmin; }
+    #ha-root .dev-viz svg { width:100%; height:100%; display:block; }
+    #ha-root .dev-bar { flex:1; align-self:center; height:2.2cqmin; border-radius:2cqmin;
+      background:color-mix(in srgb, var(--ha-label) 28%, transparent); overflow:hidden; }
+    #ha-root .dev-bar > span { display:block; height:100%; background:var(--viz-accent,#7aa2f7); border-radius:2cqmin; }
+    #ha-root .dev-bars { flex:1; display:flex; align-items:flex-end; gap:0.5cqmin; min-height:0; }
+    #ha-root .dev-bars > i { flex:1; background:var(--viz-accent,#7aa2f7); border-radius:0.6cqmin 0.6cqmin 0 0; opacity:0.85; }
+    #ha-root .dev-timeline { flex:1; align-self:center; height:2.4cqmin; display:flex; gap:0.4cqmin;
+      border-radius:2cqmin; background:color-mix(in srgb, var(--ha-label) 22%, transparent); padding:0.3cqmin; }
+    #ha-root .dev-timeline > i { flex:1; border-radius:0.5cqmin; background:transparent; }
+    #ha-root .dev-timeline > i.on { background:var(--viz-accent,#74ccb5); }
+    #ha-root .dev-pf { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:0.8cqmin; align-content:center;
+      font-size:2.2cqmin; color:var(--ha-label); min-height:0; }
+    #ha-root .dev-pf b { color:var(--ha-text); font-weight:600; }
 
     /* two-column layout: settings LEFT, live preview RIGHT (sticky) */
     #ha-root .ha-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; }
@@ -327,27 +346,39 @@
     climate:"Climate", fan:"Fan", humidifier:"Humidifier", water_heater:"Water Heater",
     cover:"Cover", alarm_control_panel:"Alarm", media_player:"Media Player",
     vacuum:"Vacuum", lawn_mower:"Lawn Mower", sensor:"Sensor", binary_sensor:"Binary Sensor",
-    weather:"Weather", camera:"Camera", image:"Image"
+    weather:"Weather", camera:"Camera", image:"Image",
+    number:"Number", input_number:"Number", select:"Select", input_select:"Select",
+    datetime:"Date / Time", input_datetime:"Date / Time", time:"Time", date:"Date",
+    lock:"Lock", calendar:"Calendar", energy:"Energy", power_flow:"Power Flow", folder:"Folder"
   };
   const HA_ICONS = ["", "light", "switch", "button", "thermostat", "fan", "droplet",
-                    "blinds", "shield", "music", "robot", "mower", "weather", "camera", "gauge"];
+                    "blinds", "shield", "music", "robot", "mower", "weather", "camera",
+                    "gauge", "lock", "list", "calendar", "bolt", "flow", "folder", "tune"];
   const HA_ICON_GLYPH = {
     light:"💡", switch:"⏻", button:"⏺", thermostat:"🌡", fan:"🌀", droplet:"💧",
     blinds:"🪟", shield:"🛡", music:"🎵", robot:"🤖", mower:"🌱", weather:"⛅",
-    camera:"📷", gauge:"📈"
+    camera:"📷", gauge:"📈", lock:"🔒", list:"📋", calendar:"📅", bolt:"⚡",
+    flow:"🔀", folder:"📁", tune:"🎛"
   };
   const HA_DOMAIN_GLYPH = {
     light:"💡", switch:"⏻", input_boolean:"⏻", button:"⏺", climate:"🌡", fan:"🌀",
     humidifier:"💧", water_heater:"🌡", cover:"🪟", alarm_control_panel:"🛡",
     media_player:"🎵", vacuum:"🤖", lawn_mower:"🌱", sensor:"📈", binary_sensor:"📡",
-    weather:"⛅", camera:"📷", image:"📷"
+    weather:"⛅", camera:"📷", image:"📷", number:"🎚", input_number:"🎚",
+    select:"📋", input_select:"📋", datetime:"📅", input_datetime:"📅",
+    time:"⏰", date:"📅", datetime:"📅", lock:"🔒", calendar:"📅",
+    energy:"⚡", power_flow:"🔀", folder:"📁"
   };
   const HA_ACCENT = {
     light:"#f59e0b", switch:"#10b981", input_boolean:"#10b981", button:"#22c55e",
     climate:"#f97316", fan:"#06b6d4", humidifier:"#38bdf8", water_heater:"#f97316",
     cover:"#8b5cf6", alarm_control_panel:"#ef4444", media_player:"#ec4899",
     vacuum:"#14b8a6", lawn_mower:"#14b8a6", sensor:"#94a3b8", binary_sensor:"#a78bfa",
-    weather:"#60a5fa", camera:"#3b82f6", image:"#3b82f6"
+    weather:"#60a5fa", camera:"#3b82f6", image:"#3b82f6",
+    number:"#7fa8f0", input_number:"#7fa8f0", select:"#b69df5", input_select:"#b69df5",
+    datetime:"#e0a09a", input_datetime:"#e0a09a", time:"#e0a09a", date:"#e0a09a",
+    lock:"#e0b05a", calendar:"#7ca8e8", energy:"#ecc45a", power_flow:"#6fd3a4",
+    folder:"#c8a6ff"
   };
 
   /* ── state ─────────────────────────────────────────────────────────── */
@@ -363,6 +394,17 @@
   const uid = () => "t" + Math.random().toString(36).slice(2, 8);
   const clampInt = (v, lo, hi) => { v = parseInt(v, 10); if (!isFinite(v)) v = lo; return Math.max(lo, Math.min(hi, v)); };
   const domainOf = (id) => String(id || "").split(".")[0] || "";
+  function effDomain(t){
+    if (!t) return "";
+    if (t.type === "energy" || t.type === "power_flow" || t.type === "folder") return t.type;
+    return domainOf(t.entity_id);
+  }
+  function domainLabel(d){
+    if (d === "input_number") return "number";
+    if (d === "input_select") return "select";
+    if (d === "input_datetime" || d === "time" || d === "date") return "datetime";
+    return d;
+  }
   const humanize = (s) => String(s || "").replace(/[_-]/g, " ").replace(/^\w/, c => c.toUpperCase());
 
   function tileById(id){ return haTiles.find(t => t.id === id) || null; }
@@ -441,9 +483,11 @@
     return t.label || (t.entity_id ? haEntityName(t.entity_id) : "New tile");
   }
   function haValueFor(t){
+    const d = effDomain(t);
+    if (d === "folder") return "Open";
+    if (d === "calendar") return "No events";
     const st = haEntityState(t.entity_id);
     if (!st || st === "unavailable" || st === "unknown") return "--";
-    const d = domainOf(t.entity_id);
     if (d === "light" || d === "switch" || d === "input_boolean" || d === "fan" ||
         d === "humidifier" || d === "climate" || d === "water_heater") {
       return st === "on" ? "On" : (st === "off" ? "Off" : humanize(st));
@@ -451,24 +495,67 @@
     if (d === "cover") return humanize(st);
     if (d === "media_player") return humanize(st);
     if (d === "camera" || d === "image") return "Snapshot";
+    if (d === "lock") return humanize(st);
+    if (d === "select" || d === "input_select") return humanize(st);
+    if (d === "number" || d === "input_number") {
+      if (t.decimals != null && t.decimals !== "") {
+        const n = parseFloat(st);
+        if (isFinite(n)) return n.toFixed(clampInt(t.decimals, 0, 3));
+      }
+      return String(st);
+    }
     return String(st);
   }
   function haSubFor(t){
+    const d = effDomain(t);
+    if (d === "folder") {
+      const n = (t.aux || []).filter(Boolean).length;
+      return n ? (n + " grouped tile" + (n === 1 ? "" : "s")) : "Folder";
+    }
+    if (d === "power_flow") return "Solar / Grid / Battery / Home";
     if (!t.entity_id) return "Pick an entity";
-    const d = domainOf(t.entity_id);
     const e = haEntities[t.entity_id];
     if (e && e.state === "unavailable") return "Unavailable";
     if (d === "camera" || d === "image") return "Camera snapshot";
-    if (d === "sensor" || d === "binary_sensor" || d === "weather") return (HA_DOMAINS[d] || d);
-    return HA_DOMAINS[d] || d;
+    if (d === "calendar") return "Upcoming events";
+    return HA_DOMAINS[d] || HA_DOMAINS[domainOf(t.entity_id)] || d;
+  }
+  function haRuleFor(t){
+    const e = haEntities[t.entity_id];
+    if (!e || !Array.isArray(t.rules)) return null;
+    const st = String(e.state || "");
+    const low = st.toLowerCase();
+    const truthy = ["on","open","home","playing","cleaning","mowing","locked"].includes(low);
+    const num = parseFloat(st);
+    for (const r of t.rules) {
+      if (!r) continue;
+      if (r.state) {
+        const want = String(r.state).toLowerCase();
+        if (want === "on" || want === "true") { if (!truthy) continue; }
+        else if (want === "off" || want === "false") { if (truthy) continue; }
+        else if (low !== want) continue;
+      }
+      if (r.above != null && r.above !== "") {
+        if (!isFinite(num) || !(num > parseFloat(r.above))) continue;
+      }
+      if (r.below != null && r.below !== "") {
+        if (!isFinite(num) || !(num < parseFloat(r.below))) continue;
+      }
+      return r;
+    }
+    return null;
   }
   function haGlyphFor(t){
+    const rule = haRuleFor(t);
+    if (rule && rule.icon && HA_ICON_GLYPH[rule.icon]) return HA_ICON_GLYPH[rule.icon];
     if (t.icon && HA_ICON_GLYPH[t.icon]) return HA_ICON_GLYPH[t.icon];
-    return HA_DOMAIN_GLYPH[domainOf(t.entity_id)] || "•";
+    return HA_DOMAIN_GLYPH[effDomain(t)] || "•";
   }
   function haAccentFor(t){
+    const rule = haRuleFor(t);
+    if (rule && rule.color) return rule.color;
     if (t.color) return t.color;
-    return HA_ACCENT[domainOf(t.entity_id)] || "#94a3b8";
+    return HA_ACCENT[effDomain(t)] || "#94a3b8";
   }
 
   /* Card background: explicit override, else the accent-tinted panel used by
@@ -667,7 +754,8 @@
     const spot = findFree(1, 1, null);
     if (!spot) { showToast("Page " + (haActivePage + 1) + " is full", "error"); return; }
     const t = { id: uid(), entity_id: "", label: "", icon: "", unit: "",
-                attribute: "", color: "", bg: "", page: haActivePage,
+                attribute: "", type: "", aux: [], display: "", popup: "",
+                decimals: "", rules: [], color: "", bg: "", page: haActivePage,
                 x: spot.x, y: spot.y, w: 1, h: 1 };
     haTiles.push(t);
     haSelectedId = t.id;
@@ -797,6 +885,131 @@
     posWrap.appendChild(posLab); posWrap.appendChild(posRow);
     host.appendChild(posWrap);
 
+    /* Type override + rich options (HomeTiles-style energy / power flow / folder). */
+    const row4 = document.createElement("div"); row4.className = "row2"; row4.style.marginTop = "10px";
+    const typeWrap = document.createElement("div");
+    const typeLab = document.createElement("label"); typeLab.className = "mini-label"; typeLab.textContent = "Tile type";
+    const typeSel = document.createElement("select"); typeSel.className = "input sm";
+    [["", "Auto (from entity)"], ["energy", "Energy (history bars)"], ["power_flow", "Power flow"], ["folder", "Folder"]].forEach(([v, lbl]) => {
+      const o = document.createElement("option"); o.value = v; o.textContent = lbl;
+      if ((t.type || "") === v) o.selected = true;
+      typeSel.appendChild(o);
+    });
+    typeSel.onchange = () => {
+      t.type = typeSel.value;
+      if (t.type === "folder" && !t.aux) t.aux = ["", "", ""];
+      haMarkDirty(); haRenderGrid(); haRenderInspector(); haRenderPreview();
+    };
+    typeWrap.appendChild(typeLab); typeWrap.appendChild(typeSel);
+    row4.appendChild(typeWrap);
+
+    const popupWrap = document.createElement("div");
+    const popupLab = document.createElement("label"); popupLab.className = "mini-label"; popupLab.textContent = "Popup trigger";
+    const popupSel = document.createElement("select"); popupSel.className = "input sm";
+    [["", "Default"], ["long", "Long press"], ["tap", "Tap"], ["never", "Never"]].forEach(([v, lbl]) => {
+      const o = document.createElement("option"); o.value = v; o.textContent = lbl;
+      if ((t.popup || "") === v) o.selected = true;
+      popupSel.appendChild(o);
+    });
+    popupSel.onchange = () => { t.popup = popupSel.value; haMarkDirty(); haRenderGrid(); haRenderPreview(); };
+    popupWrap.appendChild(popupLab); popupWrap.appendChild(popupSel);
+    row4.appendChild(popupWrap);
+    host.appendChild(row4);
+
+    const row5 = document.createElement("div"); row5.className = "row2"; row5.style.marginTop = "10px";
+    const dispWrap = document.createElement("div");
+    const dispLab = document.createElement("label"); dispLab.className = "mini-label"; dispLab.textContent = "Display mode";
+    const dispSel = document.createElement("select"); dispSel.className = "input sm";
+    [["", "Auto"], ["value", "Value"], ["bar", "Bar"], ["gauge", "Gauge"], ["graph", "Graph"]].forEach(([v, lbl]) => {
+      const o = document.createElement("option"); o.value = v; o.textContent = lbl;
+      if ((t.display || "") === v) o.selected = true;
+      dispSel.appendChild(o);
+    });
+    dispSel.onchange = () => { t.display = dispSel.value; haMarkDirty(); haRenderGrid(); haRenderPreview(); };
+    dispWrap.appendChild(dispLab); dispWrap.appendChild(dispSel);
+    row5.appendChild(dispWrap);
+
+    const decWrap = document.createElement("div");
+    const decLab = document.createElement("label"); decLab.className = "mini-label"; decLab.textContent = "Decimals";
+    const decIn = document.createElement("input"); decIn.type = "number"; decIn.min = "0"; decIn.max = "3";
+    decIn.className = "input sm"; decIn.placeholder = "Auto"; decIn.value = t.decimals != null ? t.decimals : "";
+    decIn.oninput = () => { t.decimals = decIn.value; haRenderGrid(); haRenderPreview(); };
+    decWrap.appendChild(decLab); decWrap.appendChild(decIn);
+    row5.appendChild(decWrap);
+    host.appendChild(row5);
+
+    if (t.type === "power_flow" || t.type === "folder") {
+      const auxWrap = document.createElement("div"); auxWrap.style.marginTop = "10px";
+      const auxLab = document.createElement("div"); auxLab.className = "mini-label";
+      auxLab.textContent = t.type === "folder" ? "Folder members (up to 3 entities already on this dashboard)"
+                                               : "Power flow entities — primary is Solar; enter Grid, Battery, Home (optional)";
+      auxWrap.appendChild(auxLab);
+      if (!Array.isArray(t.aux)) t.aux = ["", "", ""];
+      const auxRow = document.createElement("div"); auxRow.className = "row2";
+      for (let a = 0; a < 3; a++) {
+        const wrap = document.createElement("div"); wrap.style.flex = "1 1 120px";
+        const lbl = document.createElement("label"); lbl.className = "mini-label";
+        lbl.textContent = t.type === "folder" ? ("Member " + (a + 1))
+                        : (a === 0 ? "Grid entity" : a === 1 ? "Battery entity" : "Home entity");
+        const inp = document.createElement("input"); inp.className = "input mono sm";
+        inp.setAttribute("list", "ha_entity_list");
+        inp.placeholder = t.type === "folder" ? "light.kitchen" : (a === 0 ? "sensor.grid_power" : a === 1 ? "sensor.battery_power" : "sensor.home_power");
+        inp.value = t.aux[a] || "";
+        inp.oninput = () => { t.aux[a] = inp.value.trim(); haRenderGrid(); haRenderPreview(); };
+        wrap.appendChild(lbl); wrap.appendChild(inp); auxRow.appendChild(wrap);
+      }
+      auxWrap.appendChild(auxRow);
+      host.appendChild(auxWrap);
+    }
+
+    /* Icon / color rules (first matching rule wins). */
+    const rulesWrap = document.createElement("div"); rulesWrap.style.marginTop = "12px";
+    const rulesHead = document.createElement("div");
+    rulesHead.style.display = "flex"; rulesHead.style.alignItems = "center"; rulesHead.style.justifyContent = "space-between";
+    const rulesLab = document.createElement("div"); rulesLab.className = "mini-label";
+    rulesLab.style.margin = "0"; rulesLab.textContent = "Rules (color / icon overrides)";
+    const addRule = document.createElement("button"); addRule.type = "button"; addRule.className = "btn btn-outline sm";
+    addRule.textContent = "+ Rule"; addRule.disabled = (t.rules || []).length >= 3;
+    addRule.onclick = () => {
+      if (!Array.isArray(t.rules)) t.rules = [];
+      if (t.rules.length >= 3) return;
+      t.rules.push({ state: "", above: "", below: "", color: "", icon: "" });
+      haMarkDirty(); haRenderInspector(); haRenderGrid(); haRenderPreview();
+    };
+    rulesHead.appendChild(rulesLab); rulesHead.appendChild(addRule);
+    rulesWrap.appendChild(rulesHead);
+    if (!Array.isArray(t.rules)) t.rules = [];
+    t.rules.forEach((r, ri) => {
+      const rr = document.createElement("div"); rr.className = "ha-rule-row"; rr.style.marginTop = "8px";
+      const st = document.createElement("input"); st.className = "input"; st.placeholder = "state (on/off/any)";
+      st.value = r.state || ""; st.oninput = () => { r.state = st.value; haRenderGrid(); haRenderPreview(); };
+      rr.appendChild(st);
+      const ab = document.createElement("input"); ab.type = "number"; ab.className = "input"; ab.placeholder = "above";
+      ab.value = r.above != null ? r.above : ""; ab.oninput = () => { r.above = ab.value; haRenderGrid(); haRenderPreview(); };
+      rr.appendChild(ab);
+      const bl = document.createElement("input"); bl.type = "number"; bl.className = "input"; bl.placeholder = "below";
+      bl.value = r.below != null ? r.below : ""; bl.oninput = () => { r.below = bl.value; haRenderGrid(); haRenderPreview(); };
+      rr.appendChild(bl);
+      const col = document.createElement("input"); col.type = "color"; col.className = "swatch";
+      col.value = r.color || "#f59e0b"; col.title = "Rule color";
+      col.oninput = () => { r.color = col.value; haRenderGrid(); haRenderPreview(); };
+      rr.appendChild(col);
+      const ic = document.createElement("select"); ic.className = "input";
+      HA_ICONS.forEach(k => {
+        const o = document.createElement("option"); o.value = k; o.textContent = k ? k : "Icon";
+        if ((r.icon || "") === k) o.selected = true;
+        ic.appendChild(o);
+      });
+      ic.onchange = () => { r.icon = ic.value; haRenderGrid(); haRenderPreview(); };
+      rr.appendChild(ic);
+      const rm = document.createElement("button"); rm.type = "button"; rm.className = "btn btn-outline sm";
+      rm.textContent = "×"; rm.title = "Remove rule";
+      rm.onclick = () => { t.rules.splice(ri, 1); haMarkDirty(); haRenderInspector(); haRenderGrid(); haRenderPreview(); };
+      rr.appendChild(rm);
+      rulesWrap.appendChild(rr);
+    });
+    host.appendChild(rulesWrap);
+
     const del = document.createElement("button"); del.type = "button";
     del.className = "btn btn-danger full sm"; del.style.marginTop = "12px";
     del.textContent = "Delete tile";
@@ -814,6 +1027,93 @@
   }
 
   /* ── preview ───────────────────────────────────────────────────────── */
+  function haPreviewViz(t, accent){
+    const d = domainNameForPreview(t);
+    let mode = t.display || "";
+    if (!mode) {
+      if (d === "sensor" || d === "unknown") {
+        if (t.w >= 2 && t.h >= 2) mode = "graph";
+        else if (t.w >= 2) mode = "bar";
+        else mode = "";
+      } else if (d === "binary_sensor") mode = "timeline";
+      else if (d === "energy") mode = "bars";
+      else if (d === "power_flow") mode = "power";
+    }
+    if (d === "binary_sensor") mode = "timeline";
+    if (d === "energy" && mode !== "value") mode = "bars";
+    if (d === "power_flow") mode = "power";
+    if (d === "sensor" && mode === "value") mode = "";
+    const wrap = document.createElement("div"); wrap.className = "dev-viz";
+    wrap.style.setProperty("--viz-accent", accent);
+    const raw = haEntityState(t.entity_id);
+    const num = parseFloat(raw);
+    const frac = isFinite(num) ? Math.max(0, Math.min(1, raw.indexOf("%") >= 0 || Math.abs(num) <= 100 ? Math.abs(num) / 100 : 0.5)) : 0.5;
+
+    if (mode === "bar") {
+      const bar = document.createElement("div"); bar.className = "dev-bar";
+      const fill = document.createElement("span"); fill.style.width = Math.round(frac * 100) + "%";
+      bar.appendChild(fill); wrap.appendChild(bar);
+    } else if (mode === "gauge") {
+      const NS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 100 60");
+      const tr = document.createElementNS(NS, "path");
+      const arc = "M 15 50 A 35 35 0 1 1 85 50";
+      tr.setAttribute("d", arc); tr.setAttribute("fill", "none");
+      tr.setAttribute("stroke", "rgba(148,163,184,0.25)"); tr.setAttribute("stroke-width", "10");
+      const pr = document.createElementNS(NS, "path");
+      pr.setAttribute("d", arc); pr.setAttribute("fill", "none");
+      pr.setAttribute("stroke", accent); pr.setAttribute("stroke-width", "10");
+      pr.setAttribute("stroke-linecap", "round");
+      pr.setAttribute("pathLength", "100");
+      pr.setAttribute("stroke-dasharray", (frac * 100) + " 100");
+      svg.appendChild(tr); svg.appendChild(pr); wrap.appendChild(svg);
+    } else if (mode === "graph") {
+      const NS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 120 50");
+      const pts = [28,22,26,18,24,16,20,12,19,15,11];
+      const poly = document.createElementNS(NS, "polyline");
+      const coords = pts.map((y, i) => ((i * 12) + " " + y)).join(" ");
+      poly.setAttribute("points", coords); poly.setAttribute("fill", "none");
+      poly.setAttribute("stroke", accent); poly.setAttribute("stroke-width", "2.5");
+      poly.setAttribute("stroke-linejoin", "round"); poly.setAttribute("stroke-linecap", "round");
+      const base = document.createElementNS(NS, "line");
+      base.setAttribute("x1", "0"); base.setAttribute("x2", "120");
+      base.setAttribute("y1", "48"); base.setAttribute("y2", "48");
+      base.setAttribute("stroke", "rgba(148,163,184,0.28)"); base.setAttribute("stroke-width", "1");
+      svg.appendChild(base); svg.appendChild(poly); wrap.appendChild(svg);
+    } else if (mode === "timeline") {
+      const tl = document.createElement("div"); tl.className = "dev-timeline";
+      const on = ["on","open","home","playing","locked"].includes(String(raw).toLowerCase());
+      for (let i = 0; i < 14; i++) {
+        const seg = document.createElement("i");
+        if (on ? (i % 5 < 3) : (i % 5 === 1)) seg.className = "on";
+        tl.appendChild(seg);
+      }
+      wrap.appendChild(tl);
+    } else if (mode === "bars") {
+      const bars = document.createElement("div"); bars.className = "dev-bars";
+      const heights = [34, 52, 46, 70, 58, 82, 65, 90, 74, 48, 62, 40];
+      heights.forEach(h => { const bar = document.createElement("i"); bar.style.height = h + "%"; bars.appendChild(bar); });
+      wrap.appendChild(bars);
+    } else if (mode === "power") {
+      const pf = document.createElement("div"); pf.className = "dev-pf";
+      pf.innerHTML = "<div>☀ Solar <b>" + (t.entity_id ? "—" : "—") + "</b></div><div>🔌 Grid <b>—</b></div>" +
+                     "<div>🔋 Battery <b>—</b></div><div>🏠 Home <b>—</b></div>";
+      wrap.appendChild(pf);
+    } else {
+      return null;
+    }
+    return wrap;
+  }
+  function domainNameForPreview(t){
+    const d = effDomain(t);
+    if (d === "input_number") return "number";
+    if (d === "input_select") return "select";
+    if (d === "input_datetime" || d === "time" || d === "date") return "datetime";
+    if (d === "weather") return "weather";
+    if (d === "unknown") return "sensor";
+    return d;
+  }
   function haRenderPreview(){
     const host = $("ha_devGrid"); if (!host) return;
     host.innerHTML = "";
@@ -827,23 +1127,42 @@
       el.style.gridColumn = (t.x+1) + " / span " + t.w;
       el.style.gridRow = (t.y+1) + " / span " + t.h;
       el.style.background = haCardBg(t);
+      const accent = haAccentFor(t);
+      el.style.borderColor = accent + "55";
 
       const head = document.createElement("div"); head.className = "t-head";
       const chip = document.createElement("div"); chip.className = "t-chip";
-      chip.style.background = haAccentFor(t) + "33";
-      chip.style.color = haAccentFor(t);
+      chip.style.background = accent + "33";
+      chip.style.color = accent;
       chip.textContent = haGlyphFor(t);
       const label = document.createElement("div"); label.className = "t-label";
       label.textContent = haLabelFor(t);
       head.appendChild(chip); head.appendChild(label);
+      el.appendChild(head);
+
+      const d = domainNameForPreview(t);
+      if (t.type === "folder" || d === "folder") {
+        const sub = document.createElement("div"); sub.className = "t-sub";
+        sub.textContent = "📁 " + haSubFor(t);
+        el.appendChild(sub);
+        const val = document.createElement("div");
+        val.className = "t-value sm"; val.textContent = "Open";
+        el.appendChild(val);
+        host.appendChild(el); return;
+      }
+      const viz = haPreviewViz(t, accent);
+      if (viz) el.appendChild(viz);
 
       const val = document.createElement("div");
-      val.className = "t-value" + ((t.w * t.h) >= 2 ? "" : " sm");
+      const big = (t.w * t.h) >= 2 && !(d === "calendar") && !(d === "number" || d === "select" || d === "datetime");
+      val.className = "t-value" + (big ? "" : " sm");
+      const rule = haRuleFor(t);
+      val.style.color = (rule && rule.color) ? rule.color : "";
       val.textContent = haValueFor(t);
       const sub = document.createElement("div"); sub.className = "t-sub";
       sub.textContent = haSubFor(t);
 
-      el.appendChild(head); el.appendChild(val); el.appendChild(sub);
+      el.appendChild(val); el.appendChild(sub);
       host.appendChild(el);
     });
   }
@@ -866,6 +1185,22 @@
         if (t.icon) o.icon = t.icon;
         if (t.unit) o.unit = t.unit;
         if (t.attribute) o.attribute = t.attribute;
+        if (t.type) o.type = t.type;
+        if (Array.isArray(t.aux) && t.aux.some(x => x && x.trim())) o.aux = t.aux.map(x => (x || "").trim());
+        if (t.display) o.display = t.display;
+        if (t.popup) o.popup = t.popup;
+        if (t.decimals !== "" && t.decimals != null) o.decimals = clampInt(t.decimals, 0, 3);
+        if (Array.isArray(t.rules) && t.rules.length) {
+          o.rules = t.rules.map(r => {
+            const rr = {};
+            if (r.state) rr.state = r.state;
+            if (r.above !== "" && r.above != null) rr.above = parseFloat(r.above);
+            if (r.below !== "" && r.below != null) rr.below = parseFloat(r.below);
+            if (r.color) rr.color = r.color;
+            if (r.icon) rr.icon = r.icon;
+            return rr;
+          }).filter(r => Object.keys(r).length);
+        }
         if (t.color) o.color = t.color;
         if (t.bg) o.bg = t.bg;
         return o;
@@ -898,6 +1233,18 @@
           icon: raw.icon || "",
           unit: raw.unit || "",
           attribute: raw.attribute || "",
+          type: (raw.type === "energy" || raw.type === "power_flow" || raw.type === "folder") ? raw.type : "",
+          aux: Array.isArray(raw.aux) ? raw.aux.slice(0, 3).map(v => String(v || "")) : [],
+          display: raw.display || "",
+          popup: raw.popup || "",
+          decimals: raw.decimals != null ? String(clampInt(raw.decimals, 0, 3)) : "",
+          rules: Array.isArray(raw.rules) ? raw.rules.slice(0, 3).map(r => ({
+            state: r.state || "",
+            above: r.above != null ? String(r.above) : "",
+            below: r.below != null ? String(r.below) : "",
+            color: r.color || "",
+            icon: r.icon || ""
+          })) : [],
           color: raw.color || "",
           bg: raw.bg || "",
           page: clampInt(raw.page != null ? raw.page : 0, 0, haPageCount - 1),

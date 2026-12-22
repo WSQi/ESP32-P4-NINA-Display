@@ -512,6 +512,216 @@ static void test_pages(void)
     CHECK(!ha_dashboard_can_place(&d3, 0, -1, 0, 0, 1, 1));
 }
 
+static void test_new_domains_and_schema(void)
+{
+    CHECK(ha_domain_from_entity("number.level") == HA_DOMAIN_NUMBER);
+    CHECK(ha_domain_from_entity("input_number.level") == HA_DOMAIN_NUMBER);
+    CHECK(ha_domain_from_entity("select.mode") == HA_DOMAIN_SELECT);
+    CHECK(ha_domain_from_entity("input_select.mode") == HA_DOMAIN_SELECT);
+    CHECK(ha_domain_from_entity("datetime.alarm") == HA_DOMAIN_DATETIME);
+    CHECK(ha_domain_from_entity("input_datetime.alarm") == HA_DOMAIN_DATETIME);
+    CHECK(ha_domain_from_entity("time.alarm") == HA_DOMAIN_DATETIME);
+    CHECK(ha_domain_from_entity("date.alarm") == HA_DOMAIN_DATETIME);
+    CHECK(ha_domain_from_entity("lock.front") == HA_DOMAIN_LOCK);
+    CHECK(ha_domain_from_entity("calendar.family") == HA_DOMAIN_CALENDAR);
+    CHECK_STR(ha_icon_for_domain(HA_DOMAIN_LOCK), "lock");
+    CHECK_STR(ha_icon_for_domain(HA_DOMAIN_POWER_FLOW), "flow");
+
+    ha_dashboard_t d;
+    char err[128];
+    const char *cfgjson =
+        "{\"pages\":2,\"tiles\":["
+        "{\"entity_id\":\"sensor.power\",\"type\":\"energy\",\"x\":0,\"y\":0,\"w\":2,\"h\":1,"
+        " \"display\":\"graph\",\"popup\":\"tap\",\"decimals\":2,"
+        " \"rules\":[{\"above\":100,\"color\":\"#ff0000\",\"icon\":\"bolt\"},"
+        "             {\"state\":\"on\",\"color\":\"#00ff00\"}]},"
+        "{\"entity_id\":\"sensor.solar\",\"type\":\"power_flow\",\"x\":2,\"y\":0,\"w\":2,\"h\":2,"
+        " \"aux\":[\"sensor.grid\",\"sensor.battery\",\"sensor.home\"]},"
+        "{\"label\":\"Scenes\",\"type\":\"folder\",\"aux\":[\"script.a\",\"script.b\"],"
+        " \"x\":0,\"y\":1,\"w\":2,\"h\":1}"
+        "]}";
+    CHECK(ha_dashboard_parse(cfgjson, &d, err, sizeof(err)) == 0);
+    CHECK(d.tiles[0].domain == HA_DOMAIN_ENERGY);
+    CHECK(d.tiles[0].display_mode == 4);
+    CHECK(d.tiles[0].popup_mode == 2);
+    CHECK(d.tiles[0].has_decimals && d.tiles[0].decimals == 2);
+    CHECK(d.tiles[0].rule_count == 2);
+    CHECK(d.tiles[0].rules[0].has_above && d.tiles[0].rules[0].has_color);
+    CHECK_STR(d.tiles[0].rules[0].icon, "bolt");
+    CHECK(d.tiles[1].domain == HA_DOMAIN_POWER_FLOW);
+    CHECK_STR(d.tiles[1].aux[0], "sensor.grid");
+    CHECK(d.tiles[2].domain == HA_DOMAIN_FOLDER);
+    CHECK_STR(d.tiles[2].label, "Scenes");
+    CHECK_STR(d.tiles[2].aux[1], "script.b");
+
+    char out[2048];
+    CHECK(ha_dashboard_serialize(&d, out, sizeof(out)));
+    CHECK(strstr(out, "\"type\":\"energy\"") != NULL);
+    CHECK(strstr(out, "\"type\":\"power_flow\"") != NULL);
+    CHECK(strstr(out, "\"display\":\"graph\"") != NULL);
+    CHECK(strstr(out, "\"popup\":\"tap\"") != NULL);
+    CHECK(strstr(out, "\"rules\"") != NULL);
+    CHECK(strstr(out, "sensor.battery") != NULL);
+}
+
+static void test_new_domain_views(void)
+{
+    ha_tile_cfg_t cfg;
+    ha_entity_view_t v;
+
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.entity_id, "number.level");
+    cfg.domain = HA_DOMAIN_NUMBER;
+    cJSON *e = entity_from_json(
+        "{\"state\":\"42.5\",\"attributes\":{\"min\":0,\"max\":100,\"step\":0.5}}");
+    ha_domain_apply_entity(&cfg, e, &v);
+    CHECK(v.available && v.has_range);
+    CHECK(v.min_val == 0.0f && v.max_val == 100.0f && v.step == 0.5f);
+    CHECK(v.number > 42.4f && v.number < 42.6f);
+    CHECK_STR(v.value, "42.5");
+    cJSON_Delete(e);
+
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.entity_id, "input_select.mode");
+    cfg.domain = HA_DOMAIN_SELECT;
+    e = entity_from_json(
+        "{\"state\":\"movie\",\"attributes\":{\"options\":[\"movie\",\"music\",\"off\"]}}");
+    ha_domain_apply_entity(&cfg, e, &v);
+    CHECK_STR(v.value, "Movie");
+    CHECK(v.option_count == 3);
+    CHECK_STR(v.options[1], "music");
+    cJSON_Delete(e);
+
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.entity_id, "input_datetime.alarm");
+    cfg.domain = HA_DOMAIN_DATETIME;
+    e = entity_from_json(
+        "{\"state\":\"2026-12-22 07:30:00\",\"attributes\":{\"has_date\":true,\"has_time\":true}}");
+    ha_domain_apply_entity(&cfg, e, &v);
+    CHECK(v.has_date && v.has_time);
+    CHECK(v.year == 2026 && v.month == 12 && v.day == 22);
+    CHECK(v.hour == 7 && v.minute == 30);
+    CHECK_STR(v.value, "2026-12-22 07:30");
+    cJSON_Delete(e);
+
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.entity_id, "time.bedtime");
+    cfg.domain = HA_DOMAIN_DATETIME;
+    e = entity_from_json("{\"state\":\"22:15:00\",\"attributes\":{}}");
+    ha_domain_apply_entity(&cfg, e, &v);
+    CHECK(v.has_time && !v.has_date);
+    CHECK_STR(v.value, "22:15");
+    cJSON_Delete(e);
+
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.entity_id, "lock.front_door");
+    cfg.domain = HA_DOMAIN_LOCK;
+    e = entity_from_json("{\"state\":\"locked\",\"attributes\":{\"changed_by\":\"Keypad\"}}");
+    ha_domain_apply_entity(&cfg, e, &v);
+    CHECK(v.available && v.on);
+    CHECK_STR(v.value, "Locked");
+    cJSON_Delete(e);
+
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.entity_id, "weather.home");
+    cfg.domain = HA_DOMAIN_WEATHER;
+    e = entity_from_json(
+        "{\"state\":\"sunny\",\"attributes\":{\"temperature\":21.5,\"temperature_unit\":\"\xc2\xb0" "C\","
+        "\"humidity\":55,\"wind_speed\":12,\"pressure\":1013}}");
+    ha_domain_apply_entity(&cfg, e, &v);
+    CHECK(v.has_humidity && v.has_wind && v.has_pressure);
+    CHECK(v.humidity > 54.9f && v.wind_speed == 12.0f && v.pressure == 1013.0f);
+    cJSON_Delete(e);
+
+    memset(&cfg, 0, sizeof(cfg));
+    strcpy(cfg.entity_id, "light.lamp");
+    cfg.domain = HA_DOMAIN_LIGHT;
+    e = entity_from_json(
+        "{\"state\":\"on\",\"attributes\":{\"brightness\":128,\"color_temp_kelvin\":2700,"
+        "\"min_color_temp_kelvin\":2000,\"max_color_temp_kelvin\":6500}}");
+    ha_domain_apply_entity(&cfg, e, &v);
+    CHECK(v.supports_color_temp);
+    CHECK(v.color_temp == 2700.0f);
+    cJSON_Delete(e);
+}
+
+static void test_rules_and_parsers(void)
+{
+    ha_tile_cfg_t cfg;
+    ha_entity_view_t v;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.rule_count = 2;
+    strcpy(cfg.rules[0].state, "on");
+    cfg.rules[0].has_color = true;
+    cfg.rules[0].color = 0x112233;
+    strcpy(cfg.rules[0].icon, "light");
+    cfg.rules[1].has_above = true;
+    cfg.rules[1].above = 50;
+    cfg.rules[1].has_color = true;
+    cfg.rules[1].color = 0x445566;
+    memset(&v, 0, sizeof(v));
+    v.available = true;
+    v.on = true;
+    v.number = 10;
+    strcpy(v.value, "72");
+    strcpy(v.state, "on");
+    bool has_color = false;
+    uint32_t color = 0;
+    char icon[HA_DASH_ICON_LEN] = {0};
+    CHECK(ha_tile_rules_apply(&cfg, &v, &has_color, &color, icon, sizeof(icon)));
+    CHECK(has_color && color == 0x112233);
+    CHECK_STR(icon, "light");
+    v.on = false;
+    strcpy(v.state, "off");
+    strcpy(v.value, "72");
+    CHECK(ha_tile_rules_apply(&cfg, &v, &has_color, &color, icon, sizeof(icon)));
+    CHECK(has_color && color == 0x445566);
+    CHECK_STR(icon, "");
+    v.available = false;
+    CHECK(!ha_tile_rules_apply(&cfg, &v, &has_color, &color, icon, sizeof(icon)));
+
+    const char *hist =
+        "[[{\"state\":\"1\"},{\"state\":\"2\"},{\"state\":\"3\"},"
+        "{\"state\":\"4\"},{\"state\":\"unavailable\"},{\"state\":\"5\"}]]";
+    float pts[16];
+    int n = ha_history_parse(hist, false, pts, 4);
+    CHECK(n == 4);
+    CHECK(pts[0] == 1.0f && pts[3] == 5.0f);
+    n = ha_history_parse(hist, false, pts, 16);
+    CHECK(n == 5);
+    const char *bhist = "[[{\"state\":\"off\"},{\"state\":\"on\"},{\"state\":\"off\"}]]";
+    n = ha_history_parse(bhist, true, pts, 16);
+    CHECK(n == 3 && pts[0] == 0.0f && pts[1] == 1.0f);
+
+    const char *cal =
+        "[{\"summary\":\"Dentist\",\"start\":{\"dateTime\":\"2026-12-22T18:30:00+00:00\"}},"
+        " {\"summary\":\"Holiday\",\"start\":{\"date\":\"2026-12-25\"}}]";
+    memset(&v, 0, sizeof(v));
+    v.available = true;
+    n = ha_calendar_parse(cal, &v);
+    CHECK(n == 2);
+    CHECK_STR(v.calendar_titles[0], "Dentist");
+    CHECK_STR(v.calendar_when[0], "18:30");
+    CHECK_STR(v.calendar_titles[1], "Holiday");
+    CHECK_STR(v.calendar_when[1], "All day");
+    CHECK_STR(v.value, "18:30");
+    CHECK_STR(v.secondary, "Dentist");
+
+    const char *status =
+        "{\"notes\":[{\"title\":\"Door\",\"message\":\"Front door open\"}],"
+        "\"timers\":[{\"name\":\"Egg\",\"state\":\"active\","
+        "\"finishes\":\"2026-12-22T18:00:00+00:00\",\"entity_id\":\"timer.egg\"}]}";
+    ha_status_t st;
+    n = ha_status_parse(status, &st);
+    CHECK(n == 2);
+    CHECK(st.note_count == 1 && st.timer_count == 1);
+    CHECK_STR(st.notes[0].title, "Door");
+    CHECK_STR(st.notes[0].message, "Front door open");
+    CHECK_STR(st.timers[0].name, "Egg");
+    CHECK_STR(st.timers[0].state, "active");
+    CHECK_STR(st.timers[0].entity_id, "timer.egg");
+}
+
 int main(void)
 {
     test_domains();
@@ -527,6 +737,9 @@ int main(void)
     test_local_media_parse();
     test_apply_climate_cover_camera();
     test_apply_attribute_override();
+    test_new_domains_and_schema();
+    test_new_domain_views();
+    test_rules_and_parsers();
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

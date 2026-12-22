@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <time.h>
 
 static const char *TAG = "ha_client";
 
@@ -139,6 +140,28 @@ static bool   call_service_core(const char *base_url, const char *token,
     "{% if p %}{% set ns.i = ns.i + [[s.entity_id, s.name, p]] %}{% endif %}" \
     "{% endif %}{% endfor %}{{ ns.i | tojson }}"
 
+/* Home-wide notifications + running timers for the HA head bar / Status card.
+ * Emitted as JSON; fetch_template_core() escapes it into the request body. */
+#define HA_STATUS_TEMPLATE \
+    "{% set notes = states.persistent_notification | list %}" \
+    "{% set timers = states.timer | selectattr('state','in',['active','paused']) | list %}" \
+    "{\"notes\":[{% for x in notes[:4] %}" \
+    "{\"title\":{{ (x.attributes.title or x.name)|tojson }}," \
+    "\"message\":{{ (x.attributes.message or '')|tojson }}}" \
+    "{% if not loop.last %},{% endif %}{% endfor %}]," \
+    "\"timers\":[{% for x in timers[:4] %}" \
+    "{\"name\":{{ x.name|tojson }}, \"state\":{{ x.state|tojson }}," \
+    "\"finishes\":{{ (x.attributes.finishes_at or '')|tojson }}," \
+    "\"entity_id\":{{ x.entity_id|tojson }}}" \
+    "{% if not loop.last %},{% endif %}{% endfor %}]}"
+
+/* Slow support polls (history / calendar / status) cadence. Entity states
+ * still follow the configured poll interval; rich data refreshes sparingly to
+ * protect the single TLS connection and the HA server. */
+#define HA_SUPPORT_POLL_MS 60000
+#define HA_POLL_MAX_ENTITIES 48
+static int64_t s_last_support_ms = 0;
+
 // =============================================================================
 // Mutex / queue setup
 // =============================================================================
@@ -209,6 +232,7 @@ void ha_client_invalidate_config_cache(void) {
     }
     s_cached_layout_ok = false;
     memset(&s_cached_layout, 0, sizeof(s_cached_layout));
+    s_last_support_ms = 0;
     ha_client_invalidate_media_art_cache();
 }
 
@@ -240,7 +264,8 @@ static int get_layout(const char *json, ha_dashboard_t *out) {
         return out->count;
     }
 
-    ha_dashboard_t parsed;
+    /* ha_dashboard_t is ~7.6 KB; keep the parse scratch off the poll stack. */
+    static ha_dashboard_t parsed;
     char err[96];
     if (ha_dashboard_parse(json, &parsed, err, sizeof(err)) != 0) {
         ESP_LOGW(TAG, "ha_tiles parse failed: %s", err);
@@ -372,8 +397,29 @@ static char *fetch_template_core(const char *base_url, const char *token,
         return NULL;
     }
 
-    char body[768];
-    int bn = snprintf(body, sizeof(body), "{\"template\":\"%s\"}", template_text);
+    /* JSON-escape the template (quotes, backslashes, control chars). */
+    char esc[1800];
+    size_t ei = 0;
+    for (size_t i = 0; template_text[i] && ei + 7 < sizeof(esc); i++) {
+        unsigned char c = (unsigned char)template_text[i];
+        if (c == '"' || c == '\\') {
+            esc[ei++] = '\\'; esc[ei++] = (char)c;
+        } else if (c == '\n') {
+            esc[ei++] = '\\'; esc[ei++] = 'n';
+        } else if (c == '\r') {
+            esc[ei++] = '\\'; esc[ei++] = 'r';
+        } else if (c == '\t') {
+            esc[ei++] = '\\'; esc[ei++] = 't';
+        } else if (c < 0x20) {
+            ei += (size_t)snprintf(esc + ei, sizeof(esc) - ei, "\\u%04x", c);
+        } else {
+            esc[ei++] = (char)c;
+        }
+    }
+    esc[ei] = '\0';
+
+    char body[2048];
+    int bn = snprintf(body, sizeof(body), "{\"template\":\"%s\"}", esc);
     if (bn <= 0 || bn >= (int)sizeof(body)) {
         ESP_LOGW(TAG, "HA template body too large");
         return NULL;
@@ -606,13 +652,45 @@ int ha_client_fetch_config(const char *base_url, const char *token,
 // Poll -- parse layout, fetch unique entities, project each tile
 // =============================================================================
 
+static void add_unique_entity(const char *ent,
+                              char unique_ids[HA_POLL_MAX_ENTITIES][HA_ENTITY_ID_LEN],
+                              int *unique_count)
+{
+    if (!ent || !ent[0] || strlen(ent) >= HA_ENTITY_ID_LEN) return;
+    if (*unique_count >= HA_POLL_MAX_ENTITIES) return;
+    for (int u = 0; u < *unique_count; u++) {
+        if (strcmp(unique_ids[u], ent) == 0) return;
+    }
+    snprintf(unique_ids[*unique_count], HA_ENTITY_ID_LEN, "%s", ent);
+    (*unique_count)++;
+}
+
+static cJSON *find_unique_json(const char *ent,
+                               char unique_ids[HA_POLL_MAX_ENTITIES][HA_ENTITY_ID_LEN],
+                               cJSON *unique_json[HA_POLL_MAX_ENTITIES], int unique_count)
+{
+    if (!ent || !ent[0]) return NULL;
+    for (int u = 0; u < unique_count; u++) {
+        if (strcmp(unique_ids[u], ent) == 0) return unique_json[u];
+    }
+    return NULL;
+}
+
+static void iso_utc(int64_t offset_s, char *out, size_t out_len)
+{
+    time_t t = time(NULL) + (time_t)offset_s;
+    struct tm tmv;
+    gmtime_r(&t, &tmv);
+    strftime(out, out_len, "%Y-%m-%dT%H:%M:%SZ", &tmv);
+}
+
 void ha_client_poll(const char *base_url, const char *token,
                     const char *tiles_config_json, ha_data_t *data) {
     if (!data) {
         return;
     }
 
-    ha_dashboard_t layout;
+    static ha_dashboard_t layout;
     int count = get_layout(tiles_config_json, &layout);
     if (count > HA_DASH_MAX_TILES) {
         count = HA_DASH_MAX_TILES;
@@ -661,42 +739,137 @@ void ha_client_poll(const char *base_url, const char *token,
         }
     }
 
-    /* De-dupe unique entity_ids (O(n^2), n<=HA_DASH_MAX_TILES). Each unique
-     * entity is fetched ONCE, sequentially, reusing s_conn. */
-    char   unique_ids[HA_DASH_MAX_TILES][HA_ENTITY_ID_LEN];
-    cJSON *unique_json[HA_DASH_MAX_TILES];
+    /* De-dupe unique entity_ids (primary + power_flow aux entities). Each
+     * unique entity is fetched ONCE, sequentially, reusing s_conn. */
+    /* Poll-task static scratch: this task also runs TLS handshakes and JPEG
+     * fallback decodes, so the entity/history/status buffers stay off its
+     * small stack. Only ha_poll_task ever calls ha_client_poll(). */
+    static char   unique_ids[HA_POLL_MAX_ENTITIES][HA_ENTITY_ID_LEN];
+    static cJSON *unique_json[HA_POLL_MAX_ENTITIES];
     int    unique_count = 0;
     int    fetched_ok = 0;
-    for (int i = 0; i < HA_DASH_MAX_TILES; i++) {
+    for (int i = 0; i < HA_POLL_MAX_ENTITIES; i++) {
         unique_json[i] = NULL;
     }
 
     for (int i = 0; i < count; i++) {
-        const char *ent = layout.tiles[i].entity_id;
-        if (!ent || ent[0] == '\0') {
-            continue;
-        }
-        if (strlen(ent) >= HA_ENTITY_ID_LEN) {
-            ESP_LOGW(TAG, "HA entity id too long, skipping: %s", ent);
-            continue;
-        }
-        bool seen = false;
-        for (int u = 0; u < unique_count; u++) {
-            if (strcmp(unique_ids[u], ent) == 0) {
-                seen = true;
-                break;
+        add_unique_entity(layout.tiles[i].entity_id, unique_ids, &unique_count);
+        if (layout.tiles[i].domain == HA_DOMAIN_POWER_FLOW) {
+            for (int a = 0; a < 3; a++) {
+                add_unique_entity(layout.tiles[i].aux[a], unique_ids, &unique_count);
             }
         }
-        if (seen) {
-            continue;
+    }
+
+    for (int u = 0; u < unique_count; u++) {
+        cJSON *ej = fetch_entity_core(base_url, token, unique_ids[u], s_conn);
+        unique_json[u] = ej;
+        if (ej) fetched_ok++;
+    }
+
+    /* Rich support polls (history / calendar / status). Throttled; the UI
+     * request flag set by invalidate_config_cache resets the timer. */
+    bool support_due = false;
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (s_last_support_ms == 0 || now_ms - s_last_support_ms >= HA_SUPPORT_POLL_MS) {
+        support_due = true;
+        s_last_support_ms = now_ms;
+    }
+    static float   hist_vals[HA_DASH_MAX_TILES][HA_VIEW_HISTORY_POINTS];
+    static uint8_t hist_count[HA_DASH_MAX_TILES];
+    static bool    hist_binary[HA_DASH_MAX_TILES];
+    memset(hist_count, 0, sizeof(hist_count));
+    memset(hist_binary, 0, sizeof(hist_binary));
+
+    /* Per-tile calendar/status payloads are parsed after the connection is
+     * released, into the same local_views array used for entity projection. */
+    static char *calendar_json[HA_DASH_MAX_TILES];
+    memset(calendar_json, 0, sizeof(calendar_json));
+    static char status_buf[2048];
+    status_buf[0] = '\0';
+    bool status_fetched = false;
+
+    if (support_due) {
+        /* History for sensor / binary_sensor / energy tiles (one request per
+         * unique entity, capped to keep the poll bounded). */
+        static char hist_done[HA_POLL_MAX_ENTITIES][HA_ENTITY_ID_LEN];
+        int  hist_done_count = 0;
+        int  hist_requests = 0;
+        char start_iso[32];
+        iso_utc(-24 * 3600, start_iso, sizeof(start_iso));
+        for (int i = 0; i < count && hist_requests < 8; i++) {
+            const ha_tile_cfg_t *t = &layout.tiles[i];
+            bool want_hist = (t->domain == HA_DOMAIN_SENSOR ||
+                              t->domain == HA_DOMAIN_BINARY_SENSOR ||
+                              t->domain == HA_DOMAIN_ENERGY ||
+                              (t->domain == HA_DOMAIN_UNKNOWN && t->entity_id[0]));
+            if (!want_hist || !t->entity_id[0]) continue;
+            bool seen = false;
+            for (int d = 0; d < hist_done_count; d++) {
+                if (strcmp(hist_done[d], t->entity_id) == 0) { seen = true; break; }
+            }
+            if (seen) continue;
+            if (hist_done_count < HA_POLL_MAX_ENTITIES) {
+                snprintf(hist_done[hist_done_count++], HA_ENTITY_ID_LEN, "%s", t->entity_id);
+            }
+            char path[256];
+            int pn = snprintf(path, sizeof(path),
+                              "api/history/period/%s?filter_entity_id=%s&minimal_response&no_attributes",
+                              start_iso, t->entity_id);
+            if (pn <= 0 || pn >= (int)sizeof(path)) continue;
+            hist_requests++;
+            cJSON *hj = fetch_path_core(base_url, token, path, s_conn, NULL);
+            if (!hj) hj = fetch_path_core(base_url, token, path, s_conn, NULL);
+            if (!hj) {
+                ESP_LOGW(TAG, "history fetch failed for %s", t->entity_id);
+                continue;
+            }
+            char *hraw = cJSON_PrintUnformatted(hj);
+            cJSON_Delete(hj);
+            if (!hraw) continue;
+            bool binary = (t->domain == HA_DOMAIN_BINARY_SENSOR);
+            /* Apply to every tile sharing this entity. */
+            for (int j = i; j < count; j++) {
+                if (strcmp(layout.tiles[j].entity_id, t->entity_id) != 0) continue;
+                float tmp[HA_VIEW_HISTORY_POINTS];
+                bool jb = (layout.tiles[j].domain == HA_DOMAIN_BINARY_SENSOR);
+                int hn = ha_history_parse(hraw, jb, tmp, HA_VIEW_HISTORY_POINTS);
+                if (hn > 0) {
+                    memcpy(hist_vals[j], tmp, (size_t)hn * sizeof(float));
+                    hist_count[j] = (uint8_t)hn;
+                    hist_binary[j] = jb;
+                }
+            }
+            (void)binary;
+            cJSON_free(hraw);
         }
-        snprintf(unique_ids[unique_count], HA_ENTITY_ID_LEN, "%s", ent);
-        cJSON *ej = fetch_entity_core(base_url, token, ent, s_conn);
-        unique_json[unique_count] = ej;
-        if (ej) {
-            fetched_ok++;
+
+        /* Calendar tiles: upcoming events for the next 7 days. */
+        char cal_start[32], cal_end[32];
+        iso_utc(0, cal_start, sizeof(cal_start));
+        iso_utc(7 * 24 * 3600, cal_end, sizeof(cal_end));
+        for (int i = 0; i < count && i < HA_DASH_MAX_TILES; i++) {
+            const ha_tile_cfg_t *t = &layout.tiles[i];
+            if (t->domain != HA_DOMAIN_CALENDAR || !t->entity_id[0]) continue;
+            char path[256];
+            int pn = snprintf(path, sizeof(path),
+                              "api/calendars/%s?start=%s&end=%s",
+                              t->entity_id, cal_start, cal_end);
+            if (pn <= 0 || pn >= (int)sizeof(path)) continue;
+            cJSON *cj = fetch_path_core(base_url, token, path, s_conn, NULL);
+            if (!cj) cj = fetch_path_core(base_url, token, path, s_conn, NULL);
+            if (!cj) continue;
+            calendar_json[i] = cJSON_PrintUnformatted(cj);
+            cJSON_Delete(cj);
         }
-        unique_count++;
+
+        /* Status: persistent notifications + running timers. */
+        char *st = fetch_template_core(base_url, token, s_conn, HA_STATUS_TEMPLATE);
+        if (st) {
+            snprintf(status_buf, sizeof(status_buf), "%s", st);
+            status_fetched = true;
+            heap_caps_free(st);
+        }
     }
 
     /* Local Spotify-capable players for the rich media card's device sheet.
@@ -789,25 +962,58 @@ void ha_client_poll(const char *base_url, const char *token,
     }
     bool local_valid[HA_DASH_MAX_TILES];
     for (int i = 0; i < count; i++) {
-        cJSON *ej = NULL;
-        const char *ent = layout.tiles[i].entity_id;
-        if (ent && ent[0]) {
-            for (int u = 0; u < unique_count; u++) {
-                if (strcmp(unique_ids[u], ent) == 0) {
-                    ej = unique_json[u];
-                    break;
+        cJSON *ej = find_unique_json(layout.tiles[i].entity_id,
+                                     unique_ids, unique_json, unique_count);
+        ha_domain_apply_entity(&layout.tiles[i], ej, &local_views[i]);
+        local_valid[i] = (ej != NULL);
+
+        if (layout.tiles[i].domain == HA_DOMAIN_POWER_FLOW) {
+            for (int a = 0; a < 3; a++) {
+                cJSON *aj = find_unique_json(layout.tiles[i].aux[a],
+                                             unique_ids, unique_json, unique_count);
+                if (!aj) continue;
+                const cJSON *stj = cJSON_GetObjectItem(aj, "state");
+                float av = 0.0f;
+                if (cJSON_IsString(stj) && stj->valuestring &&
+                    ha_state_to_number(stj->valuestring, &av)) {
+                    local_views[i].aux_values[a] = av;
+                    local_views[i].aux_valid[a] = true;
                 }
             }
         }
-        ha_domain_apply_entity(&layout.tiles[i], ej, &local_views[i]);
-        local_valid[i] = (ej != NULL);
+        if (calendar_json[i]) {
+            ha_calendar_parse(calendar_json[i], &local_views[i]);
+            cJSON_free(calendar_json[i]);
+            calendar_json[i] = NULL;
+            local_valid[i] = true;
+        }
+        if (hist_count[i] > 0) {
+            memcpy(local_views[i].history, hist_vals[i],
+                   (size_t)hist_count[i] * sizeof(float));
+            local_views[i].history_count = hist_count[i];
+            local_views[i].history_binary = hist_binary[i];
+            local_views[i].history_valid = true;
+        }
     }
 
+    for (int i = 0; i < HA_DASH_MAX_TILES; i++) {
+        if (calendar_json[i]) {
+            cJSON_free(calendar_json[i]);
+            calendar_json[i] = NULL;
+        }
+    }
     for (int u = 0; u < unique_count; u++) {
         if (unique_json[u]) {
             cJSON_Delete(unique_json[u]);
         }
     }
+
+    ha_status_t status_local;
+    memset(&status_local, 0, sizeof(status_local));
+    if (status_fetched) {
+        ha_status_parse(status_buf, &status_local);
+    }
+    bool poll_healthy = (fetched_ok > 0 || unique_count == 0);
 
     /* Publish under the mutex. A wholly failed poll keeps the last good views
      * so the page can render them dimmed (PAGE_CONN_STALE) until the DOWN
@@ -824,7 +1030,12 @@ void ha_client_poll(const char *base_url, const char *token,
             data->local_media_loaded = true;
             data->local_media_gen++;
         }
-        if (fetched_ok > 0) {
+        if (status_fetched) {
+            data->status = status_local;
+            data->status_loaded = true;
+            data->status_gen++;
+        }
+        if (poll_healthy) {
             data->connected = true;
             data->ever_ok = true;
             data->fail_count = 0;
@@ -937,6 +1148,9 @@ static bool call_service_core(const char *base_url, const char *token,
     if (call->has_percentage) {
         cJSON_AddNumberToObject(body, "percentage", call->percentage);
     }
+    if (call->has_humidity) {
+        cJSON_AddNumberToObject(body, "humidity", call->humidity);
+    }
     if (call->has_hvac_mode && call->hvac_mode[0]) {
         cJSON_AddStringToObject(body, "hvac_mode", call->hvac_mode);
     }
@@ -950,8 +1164,30 @@ static bool call_service_core(const char *base_url, const char *token,
         cJSON_AddStringToObject(body, "media_content_type", call->media_content_type);
         cJSON_AddStringToObject(body, "media_content_id", call->media_content_id);
     }
+    if (call->has_value) {
+        cJSON_AddNumberToObject(body, "value", call->value);
+    }
+    if (call->has_option && call->option[0]) {
+        cJSON_AddStringToObject(body, "option", call->option);
+    }
+    if (call->has_volume_level) {
+        cJSON_AddNumberToObject(body, "volume_level", call->volume_level);
+    }
+    if (call->has_tilt) {
+        cJSON_AddNumberToObject(body, "tilt_position", call->tilt_position);
+    }
+    if (call->has_datetime) {
+        if (call->dt_date[0]) cJSON_AddStringToObject(body, "date", call->dt_date);
+        if (call->dt_time[0]) cJSON_AddStringToObject(body, "time", call->dt_time);
+    }
+    if (call->has_color_temp) {
+        cJSON_AddNumberToObject(body, "color_temp_kelvin", call->color_temp_kelvin);
+    }
+    if (call->has_duration && call->duration[0]) {
+        cJSON_AddStringToObject(body, "duration", call->duration);
+    }
 
-    char payload[512];
+    char payload[768];
     bool ok = cJSON_PrintPreallocated(body, payload, sizeof(payload), 0);
     cJSON_Delete(body);
     if (!ok) {
@@ -1028,7 +1264,7 @@ void ha_client_poll_cameras(const char *base_url, const char *token,
         return;
     }
 
-    ha_dashboard_t layout;
+    static ha_dashboard_t layout;
     int count = 0;
     if (ha_client_lock(data, 100)) {
         layout = data->layout;
@@ -1103,7 +1339,7 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
         return;
     }
 
-    ha_dashboard_t layout;
+    static ha_dashboard_t layout;
     bool available[HA_DASH_MAX_TILES];
     uint32_t keys[HA_DASH_MAX_TILES];
     char *pictures = NULL;

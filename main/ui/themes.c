@@ -1,5 +1,6 @@
 #include "themes.h"
 #include <string.h>
+#include <time.h>
 
 static const theme_t themes[] = {
     {
@@ -140,12 +141,48 @@ static const theme_t themes[] = {
     },
 };
 
+/* Daylight paper theme (index 9) and the Automatic day/night selector (10). */
+static const theme_t light_theme = {
+    .name = "Paper Light",
+    .bg_main = 0xf2f4f7,
+    .bento_bg = 0xffffff,
+    .bento_border = 0xd3dae4,
+    .label_color = 0x64748b,
+    .text_color = 0x111827,
+    .header_text_color = 0x2563eb,
+    .header_grad_color = 0xe2e8f0,
+    .target_name_color = 0x111827,
+    .filter_text_color = 0xb45309,
+    .progress_color = 0x2563eb,
+    .rms_color = 0xbe123c,
+    .hfr_color = 0x059669,
+    .is_red_night = false,
+    .is_light = true,
+};
+
+static theme_t auto_theme;
+
+const theme_t *themes_light(void) {
+    return &light_theme;
+}
+
 int themes_get_count(void) {
-    return sizeof(themes) / sizeof(theme_t);
+    return (int)(sizeof(themes) / sizeof(theme_t)) + 2;
 }
 
 const theme_t* themes_get(int index) {
-    if (index < 0 || index >= themes_get_count()) {
+    if (index == 9) return &light_theme;
+    if (index == 10) {
+        /* Automatic: light by day (07:00-19:00 local), dark Default at night. */
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        bool day = (tmv.tm_hour >= 7 && tmv.tm_hour < 19);
+        auto_theme = day ? light_theme : themes[0];
+        auto_theme.name = "Automatic";
+        return &auto_theme;
+    }
+    if (index < 0 || index >= (int)(sizeof(themes) / sizeof(theme_t))) {
         return &themes[0];
     }
     return &themes[index];

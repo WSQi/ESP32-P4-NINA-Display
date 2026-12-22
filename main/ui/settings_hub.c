@@ -52,7 +52,7 @@
 #define HUB_TILE_H      176
 #define HUB_TILE_GAP     20
 #define HUB_ROW_H        96   /* More-screen action rows */
-#define HUB_CARD_W      214   /* theme cards: 3 x 214 + 2 x 17 gap + 2 x 6 pad = 688 */
+#define HUB_CARD_W      160   /* square theme cards: 4 x 160 + 3 x 12 gap + 2 x 6 pad = 688 */
 #define HUB_CARD_H      196   /* 72 header + 3 x 196 + 2 x 14 row gap = 688 exactly */
 #define HUB_BTN_SZ       96   /* brightness +/- buttons */
 #define HUB_DANGER_COLOR 0xB02A2A
@@ -620,8 +620,10 @@ lv_obj_t *settings_hub_make_theme_card(lv_obj_t *parent, int idx, int active,
 {
     int r1_h = h * 40 / HUB_CARD_H;
     int r2_h = h * 26 / HUB_CARD_H;
-    const lv_font_t *name_font = (h < HUB_CARD_H) ? &lv_font_montserrat_28
-                                                  : &lv_font_montserrat_24;
+    const lv_font_t *name_font = (w < 190 && h >= HUB_CARD_H)
+                                      ? &lv_font_montserrat_16
+                                      : (h < HUB_CARD_H) ? &lv_font_montserrat_28
+                                                         : &lv_font_montserrat_24;
 
     const theme_t *t = themes_get(idx);
 
@@ -702,16 +704,14 @@ static void build_theme_screen(lv_obj_t *parent)
     hub_grid_obj = grid;
     lv_obj_set_flex_grow(grid, 1);
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_column(grid, 17, 0);
+    lv_obj_set_style_pad_column(grid, 12, 0);
     lv_obj_set_style_pad_row(grid, 14, 0);
     lv_obj_set_style_pad_left(grid, 6, 0);
     lv_obj_set_style_pad_right(grid, 6, 0);
     lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
 
     int count = themes_get_count();
-    if (count > 9) {
-        count = 9;   /* grid is sized for the frozen 9 themes */
-    }
+    if (count > 11) count = 11;
     int active = app_config_get()->theme_index;
     /* Red Night active: EVERY card renders red-only, including other themes'
      * palettes — full color returns when a non-red-night theme is applied

@@ -26,6 +26,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
+#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -39,6 +41,7 @@
 #include "page_registry.h"        /* PAGE_REF_HA/HA2/HA3 for legacy pin migration */
 #include "nina_empty_state.h"
 #include "page_conn.h"
+#include "nina_nav_arbiter.h"
 #include "tasks.h"                     /* ha_kick_poll */
 #include "themes.h"
 #include "ui_helpers.h"
@@ -66,6 +69,16 @@ LV_FONT_DECLARE(lv_font_material_ha_24);
 #define HA_ICON_WEATHER "\xef\x85\xb2"  /* U+F172 partly_cloudy_day */
 #define HA_ICON_DROPLET "\xee\x9e\x98"  /* U+E798 water_drop */
 #define HA_ICON_POWER   "\xee\x98\xbc"  /* U+E63C power */
+#define HA_ICON_LOCK    "\xee\xa2\x99"  /* U+E899 lock */
+#define HA_ICON_LIST    "\xee\xa2\x96"  /* U+E896 list */
+#define HA_ICON_CALENDAR "\xee\xaf\x8c" /* U+EBCC calendar_month */
+#define HA_ICON_BOLT    "\xee\xa8\x8b"  /* U+EA0B bolt */
+#define HA_ICON_FLOW    "\xee\xa8\x98"  /* U+EA18 sync_alt */
+#define HA_ICON_FOLDER  "\xee\x8b\x87"  /* U+E2C7 folder */
+#define HA_ICON_TUNE    "\xee\x90\xa9"  /* U+E429 tune */
+#define HA_ICON_TIMER   "\xee\x90\xa5"  /* U+E425 timer */
+#define HA_ICON_BELL    "\xee\x9f\xb5"  /* U+E7F5 notifications */
+#define HA_ICON_SETTINGS "\xee\xa2\xb8" /* U+E8B8 settings */
 
 #define HA_COLS       4
 #define HA_ROWS       4
@@ -141,6 +154,14 @@ static uint32_t domain_accent(ha_domain_t domain) {
     case HA_DOMAIN_CAMERA:
     case HA_DOMAIN_IMAGE:        return 0x60a5fa;  /* blue    */
     case HA_DOMAIN_BINARY_SENSOR:return 0x74ccb5;  /* mint    */
+    case HA_DOMAIN_NUMBER:       return 0x7fa8f0;  /* blue    */
+    case HA_DOMAIN_SELECT:       return 0xb69df5;  /* lilac   */
+    case HA_DOMAIN_DATETIME:     return 0xe0a09a;  /* rose    */
+    case HA_DOMAIN_LOCK:         return 0xe0b05a;  /* amber   */
+    case HA_DOMAIN_CALENDAR:     return 0x7ca8e8;  /* sky     */
+    case HA_DOMAIN_ENERGY:       return 0xecc45a;  /* yellow  */
+    case HA_DOMAIN_POWER_FLOW:   return 0x6fd3a4;  /* green   */
+    case HA_DOMAIN_FOLDER:       return 0xc8a6ff;  /* purple  */
     case HA_DOMAIN_SENSOR:
     case HA_DOMAIN_UNKNOWN:
     default:                     return 0x65bebe;  /* teal    */
@@ -168,6 +189,14 @@ static const char *symbol_for_icon(const char *icon, ha_domain_t domain) {
     if (strcmp(k, "gauge") == 0) {
         return (domain == HA_DOMAIN_BINARY_SENSOR) ? HA_ICON_BINARY : HA_ICON_SENSOR;
     }
+    if (strcmp(k, "lock") == 0) return HA_ICON_LOCK;
+    if (strcmp(k, "list") == 0) return HA_ICON_LIST;
+    if (strcmp(k, "calendar") == 0) return HA_ICON_CALENDAR;
+    if (strcmp(k, "bolt") == 0) return HA_ICON_BOLT;
+    if (strcmp(k, "flow") == 0) return HA_ICON_FLOW;
+    if (strcmp(k, "folder") == 0) return HA_ICON_FOLDER;
+    if (strcmp(k, "tune") == 0) return HA_ICON_TUNE;
+    if (strcmp(k, "timer") == 0) return HA_ICON_TIMER;
     /* Unrecognized key: follow the domain family, else the sensor gauge. */
     switch (domain) {
     case HA_DOMAIN_LIGHT: return HA_ICON_LIGHT;
@@ -187,6 +216,14 @@ static const char *symbol_for_icon(const char *icon, ha_domain_t domain) {
     case HA_DOMAIN_CAMERA:
     case HA_DOMAIN_IMAGE: return HA_ICON_CAMERA;
     case HA_DOMAIN_BINARY_SENSOR: return HA_ICON_BINARY;
+    case HA_DOMAIN_NUMBER: return HA_ICON_TUNE;
+    case HA_DOMAIN_SELECT: return HA_ICON_LIST;
+    case HA_DOMAIN_DATETIME: return HA_ICON_CALENDAR;
+    case HA_DOMAIN_LOCK: return HA_ICON_LOCK;
+    case HA_DOMAIN_CALENDAR: return HA_ICON_CALENDAR;
+    case HA_DOMAIN_ENERGY: return HA_ICON_BOLT;
+    case HA_DOMAIN_POWER_FLOW: return HA_ICON_FLOW;
+    case HA_DOMAIN_FOLDER: return HA_ICON_FOLDER;
     default: return HA_ICON_SENSOR;
     }
 }
@@ -222,9 +259,26 @@ static uint32_t mix_color(uint32_t a, uint32_t b, int pct_b)
 /* Flat V3 tinted card colors. The LCD's colour pipeline renders wide
  * low-alpha gradients as visible bands, so the reference look is built from
  * solid tinted surfaces and a crisp flat fill strip instead of gradients. */
+static inline bool ha_light(void) {
+    return current_theme && current_theme->is_light;
+}
+
+static uint32_t ha_surface_bg(void) {
+    if (ha_light()) return 0xe8edf4;
+    return 0x08101d;
+}
+
+static uint32_t ha_track_bg(void) {
+    bool rnight = current_theme && theme_is_red_night(current_theme);
+    if (rnight) return 0x2a0c0c;
+    if (ha_light()) return 0xd7dfe9;
+    return 0x1c2c42;
+}
+
 static uint32_t tile_card_bg(uint32_t accent)
 {
     bool rnight = current_theme && theme_is_red_night(current_theme);
+    if (ha_light()) return mix_color(0xf1f4f8, accent, 18);
     uint32_t base = rnight ? 0x0b0000 : 0x102033;
     uint32_t card = mix_color(base, accent, 32);
     if (rnight) card = theme_red_luma(card);
@@ -234,6 +288,7 @@ static uint32_t tile_card_bg(uint32_t accent)
 static uint32_t tile_fill_bg(uint32_t accent)
 {
     bool rnight = current_theme && theme_is_red_night(current_theme);
+    if (ha_light()) return mix_color(0xe5ebf3, accent, 38);
     uint32_t base = rnight ? 0x0b0000 : 0x102033;
     uint32_t fill = mix_color(base, accent, 54);
     if (rnight) fill = theme_red_luma(fill);
@@ -250,6 +305,7 @@ static uint32_t theme_accent(uint32_t accent)
 
 static uint32_t tile_title_color(int gb)
 {
+    if (ha_light()) return app_config_apply_brightness(0x111827, gb);
     if (current_theme && theme_is_red_night(current_theme)) {
         return theme_text(gb);
     }
@@ -258,6 +314,7 @@ static uint32_t tile_title_color(int gb)
 
 static uint32_t tile_sub_color(int gb)
 {
+    if (ha_light()) return app_config_apply_brightness(0x566274, gb);
     if (current_theme && theme_is_red_night(current_theme)) {
         return theme_label(gb);
     }
@@ -309,6 +366,11 @@ typedef struct {
     lv_obj_t *fill;            /* light brightness fill behind the card content */
     int       slider_pct;      /* custom level-bar fill, 0..100 */
     bool      bar_dragging;    /* custom level-bar touch drag in progress */
+
+    /* Custom-drawn visual (history graph, gauge, energy bars, binary timeline,
+     * power-flow diagram) shown between the header and the value footer. */
+    lv_obj_t *viz;
+    int       viz_mode;
 
     /* Rich media_player card (artwork + transport). */
     lv_obj_t *media_art;
@@ -368,12 +430,25 @@ static lv_obj_t *s_roots[HA_DASH_MAX_PAGES];
 static lv_obj_t *s_grids[HA_DASH_MAX_PAGES];
 static lv_obj_t *s_overlays[HA_DASH_MAX_PAGES];
 static lv_obj_t *s_stale_lbls[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_headbars[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_head_dots[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_head_notes[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_head_notes_lbl[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_head_timers[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_head_timers_lbl[HA_DASH_MAX_PAGES];
+static lv_obj_t *s_head_gear[HA_DASH_MAX_PAGES];
 static int       s_page_count = 1;
 static bool      s_stale = false;
 
 static ha_dashboard_t s_layout;
+static ha_dashboard_t s_parse_scratch;   /* UI-task parse scratch (keeps ~4 KB off the stack) */
 static ha_tile_w_t    s_tiles[HA_DASH_MAX_TILES];
 static int            s_tile_count = 0;
+
+/* Home-wide status snapshot copied from ha_data_t in ha_page_update. */
+static ha_status_t s_status;
+static uint32_t    s_status_gen = 0;
+static bool        s_status_loaded = false;
 
 /* Local cast/AirPlay players for the "Play on" sheet. Copied out of ha_data_t
  * in ha_page_update while the data mutex is held, so the LVGL callbacks never
@@ -395,15 +470,33 @@ static bool     s_refresh_applied = false;
 
 /* ── Service-call helpers ─────────────────────────────────────────────── */
 
+/* Service domain comes from the entity_id prefix, which is authoritative for
+ * the input_* helper domains (input_number.set_value, input_select..., etc.). */
+static void call_domain_for(const char *entity_id, ha_domain_t domain,
+                            char *out, size_t out_len) {
+    const char *dot = entity_id ? strchr(entity_id, '.') : NULL;
+    size_t n = dot ? (size_t)(dot - entity_id) : 0;
+    if (n > 0 && n < out_len) {
+        memcpy(out, entity_id, n);
+        out[n] = '\0';
+    } else {
+        snprintf(out, out_len, "%s", ha_domain_name(domain));
+    }
+}
+
+static void queue_call(ha_service_call_t *call) {
+    ha_client_request_service(call);
+    ha_kick_poll();
+}
+
 static void queue_service(ha_domain_t domain, const char *service,
                           const char *entity_id) {
     ha_service_call_t call;
     memset(&call, 0, sizeof(call));
-    snprintf(call.domain, sizeof(call.domain), "%s", ha_domain_name(domain));
+    call_domain_for(entity_id, domain, call.domain, sizeof(call.domain));
     snprintf(call.service, sizeof(call.service), "%s", service);
     snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
-    ha_client_request_service(&call);
-    ha_kick_poll();
+    queue_call(&call);
 }
 
 /* Same as queue_service() plus a string argument (media_player.select_source). */
@@ -411,13 +504,99 @@ static void queue_service_source(ha_domain_t domain, const char *service,
                                  const char *entity_id, const char *source) {
     ha_service_call_t call;
     memset(&call, 0, sizeof(call));
-    snprintf(call.domain, sizeof(call.domain), "%s", ha_domain_name(domain));
+    call_domain_for(entity_id, domain, call.domain, sizeof(call.domain));
     snprintf(call.service, sizeof(call.service), "%s", service);
     snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
     call.has_source = true;
     snprintf(call.source, sizeof(call.source), "%s", source ? source : "");
-    ha_client_request_service(&call);
-    ha_kick_poll();
+    queue_call(&call);
+}
+
+static void queue_service_value(ha_domain_t domain, const char *service,
+                                const char *entity_id, float value) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    call_domain_for(entity_id, domain, call.domain, sizeof(call.domain));
+    snprintf(call.service, sizeof(call.service), "%s", service);
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    call.has_value = true;
+    call.value = value;
+    queue_call(&call);
+}
+
+static void queue_service_option(ha_domain_t domain, const char *service,
+                                 const char *entity_id, const char *option) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    call_domain_for(entity_id, domain, call.domain, sizeof(call.domain));
+    snprintf(call.service, sizeof(call.service), "%s", service);
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    call.has_option = true;
+    snprintf(call.option, sizeof(call.option), "%s", option ? option : "");
+    queue_call(&call);
+}
+
+static void queue_service_volume(const char *entity_id, float level) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    call_domain_for(entity_id, HA_DOMAIN_MEDIA_PLAYER, call.domain, sizeof(call.domain));
+    snprintf(call.service, sizeof(call.service), "volume_set");
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    call.has_volume_level = true;
+    call.volume_level = level;
+    queue_call(&call);
+}
+
+static void queue_service_tilt(const char *entity_id, int tilt) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    call_domain_for(entity_id, HA_DOMAIN_COVER, call.domain, sizeof(call.domain));
+    snprintf(call.service, sizeof(call.service), "set_cover_tilt_position");
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    call.has_tilt = true;
+    call.tilt_position = tilt;
+    queue_call(&call);
+}
+
+static void queue_service_datetime(ha_domain_t domain, const char *entity_id,
+                                   const char *date, const char *time_s) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    call_domain_for(entity_id, domain, call.domain, sizeof(call.domain));
+    bool set_value = (strcmp(call.domain, "time") == 0 ||
+                      strcmp(call.domain, "date") == 0);
+    snprintf(call.service, sizeof(call.service), "%s",
+             set_value ? "set_value" : "set_datetime");
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    call.has_datetime = true;
+    if (date) snprintf(call.dt_date, sizeof(call.dt_date), "%s", date);
+    if (time_s) snprintf(call.dt_time, sizeof(call.dt_time), "%s", time_s);
+    queue_call(&call);
+}
+
+static void queue_service_color_temp(const char *entity_id, int kelvin) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    call_domain_for(entity_id, HA_DOMAIN_LIGHT, call.domain, sizeof(call.domain));
+    snprintf(call.service, sizeof(call.service), "turn_on");
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    call.has_color_temp = true;
+    call.color_temp_kelvin = kelvin;
+    queue_call(&call);
+}
+
+static void queue_timer_op(const char *entity_id, const char *service,
+                           const char *duration) {
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.domain, sizeof(call.domain), "timer");
+    snprintf(call.service, sizeof(call.service), "%s", service);
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", entity_id);
+    if (duration) {
+        call.has_duration = true;
+        snprintf(call.duration, sizeof(call.duration), "%s", duration);
+    }
+    queue_call(&call);
 }
 
 /* media_player.play_media used to launch the Spotify app on a local target
@@ -432,8 +611,7 @@ static void queue_service_media_app(const char *entity_id, const char *type,
     call.has_media = true;
     snprintf(call.media_content_type, sizeof(call.media_content_type), "%s", type);
     snprintf(call.media_content_id, sizeof(call.media_content_id), "%s", media_id);
-    ha_client_request_service(&call);
-    ha_kick_poll();
+    queue_call(&call);
 }
 
 /* ── Tile callbacks ───────────────────────────────────────────────────── */
@@ -453,8 +631,7 @@ static void ha_optimistic_apply(ha_tile_w_t *tw) {
     tw->view.available = true;
     tw->view_valid = true;
     tw->has_rendered = true;
-    ha_entity_view_t v = tw->view;
-    render_tile(tw, &v, true, app_config_get()->color_brightness);
+    render_tile(tw, &tw->view, true, app_config_get()->color_brightness);
 }
 
 /* An action is confirmed once the poll shows a different on/off state or a
@@ -472,13 +649,15 @@ static bool ha_action_confirmed(const ha_entity_view_t *nv,
     return d >= 2;
 }
 
-static void tile_clicked_cb(lv_event_t *e) {
-    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
-    if (!tw) return;
-    /* A drag just set the level (light); don't also toggle on the click that
-     * LVGL emits after the release. */
-    if (tw->dragged) { tw->dragged = false; return; }
-    if (!tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+static int  tile_index_of(ha_tile_w_t *tw);
+static bool tile_tap_opens_popup(const ha_tile_w_t *tw);
+static bool tile_long_opens_popup(const ha_tile_w_t *tw);
+static void tile_popup_show(int tile_idx);
+
+/* Execute the tile's primary tap action (toggle / open-close / play-pause /
+ * press / lock toggle). Shared by the tile tap handler and folder rows. */
+static bool tile_do_primary(ha_tile_w_t *tw) {
+    if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return false;
 
     const ha_domain_info_t *info = ha_domain_info(tw->cfg.domain);
     const char *service = NULL;
@@ -496,15 +675,24 @@ static void tile_clicked_cb(lv_event_t *e) {
     case HA_DOMAIN_LAWN_MOWER:
         service = tw->view.on ? "pause" : "start_mowing";
         break;
+    case HA_DOMAIN_LOCK:
+        service = tw->view.on ? "unlock" : "lock";
+        break;
     case HA_DOMAIN_ALARM:
-        return;   /* never disarm on a stray tap */
+        return false;   /* never disarm on a stray tap */
+    case HA_DOMAIN_LIGHT:
+    case HA_DOMAIN_SWITCH:
+    case HA_DOMAIN_INPUT_BOOLEAN:
+    case HA_DOMAIN_FAN:
+    case HA_DOMAIN_HUMIDIFIER:
+        service = tw->view.on ? info->off_service : info->on_service;
+        if (!service || !service[0]) service = info->primary_service;
+        break;
     default:
-        if (info->primary_service[0] != '\0') {
-            service = info->primary_service;
-        }
+        if (info->primary_service[0] != '\0') service = info->primary_service;
         break;
     }
-    if (!service || !service[0]) return;
+    if (!service || !service[0]) return false;
 
     /* Optimistic feedback before the network round-trip. Capture the last
      * poll-confirmed view so the update loop can tell when the poll reflects
@@ -528,16 +716,48 @@ static void tile_clicked_cb(lv_event_t *e) {
     case HA_DOMAIN_BUTTON:
         snprintf(tw->view.value, sizeof(tw->view.value), "Pressed");
         break;
+    case HA_DOMAIN_LOCK:
+        tw->view.on = (strcmp(service, "lock") == 0);
+        snprintf(tw->view.value, sizeof(tw->view.value), "%s",
+                 tw->view.on ? "Locked" : "Unlocked");
+        break;
     case HA_DOMAIN_ALARM:
         break;
     default:
         tw->view.on = !tw->view.on;
         snprintf(tw->view.value, sizeof(tw->view.value), "%s",
                  tw->view.on ? "On" : "Off");
+        if (tw->cfg.domain == HA_DOMAIN_LIGHT && !tw->view.on) tw->view.percent = 0;
         break;
     }
     queue_service(tw->cfg.domain, service, tw->cfg.entity_id);
     ha_optimistic_apply(tw);
+    return true;
+}
+
+static void tile_clicked_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    /* A drag just set the level (light); don't also toggle on the click that
+     * LVGL emits after the release. */
+    if (tw->dragged) { tw->dragged = false; return; }
+    if (tw->cfg.domain == HA_DOMAIN_FOLDER) {
+        tile_popup_show(tile_index_of(tw));
+        return;
+    }
+    if (tile_tap_opens_popup(tw)) {
+        tile_popup_show(tile_index_of(tw));
+        return;
+    }
+    (void)tile_do_primary(tw);
+}
+
+static void tile_long_pressed_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    if (tw->cfg.domain == HA_DOMAIN_FOLDER || tile_long_opens_popup(tw)) {
+        tile_popup_show(tile_index_of(tw));
+    }
 }
 
 /* ── Flat HomeTiles-style level bar for brightness / speed tiles ───────── */
@@ -710,8 +930,8 @@ static void slider_released_cb(lv_event_t *e) {
     case HA_DOMAIN_HUMIDIFIER:
         snprintf(call.domain, sizeof(call.domain), "humidifier");
         snprintf(call.service, sizeof(call.service), "set_humidity");
-        call.has_percentage = true;
-        call.percentage = pct;
+        call.has_humidity = true;
+        call.humidity = pct;
         break;
     default:
         return;
@@ -744,6 +964,7 @@ static void slider_released_cb(lv_event_t *e) {
 
 static void temp_step(ha_tile_w_t *tw, float delta) {
     if (!tw || !tw->view.available || tw->cfg.entity_id[0] == '\0') return;
+    tw->pre_view = tw->view;
     float target = tw->view.target + delta;
     if (target < 5.0f) target = 5.0f;
     if (target > 35.0f) target = 35.0f;
@@ -764,6 +985,7 @@ static void temp_step(ha_tile_w_t *tw, float delta) {
         snprintf(buf, sizeof(buf), "%.1f", (double)target);
         set_text_if_changed(tw->temp_value, buf);
     }
+    ha_optimistic_apply(tw);
 }
 
 static void temp_up_cb(lv_event_t *e)   { temp_step((ha_tile_w_t *)lv_event_get_user_data(e),  0.5f); }
@@ -867,12 +1089,1930 @@ static void light_released_cb(lv_event_t *e) {
     tw->dragging = false;
 }
 
+
+/* Build helpers defined further below (used by popup widgets). */
+static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
+                            const lv_font_t *font, uint32_t color);
+static lv_obj_t *make_chip(lv_obj_t *parent, const char *symbol, uint32_t accent,
+                           int size, lv_obj_t **icon_out);
+static lv_obj_t *make_round_btn(lv_obj_t *parent, const char *symbol,
+                                uint32_t accent, lv_event_cb_t cb, ha_tile_w_t *tw);
+
+/* ── HA detail popups + custom-drawn tile visuals ─────────────────────── */
+
+#define HA_HEAD_H      40
+#define HA_HEAD_GAP     8
+#define HA_POPUP_MAX_W 640
+
+static int  s_popup_tile = -1;
+static lv_obj_t *s_popup = NULL;
+static bool s_popup_modal = false;
+static lv_timer_t *s_pf_timer = NULL;
+
+static int tile_index_of(ha_tile_w_t *tw) {
+    if (!tw) return -1;
+    int idx = (int)(tw - s_tiles);
+    if (idx < 0 || idx >= s_tile_count) return -1;
+    return idx;
+}
+
+static bool tile_tap_opens_popup(const ha_tile_w_t *tw) {
+    if (!tw) return false;
+    if (tw->cfg.popup_mode == 3) return false;
+    if (tw->cfg.popup_mode == 2) return true;
+    switch (tw->cfg.domain) {
+    case HA_DOMAIN_SENSOR:
+    case HA_DOMAIN_BINARY_SENSOR:
+    case HA_DOMAIN_CAMERA:
+    case HA_DOMAIN_IMAGE:
+    case HA_DOMAIN_NUMBER:
+    case HA_DOMAIN_SELECT:
+    case HA_DOMAIN_DATETIME:
+    case HA_DOMAIN_CALENDAR:
+    case HA_DOMAIN_WEATHER:
+    case HA_DOMAIN_ENERGY:
+    case HA_DOMAIN_POWER_FLOW:
+    case HA_DOMAIN_FOLDER:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool tile_long_opens_popup(const ha_tile_w_t *tw) {
+    if (!tw) return false;
+    if (tw->cfg.popup_mode == 3 || tw->cfg.popup_mode == 2) return false;
+    return true;
+}
+
+static void popup_close(void);
+
+static int popup_panel_size(void) {
+    int s = screen_size() - 80;
+    if (s > HA_POPUP_MAX_W) s = HA_POPUP_MAX_W;
+    if (s < 360) s = 360;
+    return s;
+}
+
+static uint32_t popup_surface_bg(void) {
+    bool rnight = current_theme && theme_is_red_night(current_theme);
+    if (rnight) return 0x140303;
+    if (ha_light()) return 0xffffff;
+    if (current_theme) {
+        uint32_t base = current_theme->bento_bg;
+        if (base == 0x000000) base = 0x0c1626;
+        return base;
+    }
+    return 0x0c1626;
+}
+
+static void ha_draw_text(lv_layer_t *layer, int x, int y, int w, int h,
+                         const char *text, const lv_font_t *font,
+                         uint32_t color, lv_text_align_t align) {
+    if (!layer || !text || !text[0]) return;
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.color = lv_color_hex(color);
+    ld.font = font ? font : &lv_font_montserrat_12;
+    ld.text = text;
+    ld.align = align;
+    ld.text_local = 1;   /* stack buffers are read by the deferred draw task */
+    lv_area_t a = { x, y, x + w, y + h };
+    lv_draw_label(layer, &ld, &a);
+}
+
+static void ha_draw_segment(lv_layer_t *layer, int x1, int y1, int x2, int y2,
+                            uint32_t color, int width) {
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = lv_color_hex(color);
+    d.width = width;
+    d.opa = LV_OPA_COVER;
+    d.p1 = (lv_point_precise_t){ x1, y1 };
+    d.p2 = (lv_point_precise_t){ x2, y2 };
+    lv_draw_line(layer, &d);
+}
+
+static void ha_draw_circle(lv_layer_t *layer, int cx, int cy, int r, uint32_t color) {
+    lv_area_t a = { cx - r, cy - r, cx + r, cy + r };
+    ha_draw_flat_rect(layer, &a, lv_color_hex(color), r);
+}
+
+static float ha_clampf(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static float history_min(const ha_entity_view_t *v, float fallback) {
+    float mn = fallback;
+    bool any = false;
+    for (int i = 0; i < v->history_count; i++) {
+        if (!isfinite(v->history[i])) continue;
+        if (!any || v->history[i] < mn) { mn = v->history[i]; any = true; }
+    }
+    return mn;
+}
+
+static float history_max(const ha_entity_view_t *v, float fallback) {
+    float mx = fallback;
+    bool any = false;
+    for (int i = 0; i < v->history_count; i++) {
+        if (!isfinite(v->history[i])) continue;
+        if (!any || v->history[i] > mx) { mx = v->history[i]; any = true; }
+    }
+    return mx;
+}
+
+static float ha_view_fraction(const ha_entity_view_t *v) {
+    if (!v) return 0.0f;
+    if (v->has_range && v->max_val > v->min_val) {
+        return ha_clampf((v->number - v->min_val) / (v->max_val - v->min_val), 0.0f, 1.0f);
+    }
+    if (v->history_valid && v->history_count >= 2) {
+        float mn = history_min(v, v->number);
+        float mx = history_max(v, v->number);
+        if (mx > mn) return ha_clampf((v->number - mn) / (mx - mn), 0.0f, 1.0f);
+    }
+    if (v->unit[0] == '%') return ha_clampf(v->number / 100.0f, 0.0f, 1.0f);
+    if (v->number <= 0.0f) return 0.0f;
+    if (v->number > 100.0f) return 1.0f;
+    return ha_clampf(v->number / 100.0f, 0.0f, 1.0f);
+}
+
+static void draw_metric_bar(lv_layer_t *layer, const lv_area_t *area,
+                            float frac, uint32_t accent, uint32_t track) {
+    int w = lv_area_get_width(area);
+    int h = lv_area_get_height(area);
+    if (w < 16 || h < 8) return;
+    int bar_h = h > 26 ? 14 : h;
+    int y = area->y1 + (h - bar_h) / 2;
+    lv_area_t tr = { area->x1, y, area->x2, y + bar_h - 1 };
+    ha_draw_flat_rect(layer, &tr, lv_color_hex(track), bar_h / 2);
+    int fill_w = (int)((float)w * ha_clampf(frac, 0.0f, 1.0f) + 0.5f);
+    if (fill_w < 2) return;
+    lv_area_t fl = { area->x1, y, area->x1 + fill_w - 1, y + bar_h - 1 };
+    ha_draw_flat_rect(layer, &fl, lv_color_hex(accent), bar_h / 2);
+}
+
+static void draw_gauge_ring(lv_layer_t *layer, const lv_area_t *area,
+                            float frac, uint32_t accent, uint32_t track) {
+    int w = lv_area_get_width(area);
+    int h = lv_area_get_height(area);
+    int side = w < h ? w : h;
+    int width = side / 12;
+    if (width < 5) width = 5;
+    if (width > 12) width = 12;
+    int r = side / 2 - width - 2;
+    if (r < 8) return;
+    int cx = area->x1 + w / 2;
+    int cy = area->y1 + h / 2;
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.width = (uint16_t)width;
+    d.radius = (uint16_t)r;
+    d.center.x = cx;
+    d.center.y = cy;
+    d.opa = LV_OPA_COVER;
+    d.color = lv_color_hex(track);
+    d.start_angle = 0;
+    d.end_angle = 360;
+    lv_draw_arc(layer, &d);
+    int end = (int)(360.0f * ha_clampf(frac, 0.0f, 1.0f) + 0.5f);
+    if (end <= 0) return;
+    if (end > 360) end = 360;
+    d.color = lv_color_hex(accent);
+    d.start_angle = 270;
+    int e2 = 270 + end;
+    if (e2 <= 360) {
+        d.end_angle = e2;
+        lv_draw_arc(layer, &d);
+    } else {
+        d.end_angle = 360;
+        lv_draw_arc(layer, &d);
+        lv_draw_arc_dsc_t d2;
+        lv_draw_arc_dsc_init(&d2);
+        d2.width = d.width; d2.radius = d.radius; d2.center = d.center;
+        d2.opa = LV_OPA_COVER; d2.color = lv_color_hex(accent);
+        d2.start_angle = 0; d2.end_angle = e2 - 360;
+        lv_draw_arc(layer, &d2);
+    }
+}
+
+static void draw_history_graph(lv_layer_t *layer, const lv_area_t *area,
+                               const ha_entity_view_t *v, uint32_t accent,
+                               uint32_t dim) {
+    if (!v || !v->history_valid || v->history_count < 2) {
+        ha_draw_text(layer, area->x1, area->y1, lv_area_get_width(area),
+                     lv_area_get_height(area), "No history yet",
+                     &lv_font_montserrat_14, dim, LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    int n = v->history_count;
+    if (n > HA_VIEW_HISTORY_POINTS) n = HA_VIEW_HISTORY_POINTS;
+    int w = lv_area_get_width(area);
+    int h = lv_area_get_height(area);
+    if (w < 12 || h < 12) return;
+    float mn = v->history[0], mx = v->history[0];
+    for (int i = 1; i < n; i++) {
+        if (!isfinite(v->history[i])) continue;
+        if (v->history[i] < mn) mn = v->history[i];
+        if (v->history[i] > mx) mx = v->history[i];
+    }
+    float span = mx - mn;
+    if (span < 0.0001f) span = 1.0f;
+    int pad = 4;
+    int x0 = area->x1 + pad;
+    int y0 = area->y1 + pad;
+    int gw = w - 2 * pad;
+    int gh = h - 2 * pad;
+    if (gw < 2 || gh < 2) return;
+    /* faint baseline and top guide */
+    ha_draw_segment(layer, x0, area->y2 - pad, x0 + gw, area->y2 - pad, dim, 1);
+    int px = x0, py = 0;
+    for (int i = 0; i < n; i++) {
+        float val = v->history[i];
+        if (!isfinite(val)) val = mn;
+        int x = x0 + (gw * i) / (n - 1);
+        int y = y0 + gh - (int)(((val - mn) / span) * gh + 0.5f);
+        if (i > 0) ha_draw_segment(layer, px, py, x, y, accent, 2);
+        px = x;
+        py = y;
+    }
+    ha_draw_circle(layer, px, py, 3, accent);
+}
+
+static void draw_binary_timeline(lv_layer_t *layer, const lv_area_t *area,
+                                 const ha_entity_view_t *v, uint32_t accent,
+                                 uint32_t track, uint32_t dim) {
+    int w = lv_area_get_width(area);
+    int h = lv_area_get_height(area);
+    if (w < 12 || h < 8) return;
+    int bar_h = h > 28 ? 18 : h;
+    int y = area->y1 + (h - bar_h) / 2;
+    lv_area_t tr = { area->x1, y, area->x2, y + bar_h - 1 };
+    ha_draw_flat_rect(layer, &tr, lv_color_hex(track), bar_h / 2);
+    if (!v || !v->history_valid || v->history_count == 0) {
+        ha_draw_text(layer, area->x1, area->y1, w, h, "Activity",
+                     &lv_font_montserrat_12, dim, LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    int n = v->history_count;
+    if (n > HA_VIEW_HISTORY_POINTS) n = HA_VIEW_HISTORY_POINTS;
+    int seg_w = w / n;
+    if (seg_w < 2) seg_w = 2;
+    for (int i = 0; i < n; i++) {
+        if (v->history[i] <= 0.5f) continue;
+        int sx = area->x1 + (w * i) / n;
+        int ex = area->x1 + (w * (i + 1)) / n - 1;
+        if (ex <= sx) ex = sx + 1;
+        if (ex > area->x2) ex = area->x2;
+        lv_area_t seg = { sx, y + 2, ex, y + bar_h - 3 };
+        ha_draw_flat_rect(layer, &seg, lv_color_hex(accent), 2);
+    }
+}
+
+static void draw_energy_bars(lv_layer_t *layer, const lv_area_t *area,
+                             const ha_entity_view_t *v, uint32_t accent,
+                             uint32_t track, uint32_t dim) {
+    int w = lv_area_get_width(area);
+    int h = lv_area_get_height(area);
+    if (w < 12 || h < 10) return;
+    if (!v || !v->history_valid || v->history_count < 2) {
+        ha_draw_text(layer, area->x1, area->y1, w, h, "Collecting history",
+                     &lv_font_montserrat_12, dim, LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    int n = v->history_count;
+    if (n > 12) n = 12;
+    float mx = 0.0f;
+    for (int i = 0; i < n; i++) {
+        float val = v->history[v->history_count - n + i];
+        if (isfinite(val) && val > mx) mx = val;
+    }
+    if (mx <= 0.0f) mx = 1.0f;
+    int gap = 3;
+    int bw = (w - gap * (n - 1)) / n;
+    if (bw < 3) { bw = 3; gap = 1; }
+    int base = area->y2 - 2;
+    ha_draw_segment(layer, area->x1, base, area->x2, base, dim, 1);
+    for (int i = 0; i < n; i++) {
+        float val = v->history[v->history_count - n + i];
+        if (!isfinite(val) || val < 0) val = 0;
+        int bh = (int)((float)(h - 4) * (val / mx) + 0.5f);
+        if (bh < 2) bh = 2;
+        int x = area->x1 + i * (bw + gap);
+        int y = base - bh;
+        lv_area_t bar = { x, y, x + bw - 1, base - 1 };
+        uint32_t col = (i == n - 1) ? accent : mix_color(accent, track, 45);
+        ha_draw_flat_rect(layer, &bar, lv_color_hex(col), 2);
+    }
+}
+
+static void draw_power_flow(lv_layer_t *layer, const lv_area_t *area,
+                            const ha_tile_w_t *tw, int gb) {
+    const ha_entity_view_t *v = tw ? &tw->view : NULL;
+    int w = lv_area_get_width(area);
+    int h = lv_area_get_height(area);
+    uint32_t hi = tile_title_color(gb);
+    uint32_t sub = tile_sub_color(gb);
+    if (!v || !tw->view_valid || !v->available) {
+        ha_draw_text(layer, area->x1, area->y1, w, h, "Unavailable",
+                     &lv_font_montserrat_14, sub, LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    float solar = v->number;
+    bool has_grid = v->aux_valid[0];
+    bool has_batt = v->aux_valid[1];
+    float grid = has_grid ? v->aux_values[0] : 0.0f;
+    float batt = has_batt ? v->aux_values[1] : 0.0f;
+    bool has_home = v->aux_valid[2];
+    float home = has_home ? v->aux_values[2] : (solar + grid + batt);
+
+    char s_solar[24], s_grid[24], s_batt[24], s_home[24];
+    snprintf(s_solar, sizeof(s_solar), "%.2f kW", (double)(solar / 1000.0f));
+    snprintf(s_home, sizeof(s_home), "%.2f kW", (double)(home / 1000.0f));
+    snprintf(s_grid, sizeof(s_grid), "%.2f kW", (double)(grid / 1000.0f));
+    snprintf(s_batt, sizeof(s_batt), "%.2f kW", (double)(batt / 1000.0f));
+    if (fabsf(solar) < 1000.0f) snprintf(s_solar, sizeof(s_solar), "%.0f W", (double)solar);
+    if (fabsf(home) < 1000.0f) snprintf(s_home, sizeof(s_home), "%.0f W", (double)home);
+    if (fabsf(grid) < 1000.0f) snprintf(s_grid, sizeof(s_grid), "%.0f W", (double)grid);
+    if (fabsf(batt) < 1000.0f) snprintf(s_batt, sizeof(s_batt), "%.0f W", (double)batt);
+
+    if (w < 180 || h < 130) {
+        char line[40];
+        ha_draw_text(layer, area->x1, area->y1, w, 18, "Solar", &lv_font_montserrat_12, sub, LV_TEXT_ALIGN_LEFT);
+        ha_draw_text(layer, area->x1, area->y1, w, 18, s_solar, &lv_font_montserrat_12, hi, LV_TEXT_ALIGN_RIGHT);
+        snprintf(line, sizeof(line), "%.10s %.12s", "Grid", has_grid ? s_grid : "--");
+        ha_draw_text(layer, area->x1, area->y1 + 20, w, 18, line, &lv_font_montserrat_12, sub, LV_TEXT_ALIGN_LEFT);
+        snprintf(line, sizeof(line), "%.10s %.12s", "Battery", has_batt ? s_batt : "--");
+        ha_draw_text(layer, area->x1, area->y1 + 40, w, 18, line, &lv_font_montserrat_12, sub, LV_TEXT_ALIGN_LEFT);
+        snprintf(line, sizeof(line), "%.10s %.12s", "Home", s_home);
+        ha_draw_text(layer, area->x1, area->y1 + 60, w, 18, line, &lv_font_montserrat_12, hi, LV_TEXT_ALIGN_LEFT);
+        return;
+    }
+
+    int cx = area->x1 + w / 2;
+    int cy = area->y1 + h / 2 + 12;
+    int sxp = cx;
+    int syp = area->y1 + 26;
+    int gxp = area->x1 + 38;
+    int gyp = area->y2 - 28;
+    int bxp = area->x2 - 38;
+    int byp = area->y2 - 28;
+    uint32_t c_solar = 0xecc45a;
+    uint32_t c_grid  = 0x71a9f4;
+    uint32_t c_batt  = 0x74ccb5;
+    uint32_t c_home  = mix_color(hi, 0xffffff, 28);
+    if (current_theme && theme_is_red_night(current_theme)) {
+        c_solar = theme_red_luma(c_solar);
+        c_grid = theme_red_luma(c_grid);
+        c_batt = theme_red_luma(c_batt);
+        c_home = theme_red_luma(c_home);
+    }
+
+    int64_t ms = esp_timer_get_time() / 1000;
+    float phase = (float)(ms % 1800) / 1800.0f;
+
+    const struct { int x, y; float val; bool present; uint32_t col; bool outbound; } links[3] = {
+        { sxp, syp, solar, true, c_solar, solar >= 0 },
+        { gxp, gyp, grid, has_grid, c_grid, grid < 0 },
+        { bxp, byp, batt, has_batt, c_batt, batt < 0 },
+    };
+    for (int i = 0; i < 3; i++) {
+        if (!links[i].present) continue;
+        ha_draw_segment(layer, links[i].x, links[i].y, cx, cy,
+                        mix_color(links[i].col, sub, 45), 2);
+        float t = links[i].outbound ? phase : 1.0f - phase;
+        int dx = links[i].x + (int)((cx - links[i].x) * t);
+        int dy = links[i].y + (int)((cy - links[i].y) * t);
+        int speed_skip = fabsf(links[i].val) < 1.0f ? 1 : 0;
+        if (!speed_skip) ha_draw_circle(layer, dx, dy, 3, links[i].col);
+    }
+
+    ha_draw_circle(layer, sxp, syp, 16, c_solar);
+    if (has_grid) ha_draw_circle(layer, gxp, gyp, 16, c_grid);
+    if (has_batt) ha_draw_circle(layer, bxp, byp, 16, c_batt);
+    ha_draw_circle(layer, cx, cy, 22, c_home);
+    /* Draw labels after the circles so the text stays readable. */
+    ha_draw_text(layer, sxp - 46, syp - 34, 92, 16, "Solar",
+                 &lv_font_montserrat_12, sub, LV_TEXT_ALIGN_CENTER);
+    ha_draw_text(layer, sxp - 46, syp + 18, 92, 16, s_solar,
+                 &lv_font_montserrat_12, hi, LV_TEXT_ALIGN_CENTER);
+    if (has_grid) {
+        ha_draw_text(layer, gxp - 46, gyp + 18, 92, 16, s_grid,
+                     &lv_font_montserrat_12, hi, LV_TEXT_ALIGN_CENTER);
+    }
+    if (has_batt) {
+        ha_draw_text(layer, bxp - 46, byp + 18, 92, 16, s_batt,
+                     &lv_font_montserrat_12, hi, LV_TEXT_ALIGN_CENTER);
+    }
+    ha_draw_text(layer, cx - 50, cy + 24, 100, 16, "Home",
+                 &lv_font_montserrat_12, sub, LV_TEXT_ALIGN_CENTER);
+    ha_draw_text(layer, cx + 28, cy - 8, 100, 16, s_home,
+                 &lv_font_montserrat_12, hi, LV_TEXT_ALIGN_LEFT);
+}
+
+static void ha_viz_draw_cb(lv_event_t *e) {
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_obj_t *obj = lv_event_get_current_target(e);
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!layer || !obj || !tw) return;
+    lv_area_t area;
+    lv_obj_get_coords(obj, &area);
+    int gb = app_config_get()->color_brightness;
+    uint32_t accent = tw->cached_accent;
+    uint32_t dim = tile_sub_color(gb);
+    bool rnight = current_theme && theme_is_red_night(current_theme);
+    uint32_t track = ha_track_bg();
+    (void)rnight;
+    switch (tw->viz_mode) {
+    case 1:
+        draw_history_graph(layer, &area, &tw->view, accent, dim);
+        break;
+    case 2:
+        draw_metric_bar(layer, &area, ha_view_fraction(&tw->view), accent, track);
+        break;
+    case 3: {
+        draw_gauge_ring(layer, &area, ha_view_fraction(&tw->view), accent, track);
+        if (tw->view_valid && tw->view.available) {
+            char vbuf[112];
+            if (tw->view.unit[0]) {
+                snprintf(vbuf, sizeof(vbuf), "%s %s", tw->view.value, tw->view.unit);
+            } else {
+                snprintf(vbuf, sizeof(vbuf), "%s", tw->view.value);
+            }
+            int aw = lv_area_get_width(&area);
+            int ah = lv_area_get_height(&area);
+            const lv_font_t *gf = (strlen(vbuf) > 6) ? &lv_font_montserrat_18
+                                                      : &lv_font_montserrat_20;
+            int glh = lv_font_get_line_height(gf);
+            ha_draw_text(layer, area.x1, area.y1 + (ah - glh) / 2, aw, glh, vbuf,
+                         gf, tile_title_color(gb), LV_TEXT_ALIGN_CENTER);
+        }
+        break;
+    }
+    case 4:
+        draw_binary_timeline(layer, &area, &tw->view, accent, track, dim);
+        break;
+    case 5:
+        draw_energy_bars(layer, &area, &tw->view, accent, track, dim);
+        break;
+    case 6:
+        draw_power_flow(layer, &area, tw, gb);
+        break;
+    default:
+        break;
+    }
+}
+
+static void ha_pf_tick_cb(lv_timer_t *t) {
+    (void)t;
+    for (int i = 0; i < s_tile_count; i++) {
+        ha_tile_w_t *tw = &s_tiles[i];
+        if (tw->viz && tw->viz_mode == 6 && lv_obj_is_visible(tw->viz)) {
+            lv_obj_invalidate(tw->viz);
+        }
+    }
+}
+
+static void ha_pf_timer_ensure(void) {
+    if (s_pf_timer) return;
+    s_pf_timer = lv_timer_create(ha_pf_tick_cb, 450, NULL);
+}
+
+/* ── Action helpers shared by popup controls ───────────────────────────── */
+
+static void tw_send_percent(ha_tile_w_t *tw, int pct) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    tw->pre_view = tw->view;
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", tw->cfg.entity_id);
+    switch (tw->cfg.domain) {
+    case HA_DOMAIN_LIGHT:
+        snprintf(call.domain, sizeof(call.domain), "light");
+        if (pct <= 0) {
+            snprintf(call.service, sizeof(call.service), "turn_off");
+            tw->view.on = false;
+            snprintf(tw->view.value, sizeof(tw->view.value), "Off");
+        } else {
+            snprintf(call.service, sizeof(call.service), "turn_on");
+            call.has_brightness = true;
+            call.brightness = (pct * 255) / 100;
+            if (call.brightness < 1) call.brightness = 1;
+            tw->view.on = true;
+            snprintf(tw->view.value, sizeof(tw->view.value), "On");
+        }
+        tw->view.percent = pct;
+        tw->slider_pct = pct;
+        snprintf(tw->view.secondary, sizeof(tw->view.secondary), "Brightness %d%%", pct);
+        break;
+    case HA_DOMAIN_FAN:
+        snprintf(call.domain, sizeof(call.domain), "fan");
+        if (pct <= 0) {
+            snprintf(call.service, sizeof(call.service), "turn_off");
+            tw->view.on = false;
+            snprintf(tw->view.value, sizeof(tw->view.value), "Off");
+        } else {
+            snprintf(call.service, sizeof(call.service), "set_percentage");
+            call.has_percentage = true;
+            call.percentage = pct;
+            tw->view.on = true;
+            snprintf(tw->view.value, sizeof(tw->view.value), "On");
+        }
+        tw->view.percent = pct;
+        tw->slider_pct = pct;
+        snprintf(tw->view.secondary, sizeof(tw->view.secondary), "Speed %d%%", pct);
+        break;
+    case HA_DOMAIN_HUMIDIFIER:
+        snprintf(call.domain, sizeof(call.domain), "humidifier");
+        snprintf(call.service, sizeof(call.service), "set_humidity");
+        call.has_humidity = true;
+        call.humidity = pct;
+        tw->view.percent = pct;
+        tw->view.target = (float)pct;
+        tw->slider_pct = pct;
+        snprintf(tw->view.secondary, sizeof(tw->view.secondary), "Target %d%%", pct);
+        break;
+    case HA_DOMAIN_COVER:
+        snprintf(call.domain, sizeof(call.domain), "cover");
+        snprintf(call.service, sizeof(call.service), "set_cover_position");
+        call.has_position = true;
+        call.position = pct;
+        tw->view.percent = pct;
+        tw->view.on = pct > 0;
+        snprintf(tw->view.secondary, sizeof(tw->view.secondary), "%d%% open", pct);
+        break;
+    case HA_DOMAIN_MEDIA_PLAYER:
+        call_domain_for(tw->cfg.entity_id, HA_DOMAIN_MEDIA_PLAYER, call.domain, sizeof(call.domain));
+        snprintf(call.service, sizeof(call.service), "volume_set");
+        call.has_volume_level = true;
+        call.volume_level = (float)pct / 100.0f;
+        tw->view.volume = call.volume_level;
+        tw->view.percent = pct;
+        break;
+    default:
+        return;
+    }
+    queue_call(&call);
+    ha_optimistic_apply(tw);
+}
+
+static void tw_send_number(ha_tile_w_t *tw, float val) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    if (tw->view.has_range) {
+        if (val < tw->view.min_val) val = tw->view.min_val;
+        if (val > tw->view.max_val) val = tw->view.max_val;
+    }
+    tw->pre_view = tw->view;
+    tw->view.number = val;
+    if (tw->view.has_range && tw->view.max_val > tw->view.min_val) {
+        tw->view.percent = (int)lroundf((val - tw->view.min_val) * 100.0f /
+                                        (tw->view.max_val - tw->view.min_val));
+    }
+    snprintf(tw->view.value, sizeof(tw->view.value), "%.5g", (double)val);
+    queue_service_value(HA_DOMAIN_NUMBER, "set_value", tw->cfg.entity_id, val);
+    ha_optimistic_apply(tw);
+}
+
+static void tw_send_select(ha_tile_w_t *tw, const char *opt) {
+    if (!tw || !opt || tw->cfg.entity_id[0] == '\0') return;
+    tw->pre_view = tw->view;
+    snprintf(tw->view.state, sizeof(tw->view.state), "%s", opt);
+    ha_humanize_state(opt, tw->view.value, sizeof(tw->view.value));
+    queue_service_option(HA_DOMAIN_SELECT, "select_option", tw->cfg.entity_id, opt);
+    ha_optimistic_apply(tw);
+}
+
+static void tw_send_lock(ha_tile_w_t *tw, bool want_locked) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    tw->pre_view = tw->view;
+    tw->view.on = want_locked;
+    snprintf(tw->view.value, sizeof(tw->view.value), "%s",
+             want_locked ? "Locked" : "Unlocked");
+    queue_service(HA_DOMAIN_LOCK, want_locked ? "lock" : "unlock", tw->cfg.entity_id);
+    ha_optimistic_apply(tw);
+}
+
+static void tw_send_cover_pos(ha_tile_w_t *tw, int pos) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    if (pos < 0) pos = 0;
+    if (pos > 100) pos = 100;
+    tw->pre_view = tw->view;
+    tw->view.percent = pos;
+    tw->view.on = pos > 0;
+    snprintf(tw->view.secondary, sizeof(tw->view.secondary), "%d%% open", pos);
+    ha_service_call_t call;
+    memset(&call, 0, sizeof(call));
+    snprintf(call.domain, sizeof(call.domain), "cover");
+    snprintf(call.service, sizeof(call.service), "set_cover_position");
+    snprintf(call.entity_id, sizeof(call.entity_id), "%s", tw->cfg.entity_id);
+    call.has_position = true;
+    call.position = pos;
+    queue_call(&call);
+    ha_optimistic_apply(tw);
+}
+
+static void tw_send_cover_tilt(ha_tile_w_t *tw, int pos) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    if (pos < 0) pos = 0;
+    if (pos > 100) pos = 100;
+    tw->pre_view = tw->view;
+    tw->view.tilt = (float)pos;
+    queue_service_tilt(tw->cfg.entity_id, pos);
+    ha_optimistic_apply(tw);
+}
+
+static void tw_send_volume(ha_tile_w_t *tw, int pct) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    tw->pre_view = tw->view;
+    tw->view.volume = (float)pct / 100.0f;
+    tw->view.percent = pct;
+    tw->view.supports_volume = true;
+    queue_service_volume(tw->cfg.entity_id, tw->view.volume);
+    ha_optimistic_apply(tw);
+}
+
+static void tw_send_color_temp(ha_tile_w_t *tw, int kelvin) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    if (tw->view.min_color_temp > 0 && kelvin < (int)tw->view.min_color_temp)
+        kelvin = (int)tw->view.min_color_temp;
+    if (tw->view.max_color_temp > 0 && kelvin > (int)tw->view.max_color_temp)
+        kelvin = (int)tw->view.max_color_temp;
+    tw->pre_view = tw->view;
+    tw->view.color_temp = (float)kelvin;
+    tw->view.on = true;
+    snprintf(tw->view.value, sizeof(tw->view.value), "On");
+    queue_service_color_temp(tw->cfg.entity_id, kelvin);
+    ha_optimistic_apply(tw);
+}
+
+static int tw_adjust_datetime_fields(ha_tile_w_t *tw, int delta_min) {
+    ha_entity_view_t *v = &tw->view;
+    if (v->has_date || v->has_time) {
+        struct tm tmv;
+        memset(&tmv, 0, sizeof(tmv));
+        int y = v->has_date ? v->year : 2000;
+        int mo = v->has_date ? v->month : 1;
+        int d = v->has_date ? v->day : 1;
+        int hh = v->has_time ? v->hour : 0;
+        int mi = v->has_time ? v->minute : 0;
+        int ss = v->has_time ? v->second : 0;
+        tmv.tm_year = y - 1900;
+        tmv.tm_mon = mo - 1;
+        tmv.tm_mday = d;
+        tmv.tm_hour = hh;
+        tmv.tm_min = mi;
+        tmv.tm_sec = ss;
+        tmv.tm_isdst = -1;
+        time_t t = mktime(&tmv);
+        if (t != (time_t)-1) {
+            t += (time_t)delta_min * 60;
+            struct tm out;
+            localtime_r(&t, &out);
+            if (v->has_date) {
+                v->year = out.tm_year + 1900;
+                v->month = out.tm_mon + 1;
+                v->day = out.tm_mday;
+            }
+            if (v->has_time) {
+                v->hour = out.tm_hour;
+                v->minute = out.tm_min;
+                v->second = 0;
+            }
+        }
+        char date_s[16] = {0}, time_s[16] = {0};
+        if (v->has_date) {
+            snprintf(date_s, sizeof(date_s), "%04d-%02d-%02d",
+                     v->year, v->month, v->day);
+        }
+        if (v->has_time) {
+            snprintf(time_s, sizeof(time_s), "%02d:%02d:00", v->hour, v->minute);
+        }
+        if (v->has_date && v->has_time) {
+            snprintf(v->value, sizeof(v->value), "%04d-%02d-%02d %02d:%02d",
+                     v->year, v->month, v->day, v->hour, v->minute);
+        } else if (v->has_date) {
+            snprintf(v->value, sizeof(v->value), "%s", date_s);
+        } else if (v->has_time) {
+            snprintf(v->value, sizeof(v->value), "%02d:%02d", v->hour, v->minute);
+        }
+        queue_service_datetime(HA_DOMAIN_DATETIME, tw->cfg.entity_id,
+                               v->has_date ? date_s : NULL,
+                               v->has_time ? time_s : NULL);
+        ha_optimistic_apply(tw);
+        return 1;
+    }
+    return 0;
+}
+
+static void tw_send_alarm(ha_tile_w_t *tw, const char *service) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    tw->pre_view = tw->view;
+    tw->view.on = (strcmp(service, "alarm_arm_away") == 0 ||
+                   strcmp(service, "alarm_arm_home") == 0);
+    queue_service(HA_DOMAIN_ALARM, service, tw->cfg.entity_id);
+    ha_optimistic_apply(tw);
+}
+
+static void tw_send_cover_cmd(ha_tile_w_t *tw, const char *service) {
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    tw->pre_view = tw->view;
+    if (strcmp(service, "open_cover") == 0) {
+        tw->view.on = true;
+        snprintf(tw->view.value, sizeof(tw->view.value), "Opening");
+    } else if (strcmp(service, "close_cover") == 0) {
+        tw->view.on = false;
+        snprintf(tw->view.value, sizeof(tw->view.value), "Closing");
+    } else {
+        snprintf(tw->view.value, sizeof(tw->view.value), "Stopped");
+    }
+    queue_service(HA_DOMAIN_COVER, service, tw->cfg.entity_id);
+    ha_optimistic_apply(tw);
+}
+
+/* ── Popup shell ──────────────────────────────────────────────────────── */
+
+static void popup_stop_bubble_cb(lv_event_t *e) {
+    lv_event_stop_bubbling(e);
+}
+
+static void popup_close_cb(lv_event_t *e) {
+    lv_event_stop_bubbling(e);
+    popup_close();
+}
+
+static void popup_schedule_refresh(int tile_idx);
+
+static void popup_close(void) {
+    s_popup_tile = -1;
+    if (s_popup) {
+        lv_obj_t *p = s_popup;
+        s_popup = NULL;
+        lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_delete_async(p);
+    }
+    if (s_popup_modal) {
+        s_popup_modal = false;
+        nav_arbiter_notify_modal_close(esp_timer_get_time() / 1000);
+    }
+}
+
+static lv_obj_t *popup_open_shell(const char *title, const char *symbol,
+                                  uint32_t accent, lv_obj_t **body_out) {
+    if (s_popup) popup_close();
+    if (!current_theme) return NULL;
+    int gb = app_config_get()->color_brightness;
+    int ps = popup_panel_size();
+    /* Parent on the active screen (sibling of the dashboard root) rather than
+     * lv_layer_top(): this keeps the modal above every page object and also
+     * makes it visible to the web screenshot path, which snapshots the active
+     * screen tree. */
+    lv_obj_t *layer = lv_scr_act();
+    if (!layer) return NULL;
+
+    s_popup = lv_obj_create(layer);
+    lv_obj_remove_style_all(s_popup);
+    lv_obj_set_size(s_popup, screen_size(), screen_size());
+    lv_obj_set_pos(s_popup, 0, 0);
+    lv_obj_set_style_bg_color(s_popup, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_popup, 150, 0);
+    lv_obj_add_flag(s_popup, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(s_popup, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_popup, popup_close_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *panel = lv_obj_create(s_popup);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, ps, ps);
+    lv_obj_center(panel);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(popup_surface_bg()), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(panel, 24, 0);
+    lv_obj_set_style_border_width(panel, 1, 0);
+    lv_obj_set_style_border_color(panel, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(panel, 80, 0);
+    lv_obj_set_style_pad_all(panel, 20, 0);
+    lv_obj_set_style_pad_row(panel, 12, 0);
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(panel, popup_stop_bubble_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *head = lv_obj_create(panel);
+    lv_obj_remove_style_all(head);
+    lv_obj_set_size(head, LV_PCT(100), 52);
+    lv_obj_clear_flag(head, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(head, 12, 0);
+
+    make_chip(head, symbol ? symbol : HA_ICON_SENSOR, accent, 42, NULL);
+    lv_obj_t *tl = make_label(head, title ? title : "", &lv_font_montserrat_24,
+                              tile_title_color(gb));
+    lv_obj_set_width(tl, 10);
+    lv_obj_set_flex_grow(tl, 1);
+    lv_obj_set_height(tl, lv_font_get_line_height(&lv_font_montserrat_24));
+    lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
+
+    lv_obj_t *close = lv_button_create(head);
+    lv_obj_set_size(close, 44, 44);
+    lv_obj_set_style_radius(close, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(close, 0, 0);
+    lv_obj_set_style_pad_all(close, 0, 0);
+    lv_obj_set_style_bg_color(close, lv_color_hex(ha_surface_bg()), 0);
+    lv_obj_set_style_bg_opa(close, 90, 0);
+    lv_obj_set_style_border_width(close, 1, 0);
+    lv_obj_set_style_border_color(close, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(close, 38, 0);
+    lv_obj_clear_flag(close, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(close, popup_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cl = make_label(close, LV_SYMBOL_CLOSE, &lv_font_montserrat_18,
+                              tile_title_color(gb));
+    lv_obj_center(cl);
+
+    lv_obj_t *body = lv_obj_create(panel);
+    lv_obj_remove_style_all(body);
+    lv_obj_set_width(body, LV_PCT(100));
+    lv_obj_set_height(body, 0);
+    lv_obj_set_flex_grow(body, 1);
+    lv_obj_set_style_pad_all(body, 0, 0);
+    lv_obj_set_style_pad_row(body, 10, 0);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START);
+    lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_flag(body, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(body, popup_stop_bubble_cb, LV_EVENT_CLICKED, NULL);
+
+    if (!s_popup_modal) {
+        s_popup_modal = true;
+        nav_arbiter_notify_modal_open();
+    }
+    if (body_out) *body_out = body;
+    /* Resolve the layer-top geometry before invalidating: until the layout
+     * pass runs its coords are 0x0, so a plain invalidate marks nothing and
+     * the modal would stay invisible. */
+    lv_obj_update_layout(s_popup);
+    lv_obj_move_foreground(s_popup);
+    lv_obj_invalidate(s_popup);
+    lv_obj_invalidate(layer);
+    {
+        lv_display_t *disp = lv_display_get_default();
+        if (disp) {
+            lv_timer_t *rt = lv_display_get_refr_timer(disp);
+            if (rt) lv_timer_resume(rt);
+        }
+    }
+    return body;
+}
+
+/* Small popup widget factories. */
+
+static lv_obj_t *popup_label(lv_obj_t *parent, const char *text,
+                             const lv_font_t *font, uint32_t color) {
+    lv_obj_t *l = make_label(parent, text ? text : "", font, color);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    return l;
+}
+
+static lv_obj_t *popup_button(lv_obj_t *parent, const char *text,
+                              uint32_t accent, lv_event_cb_t cb, void *user_data,
+                              bool filled) {
+    int gb = app_config_get()->color_brightness;
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_height(b, 46);
+    lv_obj_set_width(b, LV_PCT(100));
+    lv_obj_set_style_radius(b, 14, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(b, filled ? 255 : 110, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(filled ? accent : ha_surface_bg()), 0);
+    lv_obj_set_style_bg_opa(b, filled ? LV_OPA_COVER : 110, 0);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user_data);
+    lv_obj_t *l = make_label(b, text, &lv_font_montserrat_16,
+                             filled ? ink_for_accent(accent) : tile_title_color(gb));
+    lv_obj_center(l);
+    return b;
+}
+
+static lv_obj_t *popup_btn_row(lv_obj_t *parent) {
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    return row;
+}
+
+static lv_obj_t *popup_slider(lv_obj_t *parent, int min, int max, int value,
+                              uint32_t accent) {
+    lv_obj_t *s = lv_slider_create(parent);
+    lv_obj_set_width(s, LV_PCT(100));
+    lv_obj_set_height(s, 28);
+    lv_slider_set_range(s, min, max);
+    lv_slider_set_value(s, value, LV_ANIM_OFF);
+    lv_obj_set_style_radius(s, 10, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s, lv_color_hex(ha_track_bg()), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(s, 10, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s, lv_color_hex(accent), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s, 3, LV_PART_KNOB);
+    lv_obj_set_style_width(s, 6, LV_PART_KNOB);
+    lv_obj_set_style_height(s, 26, LV_PART_KNOB);
+    lv_obj_set_style_bg_color(s, lv_color_hex(popup_surface_bg()), LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_border_width(s, 0, LV_PART_KNOB);
+    lv_obj_set_style_shadow_width(s, 0, LV_PART_KNOB);
+    lv_obj_clear_flag(s, LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLLABLE);
+    return s;
+}
+
+static lv_obj_t *popup_graph(lv_obj_t *parent, int height, lv_event_cb_t draw_cb,
+                             ha_tile_w_t *tw) {
+    lv_obj_t *g = lv_obj_create(parent);
+    lv_obj_remove_style_all(g);
+    lv_obj_set_width(g, LV_PCT(100));
+    lv_obj_set_height(g, height);
+    lv_obj_clear_flag(g, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(g, draw_cb, LV_EVENT_DRAW_MAIN_END, tw);
+    return g;
+}
+
+static void popup_graph_draw_cb(lv_event_t *e) {
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_obj_t *obj = lv_event_get_current_target(e);
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!layer || !obj || !tw) return;
+    lv_area_t area;
+    lv_obj_get_coords(obj, &area);
+    int gb = app_config_get()->color_brightness;
+    uint32_t accent = tw->cached_accent;
+    bool rnight = current_theme && theme_is_red_night(current_theme);
+    uint32_t track = ha_track_bg();
+    (void)rnight;
+    if (tw->cfg.domain == HA_DOMAIN_BINARY_SENSOR) {
+        draw_binary_timeline(layer, &area, &tw->view, accent, track,
+                             tile_sub_color(gb));
+    } else if (tw->cfg.domain == HA_DOMAIN_ENERGY) {
+        draw_energy_bars(layer, &area, &tw->view, accent, track,
+                         tile_sub_color(gb));
+    } else if (tw->cfg.domain == HA_DOMAIN_POWER_FLOW) {
+        draw_power_flow(layer, &area, tw, gb);
+    } else {
+        draw_history_graph(layer, &area, &tw->view, accent, tile_sub_color(gb));
+    }
+}
+
+/* Forward declarations for popup controls defined below. */
+static void popup_climate_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_cover_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_media_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_number_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_select_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_datetime_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_weather_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_calendar_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_sensor_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_folder_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent);
+static void popup_status_build(lv_obj_t *body, uint32_t accent);
+
+
+/* ── Popup control callbacks ─────────────────────────────────────────── */
+
+static void ha_status_popup_show(void);
+static void popup_toggle_refresh_cb(lv_event_t *e);
+static void popup_mode_cb(lv_event_t *e);
+static void popup_folder_row_cb(lv_event_t *e);
+
+static void popup_async_refresh_cb(void *p) {
+    int idx = (int)(intptr_t)p;
+    if (idx >= 0) {
+        if (s_popup && s_popup_tile == idx && idx < s_tile_count) {
+            tile_popup_show(idx);
+        }
+    } else if (idx == -1) {
+        if (s_popup && s_popup_tile < 0) ha_status_popup_show();
+    }
+}
+
+static void popup_schedule_refresh(int tile_idx) {
+    if (tile_idx >= 0 && (s_popup_tile != tile_idx || !s_popup)) return;
+    if (tile_idx < 0 && (s_popup_tile >= 0 || !s_popup)) return;
+    lv_async_call(popup_async_refresh_cb, (void *)(intptr_t)tile_idx);
+}
+
+static void popup_toggle_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    if (!tile_do_primary(tw)) return;
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_alarm_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    const char *svc = (const char *)lv_obj_get_user_data(btn);
+    if (!tw || !svc) return;
+    lv_event_stop_bubbling(e);
+    tw_send_alarm(tw, svc);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_lock_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    bool want = lv_obj_get_user_data(btn) != NULL;
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    tw_send_lock(tw, want);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_cover_cmd_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    const char *svc = (const char *)lv_obj_get_user_data(btn);
+    if (!tw || !svc) return;
+    lv_event_stop_bubbling(e);
+    tw_send_cover_cmd(tw, svc);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_media_play_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    tile_do_primary(tw);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_media_prev_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    queue_service(HA_DOMAIN_MEDIA_PLAYER, "media_previous_track", tw->cfg.entity_id);
+}
+
+static void popup_media_next_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    queue_service(HA_DOMAIN_MEDIA_PLAYER, "media_next_track", tw->cfg.entity_id);
+}
+
+static void popup_media_source_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    int idx = (int)(intptr_t)lv_obj_get_user_data(btn);
+    if (!tw || idx < 0 || idx >= tw->view.media_source_count) return;
+    lv_event_stop_bubbling(e);
+    tw->pre_view = tw->view;
+    snprintf(tw->view.media_source, sizeof(tw->view.media_source), "%s",
+             tw->view.media_sources[idx]);
+    queue_service_source(HA_DOMAIN_MEDIA_PLAYER, "select_source", tw->cfg.entity_id,
+                         tw->view.media_sources[idx]);
+    ha_optimistic_apply(tw);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_select_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    int idx = (int)(intptr_t)lv_obj_get_user_data(btn);
+    if (!tw || idx < 0 || idx >= tw->view.option_count) return;
+    lv_event_stop_bubbling(e);
+    tw_send_select(tw, tw->view.options[idx]);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_number_step_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    int dir = (int)(intptr_t)lv_obj_get_user_data(btn);
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    lv_event_stop_bubbling(e);
+    float step = tw->view.step > 0 ? tw->view.step : 1.0f;
+    tw_send_number(tw, tw->view.number + step * (float)dir);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_datetime_step_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    int mins = (int)(intptr_t)lv_obj_get_user_data(btn);
+    if (!tw || tw->cfg.entity_id[0] == '\0') return;
+    lv_event_stop_bubbling(e);
+    if (tw_adjust_datetime_fields(tw, mins)) {
+        popup_schedule_refresh(tile_index_of(tw));
+    }
+}
+
+static void popup_slider_value_cb(lv_event_t *e) {
+    lv_obj_t *slider = lv_event_get_current_target(e);
+    lv_obj_t *lbl = (lv_obj_t *)lv_obj_get_user_data(slider);
+    if (!lbl) return;
+    int val = lv_slider_get_value(slider);
+    char buf[48];
+    /* The label's current format tells us what unit it wants. */
+    const char *prefix = lv_label_get_text(lbl);
+    if (prefix && strstr(prefix, " K")) {
+        snprintf(buf, sizeof(buf), "Color temp %d K", val);
+    } else if (prefix && strstr(prefix, "open")) {
+        snprintf(buf, sizeof(buf), "Position %d%%", val);
+    } else if (prefix && strstr(prefix, "Tilt")) {
+        snprintf(buf, sizeof(buf), "Tilt %d%%", val);
+    } else if (prefix && strstr(prefix, "Volume")) {
+        snprintf(buf, sizeof(buf), "Volume %d%%", val);
+    } else if (prefix && strstr(prefix, "Speed")) {
+        snprintf(buf, sizeof(buf), "Speed %d%%", val);
+    } else if (prefix && strstr(prefix, "Humidity")) {
+        snprintf(buf, sizeof(buf), "Humidity %d%%", val);
+    } else if (prefix && strstr(prefix, "Value")) {
+        snprintf(buf, sizeof(buf), "Value %d", val);
+    } else {
+        snprintf(buf, sizeof(buf), "Brightness %d%%", val);
+    }
+    lv_label_set_text(lbl, buf);
+}
+
+static void popup_slider_light_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_current_target(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    tw_send_percent(tw, lv_slider_get_value(slider));
+}
+
+static void popup_slider_fan_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_current_target(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    tw_send_percent(tw, lv_slider_get_value(slider));
+}
+
+static void popup_slider_volume_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_current_target(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    tw_send_volume(tw, lv_slider_get_value(slider));
+}
+
+static void popup_slider_cover_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_current_target(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    tw_send_cover_pos(tw, lv_slider_get_value(slider));
+}
+
+static void popup_slider_tilt_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_current_target(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    tw_send_cover_tilt(tw, lv_slider_get_value(slider));
+}
+
+static void popup_slider_color_temp_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_current_target(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    tw_send_color_temp(tw, lv_slider_get_value(slider));
+}
+
+/* Number slider works in integer steps between min and max. */
+static void popup_slider_number_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *slider = lv_event_get_current_target(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    float val = (float)lv_slider_get_value(slider);
+    tw_send_number(tw, val);
+}
+
+/* Status-card timer actions. */
+static void popup_timer_cb(lv_event_t *e) {
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    const char *spec = (const char *)lv_obj_get_user_data(btn);
+    if (!spec || !*spec) return;
+    lv_event_stop_bubbling(e);
+    /* spec: "<op>|<entity_id>" where op is pause/resume/add1/cancel. */
+    const char *bar = strchr(spec, '|');
+    if (!bar) return;
+    char op[16] = {0};
+    size_t ol = (size_t)(bar - spec);
+    if (ol >= sizeof(op)) ol = sizeof(op) - 1;
+    memcpy(op, spec, ol);
+    const char *entity = bar + 1;
+    if (strcmp(op, "pause") == 0) queue_timer_op(entity, "pause", NULL);
+    else if (strcmp(op, "resume") == 0) queue_timer_op(entity, "start", NULL);
+    else if (strcmp(op, "add1") == 0) queue_timer_op(entity, "change", "+00:01:00");
+    else if (strcmp(op, "cancel") == 0) queue_timer_op(entity, "cancel", NULL);
+    popup_schedule_refresh(-1);
+}
+
+/* One compact callback allocation for timer specs would leak; instead use
+ * fixed static strings per slot below. */
+
+/* ── Popup content builders ──────────────────────────────────────────── */
+
+static void popup_dim_value(lv_obj_t *body, const ha_tile_w_t *tw, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    char buf[96];
+    if (!tw || !tw->view_valid || !tw->view.available) {
+        popup_label(body, "Unavailable", &lv_font_montserrat_24, tile_sub_color(gb));
+        return;
+    }
+    if (tw->view.unit[0]) snprintf(buf, sizeof(buf), "%s %s", tw->view.value, tw->view.unit);
+    else snprintf(buf, sizeof(buf), "%s", tw->view.value);
+    lv_obj_t *v = popup_label(body, buf, &lv_font_montserrat_36, accent);
+    lv_obj_set_style_text_color(v, lv_color_hex(tile_title_color(gb)), 0);
+    if (tw->view.secondary[0]) {
+        popup_label(body, tw->view.secondary, &lv_font_montserrat_16,
+                    tile_sub_color(gb));
+    }
+}
+
+static lv_obj_t *popup_add_slider_row(lv_obj_t *body, ha_tile_w_t *tw,
+                                      const char *label, int min, int max,
+                                      int value, uint32_t accent,
+                                      lv_event_cb_t release_cb) {
+    int gb = app_config_get()->color_brightness;
+    lv_obj_t *l = popup_label(body, label, &lv_font_montserrat_16,
+                              tile_sub_color(gb));
+    lv_obj_t *s = popup_slider(body, min, max, value, accent);
+    lv_obj_set_user_data(s, l);
+    lv_obj_add_event_cb(s, popup_slider_value_cb, LV_EVENT_VALUE_CHANGED, tw);
+    lv_obj_add_event_cb(s, release_cb, LV_EVENT_RELEASED, tw);
+    lv_obj_add_event_cb(s, release_cb, LV_EVENT_PRESS_LOST, tw);
+    return s;
+}
+
+static void popup_light_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    if (tw->view.supports_brightness) {
+        char lbl[48];
+        int pct = tw->view.on ? tw->view.percent : 0;
+        snprintf(lbl, sizeof(lbl), "Brightness %d%%", pct);
+        popup_add_slider_row(body, tw, lbl, 0, 100, pct, accent,
+                             popup_slider_light_cb);
+    }
+    if (tw->view.supports_color_temp) {
+        int mn = (int)tw->view.min_color_temp;
+        int mx = (int)tw->view.max_color_temp;
+        if (mx <= mn + 100) mx = mn + 100;
+        int cur = (int)tw->view.color_temp;
+        if (cur < mn) cur = mn;
+        if (cur > mx) cur = mx;
+        char lbl[48];
+        snprintf(lbl, sizeof(lbl), "Color temp %d K", cur);
+        popup_add_slider_row(body, tw, lbl, mn, mx, cur, accent,
+                             popup_slider_color_temp_cb);
+    }
+    popup_button(body, tw->view.on ? "Turn off" : "Turn on", accent,
+                 popup_toggle_cb, tw, false);
+}
+
+static void popup_climate_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    if (tw->view.supports_temperature) {
+        lv_obj_t *row = popup_btn_row(body);
+        lv_obj_t *minus = popup_button(row, "− 0.5", accent, NULL, NULL, false);
+        lv_obj_set_width(minus, 120);
+        lv_obj_add_event_cb(minus, temp_down_cb, LV_EVENT_CLICKED, tw);
+        lv_obj_t *lbl = make_label(row, "", &lv_font_montserrat_24,
+                                   tile_title_color(gb));
+        char tbuf[24];
+        snprintf(tbuf, sizeof(tbuf), "%.1f°", (double)tw->view.target);
+        lv_label_set_text(lbl, tbuf);
+        lv_obj_set_flex_grow(lbl, 1);
+        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_t *plus = popup_button(row, "+ 0.5", accent, NULL, NULL, false);
+        lv_obj_set_width(plus, 120);
+        lv_obj_add_event_cb(plus, temp_up_cb, LV_EVENT_CLICKED, tw);
+        lv_obj_add_event_cb(minus, popup_toggle_refresh_cb, LV_EVENT_CLICKED, tw);
+        lv_obj_add_event_cb(plus, popup_toggle_refresh_cb, LV_EVENT_CLICKED, tw);
+    }
+    if (tw->view.mode_count > 0) {
+        lv_obj_t *mrow = lv_obj_create(body);
+        lv_obj_remove_style_all(mrow);
+        lv_obj_set_size(mrow, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_clear_flag(mrow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_flex_flow(mrow, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_style_pad_column(mrow, 8, 0);
+        lv_obj_set_style_pad_row(mrow, 8, 0);
+        for (int i = 0; i < tw->view.mode_count; i++) {
+            char human[32];
+            ha_humanize_state(tw->view.modes[i], human, sizeof(human));
+            bool active = strcasecmp(tw->view.state, tw->view.modes[i]) == 0;
+            lv_obj_t *b = lv_button_create(mrow);
+            lv_obj_set_height(b, 40);
+            lv_obj_set_style_radius(b, 12, 0);
+            lv_obj_set_style_shadow_width(b, 0, 0);
+            lv_obj_set_style_pad_hor(b, 14, 0);
+            lv_obj_set_style_bg_color(b, lv_color_hex(active ? accent : ha_surface_bg()), 0);
+            lv_obj_set_style_bg_opa(b, active ? LV_OPA_COVER : 120, 0);
+            lv_obj_set_style_border_width(b, 1, 0);
+            lv_obj_set_style_border_color(b, lv_color_hex(accent), 0);
+            lv_obj_set_style_border_opa(b, active ? 255 : 90, 0);
+            lv_obj_clear_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
+            lv_obj_t *bl = make_label(b, human, &lv_font_montserrat_14,
+                                      active ? ink_for_accent(accent) : tile_title_color(gb));
+            lv_obj_center(bl);
+            lv_obj_set_user_data(b, (void *)(intptr_t)i);
+            lv_obj_add_event_cb(b, popup_mode_cb, LV_EVENT_CLICKED, tw);
+        }
+    }
+    popup_button(body, tw->view.on ? "Turn off" : "Turn on", accent,
+                 popup_toggle_cb, tw, false);
+}
+
+static void popup_mode_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    int idx = (int)(intptr_t)lv_obj_get_user_data(btn);
+    if (!tw || idx < 0 || idx >= tw->view.mode_count) return;
+    lv_event_stop_bubbling(e);
+    tw->pre_view = tw->view;
+    snprintf(tw->view.state, sizeof(tw->view.state), "%s", tw->view.modes[idx]);
+    ha_humanize_state(tw->view.modes[idx], tw->view.value, sizeof(tw->view.value));
+    queue_service_option(tw->cfg.domain, "set_hvac_mode", tw->cfg.entity_id,
+                         tw->view.modes[idx]);
+    ha_optimistic_apply(tw);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_toggle_refresh_cb(lv_event_t *e) {
+    ha_tile_w_t *tw = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!tw) return;
+    lv_event_stop_bubbling(e);
+    popup_schedule_refresh(tile_index_of(tw));
+}
+
+static void popup_cover_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    if (tw->view.supports_position) {
+        char lbl[48];
+        snprintf(lbl, sizeof(lbl), "Position %d%%", tw->view.percent);
+        popup_add_slider_row(body, tw, lbl, 0, 100, tw->view.percent, accent,
+                             popup_slider_cover_cb);
+    }
+    if (tw->view.supports_tilt) {
+        char lbl[48];
+        snprintf(lbl, sizeof(lbl), "Tilt %d%%", (int)tw->view.tilt);
+        popup_add_slider_row(body, tw, lbl, 0, 100, (int)tw->view.tilt, accent,
+                             popup_slider_tilt_cb);
+    }
+    lv_obj_t *row = popup_btn_row(body);
+    lv_obj_t *ob = popup_button(row, "Open", accent, popup_cover_cmd_cb, tw, false);
+    lv_obj_set_user_data(ob, (void *)"open_cover");
+    lv_obj_t *sb = popup_button(row, "Stop", accent, popup_cover_cmd_cb, tw, false);
+    lv_obj_set_user_data(sb, (void *)"stop_cover");
+    lv_obj_t *cb = popup_button(row, "Close", accent, popup_cover_cmd_cb, tw, false);
+    lv_obj_set_user_data(cb, (void *)"close_cover");
+    lv_obj_set_flex_grow(ob, 1);
+    lv_obj_set_flex_grow(sb, 1);
+    lv_obj_set_flex_grow(cb, 1);
+}
+
+static void popup_media_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    if (!tw->view_valid || !tw->view.available) {
+        popup_label(body, "Unavailable", &lv_font_montserrat_24, tile_sub_color(gb));
+        return;
+    }
+    if (tw->has_pixels && tw->img) {
+        lv_obj_t *art = lv_image_create(body);
+        lv_obj_set_size(art, 180, 180);
+        lv_obj_set_style_radius(art, 18, 0);
+        lv_obj_set_style_clip_corner(art, true, 0);
+        lv_image_set_src(art, &tw->dsc);
+        lv_image_set_inner_align(art, LV_IMAGE_ALIGN_COVER);
+        lv_obj_clear_flag(art, LV_OBJ_FLAG_CLICKABLE);
+    }
+    popup_label(body, tw->view.secondary[0] ? tw->view.secondary : "Media",
+                &lv_font_montserrat_24, tile_title_color(gb));
+    if (tw->view.media_artist[0]) {
+        popup_label(body, tw->view.media_artist, &lv_font_montserrat_16,
+                    tile_sub_color(gb));
+    }
+    lv_obj_t *row = popup_btn_row(body);
+    lv_obj_t *prev = popup_button(row, LV_SYMBOL_PREV, accent, popup_media_prev_cb, tw, false);
+    lv_obj_t *play = popup_button(row, tw->view.on ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY,
+                                  accent, popup_media_play_cb, tw, true);
+    lv_obj_t *next = popup_button(row, LV_SYMBOL_NEXT, accent, popup_media_next_cb, tw, false);
+    lv_obj_set_flex_grow(prev, 1);
+    lv_obj_set_flex_grow(play, 1);
+    lv_obj_set_flex_grow(next, 1);
+
+    if (tw->view.supports_volume) {
+        char lbl[48];
+        int pct = (int)lroundf(tw->view.volume * 100.0f);
+        snprintf(lbl, sizeof(lbl), "Volume %d%%", pct);
+        popup_add_slider_row(body, tw, lbl, 0, 100, pct, accent,
+                             popup_slider_volume_cb);
+    }
+    if (tw->view.media_source_count > 0) {
+        popup_label(body, "Source", &lv_font_montserrat_14, tile_sub_color(gb));
+        lv_obj_t *srow = lv_obj_create(body);
+        lv_obj_remove_style_all(srow);
+        lv_obj_set_size(srow, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_clear_flag(srow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_flex_flow(srow, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_style_pad_column(srow, 8, 0);
+        lv_obj_set_style_pad_row(srow, 8, 0);
+        for (int i = 0; i < tw->view.media_source_count; i++) {
+            const char *src = tw->view.media_sources[i];
+            bool active = (strcmp(src, tw->view.media_source) == 0);
+            lv_obj_t *b = lv_button_create(srow);
+            lv_obj_set_height(b, 40);
+            lv_obj_set_style_radius(b, 12, 0);
+            lv_obj_set_style_shadow_width(b, 0, 0);
+            lv_obj_set_style_pad_hor(b, 14, 0);
+            lv_obj_set_style_bg_color(b, lv_color_hex(active ? accent : ha_surface_bg()), 0);
+            lv_obj_set_style_bg_opa(b, active ? LV_OPA_COVER : 120, 0);
+            lv_obj_set_style_border_width(b, 1, 0);
+            lv_obj_set_style_border_color(b, lv_color_hex(accent), 0);
+            lv_obj_set_style_border_opa(b, active ? 255 : 90, 0);
+            lv_obj_clear_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
+            lv_obj_t *bl = make_label(b, src, &lv_font_montserrat_14,
+                                      active ? ink_for_accent(accent) : tile_title_color(gb));
+            lv_obj_center(bl);
+            lv_obj_set_user_data(b, (void *)(intptr_t)i);
+            lv_obj_add_event_cb(b, popup_media_source_cb, LV_EVENT_CLICKED, tw);
+        }
+    }
+}
+
+static void popup_number_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    float mn = tw->view.has_range ? tw->view.min_val : 0.0f;
+    float mx = tw->view.has_range ? tw->view.max_val : 100.0f;
+    if (mx <= mn) mx = mn + 1.0f;
+    int imn = (int)lroundf(mn), imx = (int)lroundf(mx);
+    if (imx <= imn) imx = imn + 1;
+    int ival = (int)lroundf(tw->view.number);
+    if (ival < imn) ival = imn;
+    if (ival > imx) ival = imx;
+    char lbl[48];
+    snprintf(lbl, sizeof(lbl), "Value %d", ival);
+    popup_add_slider_row(body, tw, lbl, imn, imx, ival, accent,
+                         popup_slider_number_cb);
+    lv_obj_t *row = popup_btn_row(body);
+    lv_obj_t *minus = popup_button(row, LV_SYMBOL_MINUS, accent,
+                                   popup_number_step_cb, tw, false);
+    lv_obj_t *plus = popup_button(row, LV_SYMBOL_PLUS, accent,
+                                  popup_number_step_cb, tw, false);
+    lv_obj_set_user_data(minus, (void *)(intptr_t)-1);
+    lv_obj_set_user_data(plus, (void *)(intptr_t)1);
+    lv_obj_set_flex_grow(minus, 1);
+    lv_obj_set_flex_grow(plus, 1);
+}
+
+static void popup_select_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    popup_label(body, "Choose option", &lv_font_montserrat_14, tile_sub_color(gb));
+    if (tw->view.option_count == 0) {
+        popup_label(body, "No options reported", &lv_font_montserrat_16,
+                    tile_sub_color(gb));
+        return;
+    }
+    for (int i = 0; i < tw->view.option_count; i++) {
+        const char *opt = tw->view.options[i];
+        bool active = (strcasecmp(tw->view.state, opt) == 0) ||
+                      (strcasecmp(tw->view.value, opt) == 0);
+        lv_obj_t *b = popup_button(body, opt, accent, popup_select_cb, tw, active);
+        lv_obj_set_user_data(b, (void *)(intptr_t)i);
+    }
+}
+
+static void popup_datetime_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    lv_obj_t *row = popup_btn_row(body);
+    struct { const char *label; int mins; } acts[4];
+    int n = 0;
+    if (tw->view.has_date) {
+        acts[n].label = "-1 day";  acts[n].mins = -1440; n++;
+        acts[n].label = "+1 day";  acts[n].mins = 1440;  n++;
+    }
+    if (tw->view.has_time) {
+        acts[n].label = "-1 hour"; acts[n].mins = -60; n++;
+        acts[n].label = "+1 hour"; acts[n].mins = 60;  n++;
+    }
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *b = popup_button(row, acts[i].label, accent,
+                                   popup_datetime_step_cb, tw, false);
+        lv_obj_set_user_data(b, (void *)(intptr_t)acts[i].mins);
+        lv_obj_set_flex_grow(b, 1);
+    }
+    (void)gb;
+}
+
+static void popup_weather_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    char buf[64];
+    if (tw->view.has_humidity) {
+        snprintf(buf, sizeof(buf), "Humidity  %d%%", (int)lroundf(tw->view.humidity));
+        popup_label(body, buf, &lv_font_montserrat_16, tile_title_color(gb));
+    }
+    if (tw->view.has_wind) {
+        snprintf(buf, sizeof(buf), "Wind  %.1f", (double)tw->view.wind_speed);
+        popup_label(body, buf, &lv_font_montserrat_16, tile_title_color(gb));
+    }
+    if (tw->view.has_pressure) {
+        snprintf(buf, sizeof(buf), "Pressure  %.0f", (double)tw->view.pressure);
+        popup_label(body, buf, &lv_font_montserrat_16, tile_title_color(gb));
+    }
+    if (tw->view.history_valid) {
+        popup_graph(body, 160, popup_graph_draw_cb, tw);
+    }
+}
+
+static void popup_calendar_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    if (!tw->view_valid || !tw->view.available) {
+        popup_label(body, "Unavailable", &lv_font_montserrat_24, tile_sub_color(gb));
+        return;
+    }
+    popup_label(body, "Upcoming events", &lv_font_montserrat_14, tile_sub_color(gb));
+    if (tw->view.calendar_count == 0) {
+        popup_label(body, "No upcoming events in the next 7 days",
+                    &lv_font_montserrat_16, tile_title_color(gb));
+        return;
+    }
+    for (int i = 0; i < tw->view.calendar_count; i++) {
+        lv_obj_t *row = lv_obj_create(body);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, 12, 0);
+        lv_obj_t *when = make_label(row, tw->view.calendar_when[i],
+                                    &lv_font_montserrat_14, accent);
+        lv_obj_set_width(when, 78);
+        lv_obj_t *title = make_label(row, tw->view.calendar_titles[i],
+                                     &lv_font_montserrat_16, tile_title_color(gb));
+        lv_obj_set_width(title, 10);
+        lv_obj_set_flex_grow(title, 1);
+        lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    }
+}
+
+static void popup_sensor_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    if (tw->cfg.domain == HA_DOMAIN_BINARY_SENSOR) {
+        popup_label(body, tw->view.history_valid ? "Activity (24h)" : "Activity",
+                    &lv_font_montserrat_14, tile_sub_color(gb));
+    } else if (tw->cfg.domain == HA_DOMAIN_ENERGY) {
+        popup_label(body, "Recent usage", &lv_font_montserrat_14, tile_sub_color(gb));
+    } else {
+        popup_label(body, "History (24h)", &lv_font_montserrat_14, tile_sub_color(gb));
+    }
+    popup_graph(body, 220, popup_graph_draw_cb, tw);
+    if (tw->view.history_valid && tw->view.history_count >= 2 &&
+        tw->cfg.domain != HA_DOMAIN_BINARY_SENSOR) {
+        float mn = history_min(&tw->view, tw->view.number);
+        float mx = history_max(&tw->view, tw->view.number);
+        char buf[80];
+        snprintf(buf, sizeof(buf), "Low %.5g   High %.5g %s",
+                 (double)mn, (double)mx, tw->view.unit);
+        popup_label(body, buf, &lv_font_montserrat_14, tile_sub_color(gb));
+    }
+    if (tw->cfg.domain == HA_DOMAIN_POWER_FLOW) {
+        char buf[96];
+        const char *names[4] = { "Solar", "Grid", "Battery", "Home" };
+        float vals[4] = { tw->view.number,
+                          tw->view.aux_valid[0] ? tw->view.aux_values[0] : 0.0f,
+                          tw->view.aux_valid[1] ? tw->view.aux_values[1] : 0.0f,
+                          tw->view.aux_valid[2] ? tw->view.aux_values[2] :
+                              (tw->view.number + (tw->view.aux_valid[0] ? tw->view.aux_values[0] : 0.0f) +
+                               (tw->view.aux_valid[1] ? tw->view.aux_values[1] : 0.0f)) };
+        bool have[4] = { true, tw->view.aux_valid[0], tw->view.aux_valid[1],
+                         tw->view.aux_valid[2] || tw->view.aux_valid[0] || tw->view.aux_valid[1] };
+        for (int i = 0; i < 4; i++) {
+            if (!have[i]) continue;
+            snprintf(buf, sizeof(buf), "%s  %.1f W", names[i], (double)vals[i]);
+            popup_label(body, buf, &lv_font_montserrat_16, tile_title_color(gb));
+        }
+    }
+}
+
+static void popup_lock_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_dim_value(body, tw, accent);
+    if (!tw->view_valid || !tw->view.available) return;
+    /* Extra-guard on the lock/unlock buttons: two distinct buttons make the
+     * action deliberate rather than a single ambiguous tap. */
+    lv_obj_t *row = popup_btn_row(body);
+    lv_obj_t *lb = popup_button(row, "Lock", accent, popup_lock_cb, tw,
+                                tw->view.on);
+    lv_obj_set_user_data(lb, (void *)(intptr_t)1);
+    lv_obj_t *ub = popup_button(row, "Unlock", accent, popup_lock_cb, tw,
+                                !tw->view.on);
+    lv_obj_set_user_data(ub, NULL);
+    lv_obj_set_flex_grow(lb, 1);
+    lv_obj_set_flex_grow(ub, 1);
+    (void)gb;
+}
+
+static void popup_folder_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    popup_label(body, "Grouped tiles", &lv_font_montserrat_14, tile_sub_color(gb));
+    int found = 0;
+    for (int a = 0; a < 3; a++) {
+        const char *ent = tw->cfg.aux[a];
+        if (!ent[0]) continue;
+        ha_tile_w_t *member = NULL;
+        for (int i = 0; i < s_tile_count; i++) {
+            if (strcmp(s_tiles[i].cfg.entity_id, ent) == 0 &&
+                s_tiles[i].cfg.domain != HA_DOMAIN_FOLDER) {
+                member = &s_tiles[i];
+                break;
+            }
+        }
+        if (!member) continue;
+        found++;
+        lv_obj_t *row = lv_button_create(body);
+        lv_obj_set_size(row, LV_PCT(100), 56);
+        lv_obj_set_style_radius(row, 14, 0);
+        lv_obj_set_style_shadow_width(row, 0, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(ha_surface_bg()), 0);
+        lv_obj_set_style_bg_opa(row, 130, 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(accent), 0);
+        lv_obj_set_style_border_opa(row, 70, 0);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_t *ic = make_label(row, symbol_for_icon(member->cfg.icon, member->cfg.domain),
+                                  &lv_font_material_ha_24, accent);
+        lv_obj_align(ic, LV_ALIGN_LEFT_MID, 14, 0);
+        lv_obj_t *lbl = make_label(row, member->cfg.label, &lv_font_montserrat_16,
+                                   tile_title_color(gb));
+        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 52, -8);
+        lv_obj_t *vl = make_label(row, member->view.value, &lv_font_montserrat_14,
+                                  tile_sub_color(gb));
+        lv_obj_align(vl, LV_ALIGN_LEFT_MID, 52, 12);
+        lv_obj_set_user_data(row, member);
+        lv_obj_add_event_cb(row, popup_folder_row_cb, LV_EVENT_CLICKED, tw);
+    }
+    if (!found) {
+        popup_label(body, "None of the folder's entities are on this dashboard yet. "
+                    "Add them as tiles and list their entity IDs in the folder.",
+                    &lv_font_montserrat_16, tile_sub_color(gb));
+    }
+}
+
+static void popup_folder_row_cb(lv_event_t *e) {
+    lv_obj_t *row = lv_event_get_current_target(e);
+    ha_tile_w_t *member = (ha_tile_w_t *)lv_obj_get_user_data(row);
+    ha_tile_w_t *folder = (ha_tile_w_t *)lv_event_get_user_data(e);
+    if (!member || !folder) return;
+    lv_event_stop_bubbling(e);
+    (void)tile_do_primary(member);
+    popup_schedule_refresh(tile_index_of(folder));
+}
+
+static void popup_camera_build(ha_tile_w_t *tw, lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    if (!tw->view_valid || !tw->view.available) {
+        popup_label(body, "Unavailable", &lv_font_montserrat_24, tile_sub_color(gb));
+        return;
+    }
+    if (tw->has_pixels && tw->img) {
+        lv_obj_t *img = lv_image_create(body);
+        lv_obj_set_width(img, LV_PCT(100));
+        lv_obj_set_height(img, 0);
+        lv_obj_set_flex_grow(img, 1);
+        lv_image_set_src(img, &tw->dsc);
+        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+        lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_radius(img, 16, 0);
+        lv_obj_set_style_clip_corner(img, true, 0);
+    } else {
+        popup_label(body, "Waiting for the next snapshot…", &lv_font_montserrat_18,
+                    tile_sub_color(gb));
+    }
+    (void)accent;
+}
+
+/* Timer action specs (static storage; one per slot/action). */
+static char s_timer_specs[HA_STATUS_MAX_TIMERS][4][HA_DASH_ENTITY_LEN + 12];
+
+static void ha_status_popup_show(void) {
+    if (!current_theme) return;
+    int gb = app_config_get()->color_brightness;
+    uint32_t accent = theme_accent(app_config_apply_brightness(0x71a9f4, gb));
+    lv_obj_t *body = NULL;
+    popup_open_shell("Status", HA_ICON_POWER, accent, &body);
+    if (!body) return;
+    s_popup_tile = -1;
+    popup_status_build(body, accent);
+}
+
+static void popup_status_build(lv_obj_t *body, uint32_t accent) {
+    int gb = app_config_get()->color_brightness;
+    if (s_status.note_count == 0 && s_status.timer_count == 0) {
+        popup_label(body, s_status_loaded ? "No new notifications or running timers."
+                                          : "Waiting for Home Assistant status…",
+                    &lv_font_montserrat_18, tile_sub_color(gb));
+    }
+    if (s_status.note_count > 0) {
+        popup_label(body, "NOTIFICATIONS", &lv_font_montserrat_12, tile_sub_color(gb));
+        for (int i = 0; i < s_status.note_count; i++) {
+            lv_obj_t *row = lv_obj_create(body);
+            lv_obj_remove_style_all(row);
+            lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+            lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_style_pad_row(row, 2, 0);
+            popup_label(row, s_status.notes[i].title, &lv_font_montserrat_16,
+                        tile_title_color(gb));
+            if (s_status.notes[i].message[0]) {
+                popup_label(row, s_status.notes[i].message, &lv_font_montserrat_14,
+                            tile_sub_color(gb));
+            }
+        }
+    }
+    if (s_status.timer_count > 0) {
+        popup_label(body, "TIMERS", &lv_font_montserrat_12, tile_sub_color(gb));
+        for (int i = 0; i < s_status.timer_count; i++) {
+            const ha_timer_t *t = &s_status.timers[i];
+            lv_obj_t *row = lv_obj_create(body);
+            lv_obj_remove_style_all(row);
+            lv_obj_set_size(row, LV_PCT(100), 54);
+            lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                                  LV_FLEX_ALIGN_CENTER);
+            lv_obj_set_style_pad_column(row, 8, 0);
+            lv_obj_t *nl = make_label(row, t->name, &lv_font_montserrat_16,
+                                      tile_title_color(gb));
+            lv_obj_set_width(nl, 10);
+            lv_obj_set_flex_grow(nl, 1);
+            lv_label_set_long_mode(nl, LV_LABEL_LONG_DOT);
+            const char *ops[3] = {
+                strcmp(t->state, "paused") == 0 ? "resume" : "pause",
+                "add1", "cancel"
+            };
+            const char *labels[3] = {
+                strcmp(t->state, "paused") == 0 ? "Play" : "Pause",
+                "+1m", "X"
+            };
+            for (int k = 0; k < 3; k++) {
+                snprintf(s_timer_specs[i][k], sizeof(s_timer_specs[i][k]),
+                         "%s|%s", ops[k], t->entity_id);
+                lv_obj_t *b = lv_button_create(row);
+                lv_obj_set_size(b, k == 2 ? 42 : 58, 40);
+                lv_obj_set_style_radius(b, 12, 0);
+                lv_obj_set_style_shadow_width(b, 0, 0);
+                lv_obj_set_style_pad_all(b, 0, 0);
+                lv_obj_set_style_bg_color(b, lv_color_hex(ha_surface_bg()), 0);
+                lv_obj_set_style_bg_opa(b, 130, 0);
+                lv_obj_set_style_border_width(b, 1, 0);
+                lv_obj_set_style_border_color(b, lv_color_hex(accent), 0);
+                lv_obj_set_style_border_opa(b, 90, 0);
+                lv_obj_clear_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
+                lv_obj_set_user_data(b, s_timer_specs[i][k]);
+                lv_obj_add_event_cb(b, popup_timer_cb, LV_EVENT_CLICKED, NULL);
+                lv_obj_t *bl = make_label(b, labels[k], &lv_font_montserrat_14,
+                                          tile_title_color(gb));
+                lv_obj_center(bl);
+            }
+        }
+    }
+}
+
+/* ── Tile popup dispatch ─────────────────────────────────────────────── */
+
+static void tile_popup_show(int tile_idx) {
+    if (tile_idx < 0 || tile_idx >= s_tile_count) return;
+    ha_tile_w_t *tw = &s_tiles[tile_idx];
+    if (!current_theme) return;
+    int gb = app_config_get()->color_brightness;
+    uint32_t accent = tw->cached_accent;
+    if (accent == UINT32_MAX || accent == 0) {
+        accent = tw->cfg.has_accent ? tw->cfg.accent : domain_accent(tw->cfg.domain);
+        accent = theme_accent(app_config_apply_brightness(accent, gb));
+    }
+    const char *symbol = symbol_for_icon(tw->cfg.icon, tw->cfg.domain);
+    const char *title = tw->cfg.label[0] ? tw->cfg.label : "Details";
+    lv_obj_t *body = NULL;
+    popup_open_shell(title, symbol, accent, &body);
+    if (!body) return;
+    s_popup_tile = tile_idx;
+    switch (tw->cfg.domain) {
+    case HA_DOMAIN_LIGHT:        popup_light_build(tw, body, accent); break;
+    case HA_DOMAIN_CLIMATE:
+    case HA_DOMAIN_WATER_HEATER: popup_climate_build(tw, body, accent); break;
+    case HA_DOMAIN_COVER:        popup_cover_build(tw, body, accent); break;
+    case HA_DOMAIN_MEDIA_PLAYER: popup_media_build(tw, body, accent); break;
+    case HA_DOMAIN_NUMBER:       popup_number_build(tw, body, accent); break;
+    case HA_DOMAIN_SELECT:       popup_select_build(tw, body, accent); break;
+    case HA_DOMAIN_DATETIME:     popup_datetime_build(tw, body, accent); break;
+    case HA_DOMAIN_LOCK:         popup_lock_build(tw, body, accent); break;
+    case HA_DOMAIN_WEATHER:      popup_weather_build(tw, body, accent); break;
+    case HA_DOMAIN_CALENDAR:     popup_calendar_build(tw, body, accent); break;
+    case HA_DOMAIN_FOLDER:       popup_folder_build(tw, body, accent); break;
+    case HA_DOMAIN_CAMERA:
+    case HA_DOMAIN_IMAGE:        popup_camera_build(tw, body, accent); break;
+    case HA_DOMAIN_ALARM: {
+        popup_dim_value(body, tw, accent);
+        if (tw->view_valid && tw->view.available) {
+            lv_obj_t *row = popup_btn_row(body);
+            lv_obj_t *arm = popup_button(row, "Arm away", accent,
+                                         popup_alarm_cb, tw, false);
+            lv_obj_set_user_data(arm, (void *)"alarm_arm_away");
+            lv_obj_t *dis = popup_button(row, "Disarm", accent,
+                                         popup_alarm_cb, tw, false);
+            lv_obj_set_user_data(dis, (void *)"alarm_disarm");
+            lv_obj_set_flex_grow(arm, 1);
+            lv_obj_set_flex_grow(dis, 1);
+        }
+        break;
+    }
+    case HA_DOMAIN_FAN:
+    case HA_DOMAIN_HUMIDIFIER:
+        popup_dim_value(body, tw, accent);
+        if (tw->view_valid && tw->view.available) {
+            if ((tw->cfg.domain == HA_DOMAIN_FAN && tw->view.supports_speed) ||
+                (tw->cfg.domain == HA_DOMAIN_HUMIDIFIER && tw->view.supports_humidity)) {
+                int pct = tw->view.percent;
+                char lbl[48];
+                if (tw->cfg.domain == HA_DOMAIN_FAN)
+                    snprintf(lbl, sizeof(lbl), "Speed %d%%", pct);
+                else
+                    snprintf(lbl, sizeof(lbl), "Humidity %d%%", pct);
+                popup_add_slider_row(body, tw, lbl, 0, 100, pct, accent,
+                                     popup_slider_fan_cb);
+            }
+            popup_button(body, tw->view.on ? "Turn off" : "Turn on", accent,
+                         popup_toggle_cb, tw, false);
+        }
+        break;
+    case HA_DOMAIN_VACUUM:
+    case HA_DOMAIN_LAWN_MOWER:
+    case HA_DOMAIN_BUTTON:
+    case HA_DOMAIN_SWITCH:
+    case HA_DOMAIN_INPUT_BOOLEAN:
+        popup_dim_value(body, tw, accent);
+        if (tw->view_valid && tw->view.available) {
+            popup_button(body, tw->view.on ? "Pause / Off" : "Start / On", accent,
+                         popup_toggle_cb, tw, false);
+        }
+        break;
+    case HA_DOMAIN_SENSOR:
+    case HA_DOMAIN_BINARY_SENSOR:
+    case HA_DOMAIN_ENERGY:
+    case HA_DOMAIN_POWER_FLOW:
+    case HA_DOMAIN_UNKNOWN:
+    default:
+        popup_sensor_build(tw, body, accent);
+        break;
+    }
+}
+
 /* ── Build helpers ────────────────────────────────────────────────────── */
 
 static void grid_metrics(int *cell_w, int *cell_h) {
     int w = ui_page_root_size();
+    int gh = w - HA_HEAD_H - HA_HEAD_GAP;
     *cell_w = (w - (HA_COLS - 1) * HA_GAP) / HA_COLS;
-    *cell_h = (w - (HA_ROWS - 1) * HA_GAP) / HA_ROWS;
+    *cell_h = (gh - (HA_ROWS - 1) * HA_GAP) / HA_ROWS;
 }
 
 static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
@@ -1047,7 +3187,7 @@ static lv_obj_t *make_round_btn(lv_obj_t *parent, const char *symbol,
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0x08101d), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(ha_surface_bg()), 0);
     lv_obj_set_style_bg_opa(btn, 90, 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_white(), 0);
@@ -1072,7 +3212,7 @@ static lv_obj_t *make_wide_btn(lv_obj_t *parent, const char *symbol,
     lv_obj_set_style_radius(btn, 14, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0x08101d), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(ha_surface_bg()), 0);
     lv_obj_set_style_bg_opa(btn, 84, 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_white(), 0);
@@ -1158,7 +3298,7 @@ static lv_obj_t *make_media_btn(lv_obj_t *parent, const char *symbol, int size,
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_set_style_bg_color(btn,
-        primary ? lv_color_hex(0xf7f9fd) : lv_color_hex(0x08101d), 0);
+        primary ? lv_color_hex(0xf7f9fd) : lv_color_hex(ha_surface_bg()), 0);
     lv_obj_set_style_bg_opa(btn, primary ? LV_OPA_COVER : 92, 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_white(), 0);
@@ -1684,7 +3824,7 @@ static void media_build_picker(ha_tile_w_t *tw, lv_obj_t *row, int btn_size,
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0x08101d), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(ha_surface_bg()), 0);
     lv_obj_set_style_bg_opa(btn, 92, 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_border_color(btn, lv_color_white(), 0);
@@ -1702,7 +3842,7 @@ static void media_build_picker(ha_tile_w_t *tw, lv_obj_t *row, int btn_size,
     lv_obj_set_pos(sheet, 0, 0);
     lv_obj_set_size(sheet, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_radius(sheet, lv_obj_get_style_radius(tw->tile, 0), 0);
-    lv_obj_set_style_bg_color(sheet, lv_color_hex(0x08101d), 0);
+    lv_obj_set_style_bg_color(sheet, lv_color_hex(ha_surface_bg()), 0);
     lv_obj_set_style_bg_opa(sheet, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(sheet, pad, 0);
     lv_obj_set_style_pad_row(sheet, 10, 0);
@@ -1766,6 +3906,7 @@ static void build_media_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg,
     lv_obj_set_style_clip_corner(tw->tile, true, 0);
     lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
+    lv_obj_add_event_cb(tw->tile, tile_long_pressed_cb, LV_EVENT_LONG_PRESSED, tw);
 
     if (cfg->w == 4 && cfg->h == 2) {
         /* 4x2 hero: colored card, 184 px album thumb, text middle, controls
@@ -2010,6 +4151,54 @@ static void button_caption(const char *raw, char *out, size_t out_len)
     snprintf(out, out_len, "Tap to run");
 }
 
+static int tile_viz_mode_for(const ha_tile_cfg_t *cfg, int w, int h) {
+    switch (cfg->domain) {
+    case HA_DOMAIN_SENSOR:
+    case HA_DOMAIN_UNKNOWN:
+    case HA_DOMAIN_WEATHER:
+        switch (cfg->display_mode) {
+        case 1: return 0;
+        case 2: return 2;
+        case 3: return 3;
+        case 4: return 1;
+        default:
+            if (cfg->domain == HA_DOMAIN_WEATHER) return 0;
+            if (w >= 2 && h >= 2) return 1;
+            if (w >= 2) return 2;
+            return 0;
+        }
+    case HA_DOMAIN_BINARY_SENSOR:
+        return 4;
+    case HA_DOMAIN_ENERGY:
+        return cfg->display_mode == 1 ? 0 : 5;
+    case HA_DOMAIN_POWER_FLOW:
+        return 6;
+    default:
+        return 0;
+    }
+}
+
+static lv_obj_t *tile_viz_create(ha_tile_w_t *tw, int mode) {
+    tw->viz_mode = mode;
+    lv_obj_t *v = lv_obj_create(tw->tile);
+    lv_obj_remove_style_all(v);
+    lv_obj_clear_flag(v, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_width(v, LV_PCT(100));
+    lv_obj_set_height(v, 0);
+    lv_obj_set_flex_grow(v, 1);
+    lv_obj_set_style_margin_top(v, 6, 0);
+    lv_obj_add_event_cb(v, ha_viz_draw_cb, LV_EVENT_DRAW_MAIN_END, tw);
+    tw->viz = v;
+    if (mode == 6) ha_pf_timer_ensure();
+    return v;
+}
+
+static void tile_attach_tap_handlers(ha_tile_w_t *tw) {
+    lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
+    lv_obj_add_event_cb(tw->tile, tile_long_pressed_cb, LV_EVENT_LONG_PRESSED, tw);
+}
+
 static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     memset(tw, 0, sizeof(*tw));
     tw->cfg = *cfg;
@@ -2080,7 +4269,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         lv_obj_set_style_margin_top(shot, 10, 0);
         lv_obj_set_style_radius(shot, 18, 0);
         lv_obj_set_style_clip_corner(shot, true, 0);
-        lv_obj_set_style_bg_color(shot, lv_color_hex(0x0a1220), 0);
+        lv_obj_set_style_bg_color(shot, lv_color_hex(ha_light() ? 0xdfe6ef : 0x0a1220), 0);
         lv_obj_set_style_bg_opa(shot, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(shot, 1, 0);
         lv_obj_set_style_border_color(shot, lv_color_white(), 0);
@@ -2095,6 +4284,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         tw->cam_hint = make_label(shot, "No snapshot", &lv_font_montserrat_14,
                                   tile_sub_color(gb));
         lv_obj_center(tw->cam_hint);
+        tile_attach_tap_handlers(tw);
         return;
     }
 
@@ -2115,6 +4305,13 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
                        cfg->domain == HA_DOMAIN_MEDIA_PLAYER ||
                        cfg->domain == HA_DOMAIN_VACUUM ||
                        cfg->domain == HA_DOMAIN_LAWN_MOWER);
+
+    if (cfg->domain == HA_DOMAIN_POWER_FLOW) {
+        build_header(tw, cfg, accent, gb, chip_size, large_title);
+        tile_viz_create(tw, 6);
+        tile_attach_tap_handlers(tw);
+        return;
+    }
 
     /* Action / button tiles have a dedicated hierarchy: icon top-left, large
      * action title, short "last used" caption + action badge. */
@@ -2170,7 +4367,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_size(b, badge, badge);
         lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(b, lv_color_hex(0x08101d), 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(ha_surface_bg()), 0);
         lv_obj_set_style_bg_opa(b, 92, 0);
         lv_obj_set_style_border_width(b, 1, 0);
         lv_obj_set_style_border_color(b, lv_color_white(), 0);
@@ -2179,8 +4376,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
                                   &lv_font_montserrat_16, tile_title_color(gb));
         lv_obj_center(bi);
 
-        lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
+        tile_attach_tap_handlers(tw);
         return;
     }
 
@@ -2191,6 +4387,15 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
     }
 
     build_header(tw, cfg, accent, gb, chip_size, large_title);
+
+    int vmode = tile_viz_mode_for(cfg, cfg->w, cfg->h);
+    if (vmode) {
+        tile_viz_create(tw, vmode);
+    }
+    if (vmode == 3) {
+        tile_attach_tap_handlers(tw);
+        return;
+    }
 
     if (cfg->domain == HA_DOMAIN_COVER) {
         lv_obj_t *crow = lv_obj_create(tw->tile);
@@ -2243,7 +4448,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
             lv_obj_clear_flag(btns, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
             if (cfg->w >= 2) {
                 lv_obj_set_size(btns, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-                lv_obj_set_style_bg_color(btns, lv_color_hex(0x08101d), 0);
+                lv_obj_set_style_bg_color(btns, lv_color_hex(ha_surface_bg()), 0);
                 lv_obj_set_style_bg_opa(btns, 76, 0);
                 lv_obj_set_style_border_width(btns, 1, 0);
                 lv_obj_set_style_border_color(btns, lv_color_white(), 0);
@@ -2275,8 +4480,12 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         lv_obj_remove_style_all(body);
         lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_width(body, LV_PCT(100));
-        lv_obj_set_height(body, 0);
-        lv_obj_set_flex_grow(body, 1);
+        if (tw->viz) {
+            lv_obj_set_height(body, LV_SIZE_CONTENT);
+        } else {
+            lv_obj_set_height(body, 0);
+            lv_obj_set_flex_grow(body, 1);
+        }
         lv_obj_set_style_margin_top(body, 4, 0);
         lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(body, LV_FLEX_ALIGN_END,
@@ -2335,7 +4544,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
             lv_obj_set_style_margin_top(tw->slider, 10, 0);
             lv_obj_set_style_radius(tw->slider, 10, 0);
             lv_obj_set_style_bg_color(tw->slider,
-                lv_color_hex(rnight ? 0x130202 : 0x0b1626), 0);
+                lv_color_hex(ha_track_bg()), 0);
             lv_obj_set_style_bg_opa(tw->slider, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(tw->slider, 1, 0);
             lv_obj_set_style_border_color(tw->slider,
@@ -2364,7 +4573,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
             lv_obj_set_height(tw->temp_row, 54);
             lv_obj_set_style_margin_top(tw->temp_row, 10, 0);
             lv_obj_set_style_radius(tw->temp_row, 27, 0);
-            lv_obj_set_style_bg_color(tw->temp_row, lv_color_hex(0x08101d), 0);
+            lv_obj_set_style_bg_color(tw->temp_row, lv_color_hex(ha_surface_bg()), 0);
             lv_obj_set_style_bg_opa(tw->temp_row, 84, 0);
             lv_obj_set_style_border_width(tw->temp_row, 1, 0);
             lv_obj_set_style_border_color(tw->temp_row, lv_color_white(), 0);
@@ -2390,7 +4599,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         lv_obj_set_height(tw->alarm_btn, 48);
         lv_obj_set_style_margin_top(tw->alarm_btn, 8, 0);
         lv_obj_set_style_radius(tw->alarm_btn, 16, 0);
-        lv_obj_set_style_bg_color(tw->alarm_btn, lv_color_hex(0x08101d), 0);
+        lv_obj_set_style_bg_color(tw->alarm_btn, lv_color_hex(ha_surface_bg()), 0);
         lv_obj_set_style_bg_opa(tw->alarm_btn, 86, 0);
         lv_obj_set_style_border_width(tw->alarm_btn, 1, 0);
         lv_obj_set_style_border_color(tw->alarm_btn, lv_color_white(), 0);
@@ -2403,11 +4612,7 @@ static void build_tile(ha_tile_w_t *tw, const ha_tile_cfg_t *cfg, int index) {
         lv_obj_clear_flag(tw->alarm_btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
     }
 
-    bool tile_tap = actionable && !(cfg->domain == HA_DOMAIN_COVER && room);
-    if (tile_tap) {
-        lv_obj_add_flag(tw->tile, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(tw->tile, tile_clicked_cb, LV_EVENT_CLICKED, tw);
-    }
+    tile_attach_tap_handlers(tw);
     if (cfg->domain == HA_DOMAIN_LIGHT) {
         lv_obj_clear_flag(tw->tile, LV_OBJ_FLAG_GESTURE_BUBBLE);
         lv_obj_add_event_cb(tw->tile, light_pressed_cb,  LV_EVENT_PRESSED,  tw);
@@ -2616,7 +4821,8 @@ static uint32_t tile_render_accent(ha_tile_w_t *tw, const ha_entity_view_t *view
          tw->cfg.domain == HA_DOMAIN_FAN ||
          tw->cfg.domain == HA_DOMAIN_HUMIDIFIER ||
          tw->cfg.domain == HA_DOMAIN_VACUUM ||
-         tw->cfg.domain == HA_DOMAIN_LAWN_MOWER);
+         tw->cfg.domain == HA_DOMAIN_LAWN_MOWER ||
+         tw->cfg.domain == HA_DOMAIN_LOCK);
     if (toggled_off) {
         return theme_accent(app_config_apply_brightness(0x7b8ba0, gb));
     }
@@ -2628,7 +4834,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
     int gb_now = gb;
 
     if (view) {
-        tw->view = *view;
+        if (view != &tw->view) tw->view = *view;
         tw->view_valid = valid;
     } else {
         memset(&tw->view, 0, sizeof(tw->view));
@@ -2636,15 +4842,40 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
     }
     tw->has_rendered = true;
 
+    bool rule_color = false;
+    uint32_t rule_accent = 0;
+    char rule_icon[HA_DASH_ICON_LEN] = {0};
+    bool rule_match = (view && valid) &&
+        ha_tile_rules_apply(&tw->cfg, view, &rule_color, &rule_accent,
+                            rule_icon, sizeof(rule_icon));
     uint32_t accent = tile_render_accent(tw, view, valid, gb_now);
+    if (rule_match && rule_color) {
+        accent = theme_accent(app_config_apply_brightness(rule_accent, gb_now));
+    }
     apply_tile_accent(tw, accent, gb_now);
+    if (tw->icon) {
+        const char *symbol = symbol_for_icon(
+            (rule_match && rule_icon[0]) ? rule_icon : tw->cfg.icon,
+            tw->cfg.domain);
+        set_text_if_changed(tw->icon, symbol);
+        lv_obj_set_style_text_color(tw->icon, lv_color_hex(ink_for_accent(accent)), 0);
+    }
 
     if (tw->cfg.domain == HA_DOMAIN_MEDIA_PLAYER) {
         render_media_tile(tw, view, valid, gb_now, accent);
         return;
     }
 
-    bool ok = view && valid && view->available;
+    if (tw->cfg.domain == HA_DOMAIN_POWER_FLOW) {
+        if (tw->pill) ha_set_fitted_text(tw->pill, "Power flow", tw->text_w,
+                                         &lv_font_montserrat_12);
+        if (tw->viz) lv_obj_invalidate(tw->viz);
+        return;
+    }
+
+    bool ok = (tw->cfg.domain == HA_DOMAIN_FOLDER) ||
+              (view && valid && view->available);
+    if (tw->viz) lv_obj_invalidate(tw->viz);
 
     if (tw->cfg.domain == HA_DOMAIN_CAMERA || tw->cfg.domain == HA_DOMAIN_IMAGE) {
         if (tw->cam_hint) {
@@ -2709,6 +4940,7 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         if (tw->temp_row) lv_obj_add_flag(tw->temp_row, LV_OBJ_FLAG_HIDDEN);
         set_color_if_changed(tw->value, &tw->cached_value_color, tile_title_color(gb_now));
         tile_update_fill(tw, 0);
+        if (tw->viz) lv_obj_invalidate(tw->viz);
         return;
     }
 
@@ -2808,6 +5040,50 @@ static void render_tile(ha_tile_w_t *tw, const ha_entity_view_t *view, bool vali
         snprintf(cap_buf, sizeof(cap_buf), "%s",
                  view->secondary[0] ? view->secondary : "State");
         value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    case HA_DOMAIN_NUMBER:
+        snprintf(sub_buf, sizeof(sub_buf), "%s",
+                 view->secondary[0] ? view->secondary : "Number");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        snprintf(unit_buf, sizeof(unit_buf), "%s", view->unit);
+        snprintf(cap_buf, sizeof(cap_buf), "Set");
+        value_color = accent;
+        break;
+    case HA_DOMAIN_SELECT:
+        snprintf(sub_buf, sizeof(sub_buf), "Select");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        value_color = accent;
+        break;
+    case HA_DOMAIN_DATETIME:
+        snprintf(sub_buf, sizeof(sub_buf), "Schedule");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        value_color = accent;
+        break;
+    case HA_DOMAIN_LOCK:
+        snprintf(sub_buf, sizeof(sub_buf), "%s",
+                 view->secondary[0] ? view->secondary : "Lock");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        value_color = view->on ? accent : tile_title_color(gb_now);
+        break;
+    case HA_DOMAIN_CALENDAR:
+        snprintf(sub_buf, sizeof(sub_buf), "Next event");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        snprintf(cap_buf, sizeof(cap_buf), "%s",
+                 view->calendar_count > 0 ? view->calendar_titles[0] : "Calendar");
+        value_color = view->calendar_count > 0 ? accent : tile_title_color(gb_now);
+        break;
+    case HA_DOMAIN_ENERGY:
+        snprintf(sub_buf, sizeof(sub_buf), "Energy");
+        snprintf(val_buf, sizeof(val_buf), "%s", view->value);
+        snprintf(unit_buf, sizeof(unit_buf), "%s", view->unit);
+        snprintf(cap_buf, sizeof(cap_buf), "Total");
+        value_color = accent;
+        break;
+    case HA_DOMAIN_FOLDER:
+        snprintf(sub_buf, sizeof(sub_buf), "Folder");
+        snprintf(val_buf, sizeof(val_buf), "Open");
+        snprintf(cap_buf, sizeof(cap_buf), "Group");
+        value_color = accent;
         break;
     default:
         snprintf(sub_buf, sizeof(sub_buf), "%s", view->secondary);
@@ -2958,6 +5234,7 @@ static void clear_tiles(void) {
     /* The widget tree is about to be rebuilt, so any cached artwork key must
      * be forgotten or the new media tiles would stay on the placeholder until
      * the track changes. */
+    popup_close();
     ha_client_invalidate_media_art_cache();
     for (int i = 0; i < s_tile_count; i++) {
         if (s_tiles[i].pixels) {
@@ -2982,9 +5259,164 @@ static void render_all_pages(void) {
     int gb = app_config_get()->color_brightness;
     for (int i = 0; i < s_tile_count; i++) {
         ha_tile_w_t *tw = &s_tiles[i];
-        ha_entity_view_t v = tw->view;
         bool valid = tw->view_valid;
-        render_tile(tw, valid ? &v : NULL, valid, gb);
+        render_tile(tw, valid ? &tw->view : NULL, valid, gb);
+    }
+}
+
+/* ── Head bar (notifications / timers / quick settings) ─────────────── */
+
+static void headbar_status_cb(lv_event_t *e) {
+    lv_event_stop_bubbling(e);
+    ha_status_popup_show();
+}
+
+static void headbar_gear_cb(lv_event_t *e) {
+    lv_event_stop_bubbling(e);
+    nina_dashboard_open_settings_user();
+}
+
+static void headbar_pill_style(lv_obj_t *b, uint32_t accent, int gb) {
+    lv_obj_set_style_bg_color(b, lv_color_hex(ha_surface_bg()), 0);
+    lv_obj_set_style_bg_opa(b, 140, 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(accent), 0);
+    lv_obj_set_style_border_opa(b, 90, 0);
+    lv_obj_set_style_radius(b, 14, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_pad_hor(b, 12, 0);
+    lv_obj_set_style_pad_ver(b, 0, 0);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLLABLE);
+    (void)gb;
+}
+
+static void headbar_build(lv_obj_t *root, int page) {
+    if (!root || page < 0 || page >= HA_DASH_MAX_PAGES) return;
+    int gb = app_config_get()->color_brightness;
+    lv_obj_t *bar = lv_obj_create(root);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_pos(bar, ui_page_inset(), ui_page_inset());
+    lv_obj_set_size(bar, ui_page_root_size(), HA_HEAD_H);
+    lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *left = lv_obj_create(bar);
+    lv_obj_remove_style_all(left);
+    lv_obj_set_size(left, LV_SIZE_CONTENT, HA_HEAD_H);
+    lv_obj_clear_flag(left, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(left, 8, 0);
+    lv_obj_t *dot = lv_obj_create(left);
+    lv_obj_remove_style_all(dot);
+    lv_obj_set_size(dot, 8, 8);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, lv_color_hex(0x7ecca0), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *brand = make_label(left, "HOME ASSISTANT", &lv_font_montserrat_12,
+                                 tile_sub_color(gb));
+    lv_obj_set_style_text_letter_space(brand, 1, 0);
+    s_head_dots[page] = dot;
+
+    lv_obj_t *right = lv_obj_create(bar);
+    lv_obj_remove_style_all(right);
+    lv_obj_set_size(right, LV_SIZE_CONTENT, HA_HEAD_H);
+    lv_obj_clear_flag(right, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(right, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(right, 8, 0);
+
+    uint32_t pill_accent = theme_accent(app_config_apply_brightness(0x71a9f4, gb));
+    lv_obj_t *notes = lv_button_create(right);
+    lv_obj_set_height(notes, 34);
+    lv_obj_set_width(notes, LV_SIZE_CONTENT);
+    headbar_pill_style(notes, pill_accent, gb);
+    lv_obj_add_event_cb(notes, headbar_status_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *nl = make_label(notes, "NOTES", &lv_font_montserrat_12,
+                              tile_title_color(gb));
+    lv_obj_center(nl);
+    s_head_notes[page] = notes;
+    s_head_notes_lbl[page] = nl;
+    lv_obj_add_flag(notes, LV_OBJ_FLAG_HIDDEN);
+
+    uint32_t timer_accent = theme_accent(app_config_apply_brightness(0xecc45a, gb));
+    lv_obj_t *timers = lv_button_create(right);
+    lv_obj_set_height(timers, 34);
+    lv_obj_set_width(timers, LV_SIZE_CONTENT);
+    headbar_pill_style(timers, timer_accent, gb);
+    lv_obj_add_event_cb(timers, headbar_status_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *tl = make_label(timers, "TIMER", &lv_font_montserrat_12,
+                              tile_title_color(gb));
+    lv_obj_center(tl);
+    s_head_timers[page] = timers;
+    s_head_timers_lbl[page] = tl;
+    lv_obj_add_flag(timers, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *gear = lv_button_create(right);
+    lv_obj_set_size(gear, 36, 34);
+    lv_obj_set_style_radius(gear, 12, 0);
+    lv_obj_set_style_shadow_width(gear, 0, 0);
+    lv_obj_set_style_pad_all(gear, 0, 0);
+    lv_obj_set_style_bg_color(gear, lv_color_hex(ha_surface_bg()), 0);
+    lv_obj_set_style_bg_opa(gear, 140, 0);
+    lv_obj_set_style_border_width(gear, 1, 0);
+    lv_obj_set_style_border_color(gear, lv_color_hex(theme_accent(app_config_apply_brightness(0x7b8ba0, gb))), 0);
+    lv_obj_set_style_border_opa(gear, 80, 0);
+    lv_obj_clear_flag(gear, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(gear, headbar_gear_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *gl = make_label(gear, HA_ICON_SETTINGS, &lv_font_material_ha_24,
+                              tile_title_color(gb));
+    lv_obj_center(gl);
+    s_head_gear[page] = gear;
+    s_headbars[page] = bar;
+}
+
+static void headbar_update(const ha_data_t *data) {
+    int gb = app_config_get()->color_brightness;
+    uint32_t ok_c = theme_accent(app_config_apply_brightness(0x7ecca0, gb));
+    uint32_t wait_c = theme_accent(app_config_apply_brightness(0xecc45a, gb));
+    uint32_t bad_c = theme_accent(app_config_apply_brightness(0xe8786a, gb));
+    for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
+        if (!s_headbars[p]) continue;
+        if (s_head_dots[p]) {
+            uint32_t dc = ok_c;
+            if (!data) dc = wait_c;
+            else if (!data->ever_ok) dc = wait_c;
+            else if (!data->connected) dc = bad_c;
+            lv_obj_set_style_bg_color(s_head_dots[p], lv_color_hex(dc), 0);
+        }
+        if (s_head_notes[p]) {
+            bool show = s_status_loaded && s_status.note_count > 0;
+            if (show) {
+                char buf[32];
+                snprintf(buf, sizeof(buf), "NOTES %d", s_status.note_count);
+                set_text_if_changed(s_head_notes_lbl[p], buf);
+                lv_obj_remove_flag(s_head_notes[p], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_head_notes[p], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (s_head_timers[p]) {
+            bool show = s_status_loaded && s_status.timer_count > 0;
+            if (show) {
+                char buf[32];
+                snprintf(buf, sizeof(buf), "TIMER %d", s_status.timer_count);
+                set_text_if_changed(s_head_timers_lbl[p], buf);
+                lv_obj_remove_flag(s_head_timers[p], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_head_timers[p], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (s_headbars[p]) {
+            int gb2 = gb;
+            if (s_head_notes_lbl[p]) lv_obj_set_style_text_color(s_head_notes_lbl[p], lv_color_hex(tile_title_color(gb2)), 0);
+            if (s_head_timers_lbl[p]) lv_obj_set_style_text_color(s_head_timers_lbl[p], lv_color_hex(tile_title_color(gb2)), 0);
+        }
     }
 }
 
@@ -3001,10 +5433,13 @@ static void build_all(const ha_dashboard_t *layout) {
         s_grids[p] = lv_obj_create(s_roots[p]);
         lv_obj_remove_style_all(s_grids[p]);
         lv_obj_clear_flag(s_grids[p], LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(s_grids[p], ui_page_root_size(), ui_page_root_size());
-        lv_obj_set_pos(s_grids[p], ui_page_inset(), ui_page_inset());
+        lv_obj_set_size(s_grids[p], ui_page_root_size(),
+                        ui_page_root_size() - HA_HEAD_H - HA_HEAD_GAP);
+        lv_obj_set_pos(s_grids[p], ui_page_inset(),
+                       ui_page_inset() + HA_HEAD_H + HA_HEAD_GAP);
         if (s_overlays[p]) lv_obj_move_foreground(s_overlays[p]);
         if (s_stale_lbls[p]) lv_obj_move_foreground(s_stale_lbls[p]);
+        if (s_headbars[p]) lv_obj_move_foreground(s_headbars[p]);
     }
 
     for (int i = 0; i < s_tile_count; i++) {
@@ -3024,14 +5459,14 @@ static void build_all(const ha_dashboard_t *layout) {
 /* ── Legacy default-page migration ───────────────────────────────────── */
 
 void ha_page_migrate_legacy_default(void) {
-    ha_dashboard_t d;
+    ha_dashboard_t *d = &s_parse_scratch;
     char err[96];
-    if (ha_dashboard_parse(app_config_get_ha_tiles(), &d, err, sizeof(err)) != 0) return;
-    if (d.default_page == 0 || d.page_count <= 1) return;
+    if (ha_dashboard_parse(app_config_get_ha_tiles(), d, err, sizeof(err)) != 0) return;
+    if (d->default_page == 0 || d->page_count <= 1) return;
 
-    int sub = d.default_page;
+    int sub = d->default_page;
     if (sub > 2) sub = 2;
-    if (sub >= d.page_count) return;
+    if (sub >= d->page_count) return;
     page_ref_t new_id = (sub == 1) ? PAGE_REF_HA2 : PAGE_REF_HA3;
 
     app_config_t *snap = heap_caps_malloc(sizeof(app_config_t), MALLOC_CAP_SPIRAM);
@@ -3058,9 +5493,9 @@ void ha_page_migrate_legacy_default(void) {
     }
 
     /* Clear the obsolete field so this migration runs once. */
-    d.default_page = 0;
+    d->default_page = 0;
     char *buf = heap_caps_malloc(HA_TILES_CONFIG_MAX, MALLOC_CAP_SPIRAM);
-    if (buf && ha_dashboard_serialize(&d, buf, HA_TILES_CONFIG_MAX)) {
+    if (buf && ha_dashboard_serialize(d, buf, HA_TILES_CONFIG_MAX)) {
         app_config_set_ha_tiles(buf);
     }
     if (buf) heap_caps_free(buf);
@@ -3073,7 +5508,7 @@ void ha_page_migrate_legacy_default(void) {
 static void ha_style_backgrounds(void)
 {
     bool red = current_theme && theme_is_red_night(current_theme);
-    lv_color_t bg = lv_color_hex(red ? 0x120202 : 0x0c1728);
+    lv_color_t bg = lv_color_hex(red ? 0x120202 : (ha_light() ? 0xf2f4f7 : 0x0c1728));
 
     for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
         if (s_roots[p]) {
@@ -3109,24 +5544,26 @@ static void ha_ensure_tree(lv_obj_t *parent) {
             lv_obj_add_flag(s_overlays[p], LV_OBJ_FLAG_FLOATING);
             lv_obj_set_size(s_overlays[p], LV_PCT(100), LV_PCT(100));
             lv_obj_set_pos(s_overlays[p], 0, 0);
-            lv_obj_set_style_bg_color(s_overlays[p], lv_color_hex(0x000000), 0);
+            lv_obj_set_style_bg_color(s_overlays[p],
+                lv_color_hex(ha_light() ? 0xf2f4f7 : 0x000000), 0);
             lv_obj_set_style_bg_opa(s_overlays[p], LV_OPA_COVER, 0);
             nina_empty_state_hide(s_overlays[p]);
         }
         s_stale_lbls[p] = stale_label_create(s_roots[p]);
         if (s_stale_lbls[p]) lv_obj_move_foreground(s_stale_lbls[p]);
+        headbar_build(s_roots[p], p);
     }
 
-    ha_dashboard_t layout;
+    ha_dashboard_t *layout = &s_parse_scratch;
     char err[96];
-    if (ha_dashboard_parse(app_config_get_ha_tiles(), &layout, err, sizeof(err)) != 0) {
+    if (ha_dashboard_parse(app_config_get_ha_tiles(), layout, err, sizeof(err)) != 0) {
         ESP_LOGW(TAG, "HA layout parse failed: %s", err);
-        memset(&layout, 0, sizeof(layout));
-        layout.version = HA_DASH_SCHEMA_VERSION;
-        layout.cols = HA_DASH_GRID_COLS;
-        layout.rows = HA_DASH_GRID_ROWS;
+        memset(layout, 0, sizeof(*layout));
+        layout->version = HA_DASH_SCHEMA_VERSION;
+        layout->cols = HA_DASH_GRID_COLS;
+        layout->rows = HA_DASH_GRID_ROWS;
     }
-    build_all(&layout);
+    build_all(layout);
 }
 
 int ha_page_preview_get(int subpage, ha_preview_tile_t *out, int max_count) {
@@ -3160,6 +5597,11 @@ int ha_page_preview_get(int subpage, ha_preview_tile_t *out, int max_count) {
 }
 
 void ha_page_reset_tree(void) {
+    popup_close();
+    if (s_pf_timer) {
+        lv_timer_delete(s_pf_timer);
+        s_pf_timer = NULL;
+    }
     ha_client_invalidate_media_art_cache();
     for (int i = 0; i < s_tile_count; i++) {
         if (s_tiles[i].pixels) {
@@ -3173,6 +5615,16 @@ void ha_page_reset_tree(void) {
     memset(s_grids, 0, sizeof(s_grids));
     memset(s_overlays, 0, sizeof(s_overlays));
     memset(s_stale_lbls, 0, sizeof(s_stale_lbls));
+    memset(s_headbars, 0, sizeof(s_headbars));
+    memset(s_head_dots, 0, sizeof(s_head_dots));
+    memset(s_head_notes, 0, sizeof(s_head_notes));
+    memset(s_head_notes_lbl, 0, sizeof(s_head_notes_lbl));
+    memset(s_head_timers, 0, sizeof(s_head_timers));
+    memset(s_head_timers_lbl, 0, sizeof(s_head_timers_lbl));
+    memset(s_head_gear, 0, sizeof(s_head_gear));
+    memset(&s_status, 0, sizeof(s_status));
+    s_status_loaded = false;
+    s_status_gen = 0;
     s_parent = NULL;
     s_tile_count = 0;
     s_page_count = 1;
@@ -3192,6 +5644,24 @@ lv_obj_t *ha_page_get_root(int page) {
 
 void ha_page_update(const ha_data_t *data) {
     if (!s_parent || !data) return;
+
+    if (data->status_gen != s_status_gen) {
+        s_status_gen = data->status_gen;
+        s_status = data->status;
+        s_status_loaded = data->status_loaded;
+        if (s_popup && s_popup_tile < 0) {
+            ha_status_popup_show();
+        }
+    }
+    headbar_update(data);
+    if (s_popup && s_popup_tile >= 0 && s_popup_tile < s_tile_count) {
+        ha_tile_w_t *ptw = &s_tiles[s_popup_tile];
+        const ha_entity_view_t *pv = data->view_valid[s_popup_tile]
+                                         ? &data->views[s_popup_tile] : NULL;
+        if (pv && memcmp(pv, &ptw->view, sizeof(*pv)) != 0 && !ptw->pending) {
+            popup_schedule_refresh(s_popup_tile);
+        }
+    }
 
     /* Local cast list for the media device sheet. The poll task publishes it
      * under the same data mutex the caller holds. Refill any sheet that is
@@ -3308,6 +5778,7 @@ void ha_page_update(const ha_data_t *data) {
 
 void ha_page_apply_theme(void) {
     if (!s_parent) return;
+    if (s_popup) popup_close();
     int gb = app_config_get()->color_brightness;
     uint32_t title_c = tile_title_color(gb);
     uint32_t sub_c = tile_sub_color(gb);
@@ -3342,9 +5813,41 @@ void ha_page_apply_theme(void) {
     render_all_pages();
 
     for (int p = 0; p < HA_DASH_MAX_PAGES; p++) {
-        if (s_overlays[p]) nina_empty_state_apply_theme(s_overlays[p], current_theme, gb);
+        if (s_overlays[p]) {
+            lv_obj_set_style_bg_color(s_overlays[p],
+                lv_color_hex(ha_light() ? 0xf2f4f7 : 0x000000), 0);
+            nina_empty_state_apply_theme(s_overlays[p], current_theme, gb);
+        }
         if (s_stale_lbls[p]) {
             lv_obj_set_style_text_color(s_stale_lbls[p], lv_color_hex(sub_c), 0);
+        }
+        if (s_headbars[p]) {
+            lv_obj_t *left = lv_obj_get_child(s_headbars[p], 0);
+            if (left && lv_obj_get_child_count(left) > 1) {
+                lv_obj_t *brand = lv_obj_get_child(left, 1);
+                lv_obj_set_style_text_color(brand, lv_color_hex(sub_c), 0);
+            }
+            if (s_head_notes[p]) {
+                lv_obj_set_style_bg_color(s_head_notes[p], lv_color_hex(ha_surface_bg()), 0);
+                lv_obj_set_style_border_color(s_head_notes[p],
+                    lv_color_hex(theme_accent(app_config_apply_brightness(0x71a9f4, gb))), 0);
+            }
+            if (s_head_timers[p]) {
+                lv_obj_set_style_bg_color(s_head_timers[p], lv_color_hex(ha_surface_bg()), 0);
+                lv_obj_set_style_border_color(s_head_timers[p],
+                    lv_color_hex(theme_accent(app_config_apply_brightness(0xecc45a, gb))), 0);
+            }
+            if (s_head_gear[p]) {
+                lv_obj_set_style_bg_color(s_head_gear[p], lv_color_hex(ha_surface_bg()), 0);
+                lv_obj_t *gl = lv_obj_get_child(s_head_gear[p], 0);
+                if (gl) lv_obj_set_style_text_color(gl, lv_color_hex(title_c), 0);
+            }
+            if (s_head_notes_lbl[p]) {
+                lv_obj_set_style_text_color(s_head_notes_lbl[p], lv_color_hex(title_c), 0);
+            }
+            if (s_head_timers_lbl[p]) {
+                lv_obj_set_style_text_color(s_head_timers_lbl[p], lv_color_hex(title_c), 0);
+            }
         }
         if (s_roots[p]) lv_obj_invalidate(s_roots[p]);
     }
@@ -3353,18 +5856,18 @@ void ha_page_apply_theme(void) {
 void ha_page_refresh_config(void) {
     if (!s_parent) return;
 
-    ha_dashboard_t layout;
+    ha_dashboard_t *layout = &s_parse_scratch;
     char err[96];
-    if (ha_dashboard_parse(app_config_get_ha_tiles(), &layout, err, sizeof(err)) != 0) {
+    if (ha_dashboard_parse(app_config_get_ha_tiles(), layout, err, sizeof(err)) != 0) {
         ESP_LOGW(TAG, "HA layout parse failed on refresh: %s", err);
-        memset(&layout, 0, sizeof(layout));
-        layout.version = HA_DASH_SCHEMA_VERSION;
-        layout.cols = HA_DASH_GRID_COLS;
-        layout.rows = HA_DASH_GRID_ROWS;
+        memset(layout, 0, sizeof(*layout));
+        layout->version = HA_DASH_SCHEMA_VERSION;
+        layout->cols = HA_DASH_GRID_COLS;
+        layout->rows = HA_DASH_GRID_ROWS;
     }
 
     clear_tiles();
-    build_all(&layout);
+    build_all(layout);
     status_hide_all();
 
     s_refresh_applied = true;
@@ -3424,6 +5927,9 @@ void ha_page_camera_offer(const char *entity_id, const uint8_t *jpg, size_t len,
     tw->has_pixels = true;
     lv_image_set_src(tw->img, &tw->dsc);
     if (tw->cam_hint) lv_obj_add_flag(tw->cam_hint, LV_OBJ_FLAG_HIDDEN);
+    if (s_popup && s_popup_tile == tile_index_of(tw)) {
+        popup_schedule_refresh(tile_index_of(tw));
+    }
 
     bsp_display_unlock();
 }
@@ -3545,6 +6051,9 @@ bool ha_page_media_art_offer(const char *entity_id, const uint8_t *jpg, size_t l
         lv_image_set_src(tw->img, &tw->dsc);
         if (tw->media_ph) lv_obj_add_flag(tw->media_ph, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(tw->img, LV_OBJ_FLAG_HIDDEN);
+        if (s_popup && s_popup_tile == tile_index_of(tw)) {
+            popup_schedule_refresh(tile_index_of(tw));
+        }
         applied++;
     }
     bsp_display_unlock();
@@ -3616,4 +6125,12 @@ void ha_page_play_spotify_local(const char *entity_id, const char *platform) {
         app_id = "com.spotify.client";
     }
     queue_service_media_app(entity_id, type, app_id);
+}
+
+void ha_page_hide(void) {
+    popup_close();
+}
+
+bool ha_page_popup_open(void) {
+    return s_popup != NULL;
 }

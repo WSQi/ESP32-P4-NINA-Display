@@ -151,7 +151,7 @@ esp_err_t ha_config_post_handler(httpd_req_t *req)
     cJSON *layout_item = cJSON_GetObjectItem(root, "ha_tiles_config");
     if (cJSON_IsString(layout_item) && layout_item->valuestring &&
         layout_item->valuestring[0] != '\0') {
-        ha_dashboard_t layout;
+        static ha_dashboard_t layout;   /* ~7.6 KB: keep off the httpd stack */
         char err[96];
         if (ha_dashboard_parse(layout_item->valuestring, &layout, err, sizeof(err)) != 0) {
             cJSON_Delete(root);

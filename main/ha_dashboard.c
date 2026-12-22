@@ -57,6 +57,22 @@ static const ha_domain_info_t s_domains[] = {
       "camera", "", "", "" },
     { HA_DOMAIN_IMAGE, "image", HA_CAP_CAMERA,
       "camera", "", "", "" },
+    { HA_DOMAIN_NUMBER, "number", HA_CAP_NUMBER,
+      "tune", "set_value", "", "" },
+    { HA_DOMAIN_SELECT, "select", HA_CAP_SELECT,
+      "list", "select_option", "", "" },
+    { HA_DOMAIN_DATETIME, "datetime", HA_CAP_DATETIME,
+      "calendar", "set_datetime", "", "" },
+    { HA_DOMAIN_LOCK, "lock", HA_CAP_LOCK,
+      "lock", "unlock", "unlock", "lock" },
+    { HA_DOMAIN_CALENDAR, "calendar", HA_CAP_CALENDAR | HA_CAP_READ_ONLY,
+      "calendar", "", "", "" },
+    { HA_DOMAIN_ENERGY, "energy", HA_CAP_READ_ONLY | HA_CAP_HISTORY,
+      "bolt", "", "", "" },
+    { HA_DOMAIN_POWER_FLOW, "power_flow", HA_CAP_READ_ONLY,
+      "flow", "", "", "" },
+    { HA_DOMAIN_FOLDER, "folder", HA_CAP_PRESS,
+      "folder", "", "", "" },
 };
 
 #define DOMAIN_COUNT ((int)(sizeof(s_domains) / sizeof(s_domains[0])))
@@ -149,6 +165,26 @@ static bool parse_color(const char *s, uint32_t *out)
     return true;
 }
 
+static uint8_t parse_display_mode(const char *s)
+{
+    if (!s || !*s) return 0;
+    if (strcasecmp(s, "value") == 0) return 1;
+    if (strcasecmp(s, "bar") == 0) return 2;
+    if (strcasecmp(s, "gauge") == 0 || strcasecmp(s, "ring") == 0 ||
+        strcasecmp(s, "arc") == 0) return 3;
+    if (strcasecmp(s, "graph") == 0 || strcasecmp(s, "history") == 0) return 4;
+    return 0; /* auto */
+}
+
+static uint8_t parse_popup_mode(const char *s)
+{
+    if (!s || !*s) return 0;
+    if (strcasecmp(s, "long") == 0 || strcasecmp(s, "long_press") == 0) return 1;
+    if (strcasecmp(s, "tap") == 0) return 2;
+    if (strcasecmp(s, "never") == 0 || strcasecmp(s, "off") == 0) return 3;
+    return 0;
+}
+
 static void lower_copy(char *dst, size_t dst_len, const char *src)
 {
     if (!dst || dst_len == 0) return;
@@ -184,6 +220,92 @@ static void fmt_num(double v, char *out, size_t out_len, int decimals)
     }
 }
 
+static bool parse_number_full(const char *raw, double *out)
+{
+    if (!raw) return false;
+    while (*raw == ' ' || *raw == '\t') raw++;
+    if (!*raw) return false;
+    char *end = NULL;
+    double v = strtod(raw, &end);
+    if (!end || end == raw) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0' || !isfinite(v)) return false;
+    if (out) *out = v;
+    return true;
+}
+
+bool ha_state_to_number(const char *raw, float *out)
+{
+    double v = 0.0;
+    if (!parse_number_full(raw, &v)) return false;
+    if (out) *out = (float)v;
+    return true;
+}
+
+/* Parse a datetime/date/time state or attribute into view fields. Accepts
+ * "YYYY-MM-DD[ T]HH:MM[:SS]", "YYYY-MM-DD", "HH:MM[:SS]" and ISO strings with
+ * a trailing timezone. */
+static void parse_datetime_text(const char *raw, ha_entity_view_t *view)
+{
+    if (!raw || !view) return;
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
+    /* Date-first forms: YYYY-MM-DD[T ]HH:MM[:SS] or YYYY-MM-DD. */
+    if (strlen(raw) >= 10 && raw[4] == '-' && raw[7] == '-') {
+        if (sscanf(raw, "%d-%d-%d", &y, &mo, &d) == 3) {
+            view->has_date = true;
+            view->year = y; view->month = mo; view->day = d;
+            const char *sep = raw + 10;
+            while (*sep == ' ' || *sep == 'T' || *sep == 't') sep++;
+            if (sscanf(sep, "%d:%d:%d", &h, &mi, &se) == 3 ||
+                sscanf(sep, "%d:%d", &h, &mi) == 2) {
+                view->has_time = true;
+                view->hour = h; view->minute = mi; view->second = se;
+            }
+            return;
+        }
+    }
+    /* Time-first forms: HH:MM[:SS]. */
+    if (sscanf(raw, "%d:%d:%d", &h, &mi, &se) == 3 ||
+        sscanf(raw, "%d:%d", &h, &mi) == 2) {
+        view->has_time = true;
+        view->hour = h; view->minute = mi; view->second = se;
+    }
+}
+
+static void format_datetime_view(const ha_entity_view_t *v, char *out, size_t out_len)
+{
+    if (v->has_date && v->has_time) {
+        snprintf(out, out_len, "%04d-%02d-%02d %02d:%02d",
+                 v->year, v->month, v->day, v->hour, v->minute);
+    } else if (v->has_date) {
+        snprintf(out, out_len, "%04d-%02d-%02d", v->year, v->month, v->day);
+    } else if (v->has_time) {
+        snprintf(out, out_len, "%02d:%02d", v->hour, v->minute);
+    } else {
+        snprintf(out, out_len, "--");
+    }
+}
+
+static bool parse_iso_naive(const char *iso, ha_entity_view_t *scratch, bool *all_day)
+{
+    ha_entity_view_t tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    if (!iso || !iso[0]) return false;
+    /* Date-only event. */
+    if (strlen(iso) == 10 && iso[4] == '-' && iso[7] == '-') {
+        parse_datetime_text(iso, &tmp);
+        if (!tmp.has_date) return false;
+        if (scratch) *scratch = tmp;
+        if (all_day) *all_day = true;
+        return true;
+    }
+    parse_datetime_text(iso, &tmp);
+    if (!tmp.has_date) return false;
+    if (scratch) *scratch = tmp;
+    if (all_day) *all_day = false;
+    return true;
+}
+
 /* ── Public domain helpers ───────────────────────────────────────────── */
 
 const ha_domain_info_t *ha_domain_info(ha_domain_t domain)
@@ -200,6 +322,12 @@ ha_domain_t ha_domain_from_entity(const char *entity_id)
     const char *dot = strchr(entity_id, '.');
     if (!dot || dot == entity_id) return HA_DOMAIN_UNKNOWN;
     size_t len = (size_t)(dot - entity_id);
+    if (len == 12 && strncmp(entity_id, "input_number", 12) == 0) return HA_DOMAIN_NUMBER;
+    if (len == 12 && strncmp(entity_id, "input_select", 12) == 0) return HA_DOMAIN_SELECT;
+    if (len == 14 && strncmp(entity_id, "input_datetime", 14) == 0) return HA_DOMAIN_DATETIME;
+    if ((len == 4 && strncmp(entity_id, "time", 4) == 0) ||
+        (len == 4 && strncmp(entity_id, "date", 4) == 0) ||
+        (len == 8 && strncmp(entity_id, "datetime", 8) == 0)) return HA_DOMAIN_DATETIME;
     for (int i = 1; i < DOMAIN_COUNT; i++) {
         if (strlen(s_domains[i].name) == len &&
             strncmp(s_domains[i].name, entity_id, len) == 0) {
@@ -379,16 +507,31 @@ int ha_dashboard_validate(ha_dashboard_t *layout, char *err, size_t err_len)
         t->icon[HA_DASH_ICON_LEN - 1] = '\0';
         t->unit[HA_DASH_UNIT_LEN - 1] = '\0';
         t->attribute[HA_DASH_ATTR_LEN - 1] = '\0';
+        t->type[HA_DASH_TYPE_LEN - 1] = '\0';
+        for (int a = 0; a < 3; a++) t->aux[a][HA_DASH_AUX_LEN - 1] = '\0';
+        for (int r = 0; r < t->rule_count && r < HA_RULE_MAX; r++) {
+            t->rules[r].state[HA_RULE_STATE_LEN - 1] = '\0';
+            t->rules[r].icon[HA_DASH_ICON_LEN - 1] = '\0';
+        }
+        if (t->rule_count > HA_RULE_MAX) t->rule_count = HA_RULE_MAX;
+        if (t->display_mode > 4) t->display_mode = 0;
+        if (t->popup_mode > 3) t->popup_mode = 0;
+        if (t->has_decimals && t->decimals > 3) t->decimals = 3;
 
         if (t->entity_id[0] != '\0' && !strchr(t->entity_id, '.')) {
             set_err(err, err_len, "entity_id must be domain.object");
             return 3;
         }
-        t->domain = ha_domain_from_entity(t->entity_id);
+        ha_domain_t derived = ha_domain_from_entity(t->entity_id);
+        if (strcasecmp(t->type, "energy") == 0) derived = HA_DOMAIN_ENERGY;
+        else if (strcasecmp(t->type, "power_flow") == 0) derived = HA_DOMAIN_POWER_FLOW;
+        else if (strcasecmp(t->type, "folder") == 0) derived = HA_DOMAIN_FOLDER;
+        t->domain = derived;
         ensure_unique_id(layout, i);
 
         if (t->label[0] == '\0') {
             if (t->entity_id[0]) ha_label_from_entity(t->entity_id, t->label, sizeof(t->label));
+            else if (t->domain == HA_DOMAIN_FOLDER) snprintf(t->label, sizeof(t->label), "Folder");
             else snprintf(t->label, sizeof(t->label), "Tile %d", i + 1);
         }
         if (t->icon[0] == '\0') {
@@ -469,6 +612,53 @@ static int parse_new_tiles(const cJSON *root, ha_dashboard_t *out,
         char bg[HA_DASH_COLOR_LEN + 1] = {0};
         if (json_string(tile, "bg", bg, sizeof(bg)) && parse_color(bg, &t->bg)) {
             t->has_bg = true;
+        }
+        json_string(tile, "type", t->type, sizeof(t->type));
+        const cJSON *aux = cJSON_GetObjectItem(tile, "aux");
+        if (cJSON_IsArray(aux)) {
+            for (int a = 0; a < 3; a++) {
+                const cJSON *v = cJSON_GetArrayItem(aux, a);
+                if (cJSON_IsString(v) && v->valuestring) {
+                    snprintf(t->aux[a], sizeof(t->aux[a]), "%s", v->valuestring);
+                }
+            }
+        }
+        char mode_s[16] = {0};
+        if (json_string(tile, "display", mode_s, sizeof(mode_s))) {
+            t->display_mode = parse_display_mode(mode_s);
+        } else if (obj_item(tile, "display_mode")) {
+            t->display_mode = (uint8_t)clampi(json_int(tile, "display_mode", 0), 0, 4);
+        }
+        if (json_string(tile, "popup", mode_s, sizeof(mode_s))) {
+            t->popup_mode = parse_popup_mode(mode_s);
+        } else if (obj_item(tile, "popup_mode")) {
+            t->popup_mode = (uint8_t)clampi(json_int(tile, "popup_mode", 0), 0, 3);
+        }
+        if (obj_item(tile, "decimals")) {
+            t->has_decimals = true;
+            t->decimals = (uint8_t)clampi(json_int(tile, "decimals", 0), 0, 3);
+        }
+        const cJSON *rules = cJSON_GetObjectItem(tile, "rules");
+        if (cJSON_IsArray(rules)) {
+            const cJSON *rj = NULL;
+            cJSON_ArrayForEach(rj, rules) {
+                if (!cJSON_IsObject(rj) || t->rule_count >= HA_RULE_MAX) continue;
+                ha_tile_rule_t *r = &t->rules[t->rule_count];
+                json_string(rj, "state", r->state, sizeof(r->state));
+                json_string(rj, "icon", r->icon, sizeof(r->icon));
+                bool ok = false;
+                double v = json_number(rj, "above", &ok);
+                if (ok) { r->has_above = true; r->above = (float)v; }
+                v = json_number(rj, "below", &ok);
+                if (ok) { r->has_below = true; r->below = (float)v; }
+                char rc[HA_DASH_COLOR_LEN + 1] = {0};
+                if (json_string(rj, "color", rc, sizeof(rc)) && parse_color(rc, &r->color)) {
+                    r->has_color = true;
+                }
+                if (r->state[0] || r->has_above || r->has_below || r->has_color || r->icon[0]) {
+                    t->rule_count++;
+                }
+            }
         }
     }
     return 0;
@@ -555,25 +745,32 @@ bool ha_dashboard_serialize(const ha_dashboard_t *layout, char *out, size_t out_
 {
     if (!layout || !out || out_len == 0) return false;
 
-    ha_dashboard_t copy = *layout;
+    /* The validated copy is ~7.6 KB: heap-allocate it so callers on the HTTP
+     * or main tasks never blow their small stacks. */
+    ha_dashboard_t *copy = (ha_dashboard_t *)malloc(sizeof(*copy));
+    if (!copy) return false;
+    *copy = *layout;
     char err[64];
-    if (ha_dashboard_validate(&copy, err, sizeof(err)) != 0) return false;
+    if (ha_dashboard_validate(copy, err, sizeof(err)) != 0) {
+        free(copy);
+        return false;
+    }
 
     cJSON *root = cJSON_CreateObject();
-    if (!root) return false;
+    if (!root) { free(copy); return false; }
     cJSON_AddNumberToObject(root, "version", HA_DASH_SCHEMA_VERSION);
     cJSON_AddNumberToObject(root, "cols", HA_DASH_GRID_COLS);
     cJSON_AddNumberToObject(root, "rows", HA_DASH_GRID_ROWS);
-    cJSON_AddNumberToObject(root, "pages", copy.page_count ? copy.page_count : 1);
+    cJSON_AddNumberToObject(root, "pages", copy->page_count ? copy->page_count : 1);
     cJSON_AddNumberToObject(root, "default_page",
-                            copy.default_page < copy.page_count ? copy.default_page : 0);
+                            copy->default_page < copy->page_count ? copy->default_page : 0);
     cJSON *tiles = cJSON_AddArrayToObject(root, "tiles");
-    if (!tiles) { cJSON_Delete(root); return false; }
+    if (!tiles) { cJSON_Delete(root); free(copy); return false; }
 
-    for (int i = 0; i < copy.count; i++) {
-        const ha_tile_cfg_t *t = &copy.tiles[i];
+    for (int i = 0; i < copy->count; i++) {
+        const ha_tile_cfg_t *t = &copy->tiles[i];
         cJSON *j = cJSON_CreateObject();
-        if (!j) { cJSON_Delete(root); return false; }
+        if (!j) { cJSON_Delete(root); free(copy); return false; }
         cJSON_AddStringToObject(j, "id", t->id);
         cJSON_AddStringToObject(j, "entity_id", t->entity_id);
         cJSON_AddStringToObject(j, "label", t->label);
@@ -595,11 +792,50 @@ bool ha_dashboard_serialize(const ha_dashboard_t *layout, char *out, size_t out_
             snprintf(bg, sizeof(bg), "#%06x", (unsigned)(t->bg & 0xFFFFFFu));
             cJSON_AddStringToObject(j, "bg", bg);
         }
+        if (t->type[0]) cJSON_AddStringToObject(j, "type", t->type);
+        if (t->aux[0][0] || t->aux[1][0] || t->aux[2][0]) {
+            cJSON *aux = cJSON_AddArrayToObject(j, "aux");
+            if (aux) {
+                for (int a = 0; a < 3; a++) {
+                    cJSON_AddItemToArray(aux, cJSON_CreateString(t->aux[a]));
+                }
+            }
+        }
+        if (t->display_mode) {
+            static const char *const dm[] = {"auto","value","bar","gauge","graph"};
+            cJSON_AddStringToObject(j, "display", dm[t->display_mode <= 4 ? t->display_mode : 0]);
+        }
+        if (t->popup_mode) {
+            static const char *const pm[] = {"default","long","tap","never"};
+            cJSON_AddStringToObject(j, "popup", pm[t->popup_mode <= 3 ? t->popup_mode : 0]);
+        }
+        if (t->has_decimals) cJSON_AddNumberToObject(j, "decimals", t->decimals);
+        if (t->rule_count) {
+            cJSON *rules = cJSON_AddArrayToObject(j, "rules");
+            if (rules) {
+                for (int r = 0; r < t->rule_count && r < HA_RULE_MAX; r++) {
+                    const ha_tile_rule_t *rule = &t->rules[r];
+                    cJSON *rj = cJSON_CreateObject();
+                    if (!rj) continue;
+                    if (rule->state[0]) cJSON_AddStringToObject(rj, "state", rule->state);
+                    if (rule->has_above) cJSON_AddNumberToObject(rj, "above", rule->above);
+                    if (rule->has_below) cJSON_AddNumberToObject(rj, "below", rule->below);
+                    if (rule->has_color) {
+                        char rc[10];
+                        snprintf(rc, sizeof(rc), "#%06x", (unsigned)(rule->color & 0xFFFFFFu));
+                        cJSON_AddStringToObject(rj, "color", rc);
+                    }
+                    if (rule->icon[0]) cJSON_AddStringToObject(rj, "icon", rule->icon);
+                    cJSON_AddItemToArray(rules, rj);
+                }
+            }
+        }
         cJSON_AddItemToArray(tiles, j);
     }
 
     bool ok = cJSON_PrintPreallocated(root, out, (int)out_len, 0);
     cJSON_Delete(root);
+    free(copy);
     return ok;
 }
 
@@ -704,6 +940,44 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
         if (view->supports_brightness) {
             snprintf(view->secondary, sizeof(view->secondary), "Brightness %d%%", view->percent);
         }
+        const cJSON *cmodes = cJSON_GetObjectItem(attrs, "supported_color_modes");
+        if (cJSON_IsArray(cmodes)) {
+            const cJSON *cm = NULL;
+            cJSON_ArrayForEach(cm, cmodes) {
+                if (!cJSON_IsString(cm) || !cm->valuestring) continue;
+                if (strcasecmp(cm->valuestring, "color_temp") == 0 ||
+                    strcasecmp(cm->valuestring, "color_temp_kelvin") == 0) {
+                    view->supports_color_temp = true;
+                }
+            }
+        }
+        bool has_ct = false;
+        double ct = attr_number(attrs, "color_temp_kelvin", &has_ct);
+        if (!has_ct) {
+            double mireds = attr_number(attrs, "color_temp", &has_ct);
+            if (has_ct && mireds > 0) ct = 1000000.0 / mireds;
+        }
+        if (has_ct) view->supports_color_temp = true;
+        bool has_min = false, has_max = false;
+        double mn = attr_number(attrs, "min_color_temp_kelvin", &has_min);
+        double mx = attr_number(attrs, "max_color_temp_kelvin", &has_max);
+        if (!has_min) {
+            double mireds = attr_number(attrs, "min_color_temp", &has_min);
+            if (has_min && mireds > 0) mn = 1000000.0 / mireds;
+        }
+        if (!has_max) {
+            double mireds = attr_number(attrs, "max_color_temp", &has_max);
+            if (has_max && mireds > 0) mx = 1000000.0 / mireds;
+        }
+        if (view->supports_color_temp) {
+            view->color_temp = (float)(has_ct ? ct : 3000.0);
+            view->min_color_temp = (float)(has_min ? mn : 2000.0);
+            view->max_color_temp = (float)(has_max ? mx : 6500.0);
+            if (view->min_color_temp <= 0) view->min_color_temp = 2000.0f;
+            if (view->max_color_temp <= view->min_color_temp) view->max_color_temp = 6500.0f;
+            if (view->color_temp < view->min_color_temp) view->color_temp = view->min_color_temp;
+            if (view->color_temp > view->max_color_temp) view->color_temp = view->max_color_temp;
+        }
         break;
     }
     case HA_DOMAIN_SWITCH:
@@ -736,6 +1010,16 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
         if (has_tgt) view->target = (float)tgt;
         set_secondary_temp(view->secondary, sizeof(view->secondary), raw_state,
                            has_tgt, tgt, unit);
+        const cJSON *hm = cJSON_GetObjectItem(attrs, "hvac_modes");
+        if (cJSON_IsArray(hm)) {
+            const cJSON *m = NULL;
+            cJSON_ArrayForEach(m, hm) {
+                if (view->mode_count >= HA_VIEW_MODES_MAX) break;
+                if (!cJSON_IsString(m) || !m->valuestring || !m->valuestring[0]) continue;
+                snprintf(view->modes[view->mode_count], HA_VIEW_MODE_LEN, "%s", m->valuestring);
+                view->mode_count++;
+            }
+        }
         break;
     }
     case HA_DOMAIN_FAN: {
@@ -794,6 +1078,14 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
             if (view->percent > 100) view->percent = 100;
             snprintf(view->secondary, sizeof(view->secondary), "%d%% open", view->percent);
         }
+        bool has_tilt = false;
+        double tilt = attr_number(attrs, "current_tilt_position", &has_tilt);
+        view->supports_tilt = has_tilt;
+        if (has_tilt) {
+            if (tilt < 0) tilt = 0;
+            if (tilt > 100) tilt = 100;
+            view->tilt = (float)tilt;
+        }
         break;
     }
     case HA_DOMAIN_ALARM:
@@ -849,7 +1141,13 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
 
         bool has_vol = false;
         double vol = attr_number(attrs, "volume_level", &has_vol);
-        if (has_vol) view->percent = (int)lround(vol * 100.0);
+        view->supports_volume = has_vol;
+        if (has_vol) {
+            if (vol < 0) vol = 0;
+            if (vol > 1) vol = 1;
+            view->volume = (float)vol;
+            view->percent = (int)lround(vol * 100.0);
+        }
         break;
     }
     case HA_DOMAIN_VACUUM:
@@ -882,6 +1180,13 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
             snprintf(view->value, sizeof(view->value), "--");
         }
         ha_humanize_state(raw_state, view->secondary, sizeof(view->secondary));
+        bool has_h = false, has_w = false, has_p = false;
+        double hum = attr_number(attrs, "humidity", &has_h);
+        double wind = attr_number(attrs, "wind_speed", &has_w);
+        double pres = attr_number(attrs, "pressure", &has_p);
+        view->has_humidity = has_h; view->humidity = (float)hum;
+        view->has_wind = has_w; view->wind_speed = (float)wind;
+        view->has_pressure = has_p; view->pressure = (float)pres;
         break;
     }
     case HA_DOMAIN_BINARY_SENSOR:
@@ -898,14 +1203,137 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
     case HA_DOMAIN_IMAGE:
         snprintf(view->value, sizeof(view->value), "Snapshot");
         break;
+    case HA_DOMAIN_NUMBER: {
+        double nv = 0.0;
+        have_num = parse_number_full(raw_state, &nv);
+        num = nv;
+        if (have_num) {
+            view->number = (float)nv;
+            if (cfg && cfg->has_decimals) {
+                fmt_num(nv, view->value, sizeof(view->value), cfg->decimals);
+            } else {
+                snprintf(view->value, sizeof(view->value), "%.5g", nv);
+            }
+        } else {
+            snprintf(view->value, sizeof(view->value), "%s", raw_state);
+        }
+        bool has_min = false, has_max = false, has_step = false;
+        double mn = attr_number(attrs, "min", &has_min);
+        double mx = attr_number(attrs, "max", &has_max);
+        double st = attr_number(attrs, "step", &has_step);
+        view->has_range = has_min || has_max;
+        view->min_val = has_min ? (float)mn : 0.0f;
+        view->max_val = has_max ? (float)mx : (view->min_val + 100.0f);
+        view->step = (has_step && st > 0) ? (float)st : 1.0f;
+        if (has_min && has_max) {
+            char a[16], b[16];
+            fmt_num(mn, a, sizeof(a), 1);
+            fmt_num(mx, b, sizeof(b), 1);
+            snprintf(view->secondary, sizeof(view->secondary), "%s - %s", a, b);
+        }
+        break;
+    }
+    case HA_DOMAIN_SELECT: {
+        ha_humanize_state(raw_state, view->value, sizeof(view->value));
+        const cJSON *opts = cJSON_GetObjectItem(attrs, "options");
+        if (cJSON_IsArray(opts)) {
+            const cJSON *o = NULL;
+            cJSON_ArrayForEach(o, opts) {
+                if (view->option_count >= HA_VIEW_MAX_OPTIONS) break;
+                if (!cJSON_IsString(o) || !o->valuestring || !o->valuestring[0]) continue;
+                snprintf(view->options[view->option_count], HA_VIEW_OPTION_LEN, "%s",
+                         o->valuestring);
+                view->option_count++;
+            }
+        }
+        snprintf(view->secondary, sizeof(view->secondary), "Select");
+        break;
+    }
+    case HA_DOMAIN_DATETIME: {
+        bool has_date = false, has_time = false;
+        if (cJSON_IsTrue(cJSON_GetObjectItem(attrs, "has_date"))) has_date = true;
+        if (cJSON_IsTrue(cJSON_GetObjectItem(attrs, "has_time"))) has_time = true;
+        const char *prefix = cfg ? cfg->entity_id : "";
+        if (strncasecmp(prefix, "time.", 5) == 0) { has_time = true; has_date = false; }
+        else if (strncasecmp(prefix, "date.", 5) == 0) { has_date = true; has_time = false; }
+        parse_datetime_text(raw_state, view);
+        if (has_date) view->has_date = true;
+        if (has_time) view->has_time = true;
+        if (!view->has_date && !view->has_time) {
+            bool okd_y = false, okd_m = false, okd_d = false;
+            bool okt_h = false, okt_m = false, okt_s = false;
+            double y = attr_number(attrs, "year", &okd_y);
+            double mo = attr_number(attrs, "month", &okd_m);
+            double d = attr_number(attrs, "day", &okd_d);
+            double h = attr_number(attrs, "hour", &okt_h);
+            double mi = attr_number(attrs, "minute", &okt_m);
+            double se = attr_number(attrs, "second", &okt_s);
+            if (okd_y && okd_m && okd_d) {
+                view->has_date = true;
+                view->year = (int)y; view->month = (int)mo; view->day = (int)d;
+                view->has_time = true;
+                view->hour = (int)h; view->minute = (int)mi; view->second = (int)se;
+            }
+        }
+        format_datetime_view(view, view->value, sizeof(view->value));
+        snprintf(view->secondary, sizeof(view->secondary), "Schedule");
+        break;
+    }
+    case HA_DOMAIN_LOCK: {
+        view->on = (strcasecmp(raw_state, "locked") == 0 ||
+                    strcasecmp(raw_state, "locking") == 0);
+        if (strcasecmp(raw_state, "jammed") == 0) view->on = true;
+        ha_humanize_state(raw_state, view->value, sizeof(view->value));
+        attr_string(attrs, "changed_by", view->secondary, sizeof(view->secondary));
+        break;
+    }
+    case HA_DOMAIN_CALENDAR: {
+        snprintf(view->value, sizeof(view->value), "No events");
+        snprintf(view->secondary, sizeof(view->secondary), "Calendar");
+        break;
+    }
+    case HA_DOMAIN_ENERGY:
+    case HA_DOMAIN_POWER_FLOW: {
+        double nv = 0.0;
+        have_num = parse_number_full(raw_state, &nv);
+        num = nv;
+        if (have_num) {
+            view->number = (float)nv;
+            if (cfg && cfg->has_decimals) {
+                fmt_num(nv, view->value, sizeof(view->value), cfg->decimals);
+            } else {
+                snprintf(view->value, sizeof(view->value), "%s", raw_state);
+            }
+            view->on = nv > 0.0;
+        } else {
+            snprintf(view->value, sizeof(view->value), "%s", raw_state);
+        }
+        snprintf(view->secondary, sizeof(view->secondary), "%s",
+                 domain == HA_DOMAIN_ENERGY ? "Energy" : "Power");
+        break;
+    }
+    case HA_DOMAIN_FOLDER:
+        snprintf(view->value, sizeof(view->value), "Open");
+        snprintf(view->secondary, sizeof(view->secondary), "Folder");
+        break;
     case HA_DOMAIN_SENSOR:
     case HA_DOMAIN_UNKNOWN:
-    default:
-        snprintf(view->value, sizeof(view->value), "%s", raw_state);
-        num = strtod(raw_state, NULL);
-        have_num = (num != 0.0 || strcmp(raw_state, "0") == 0);
-        view->number = have_num ? (float)num : 0.0f;
+    default: {
+        double nv = 0.0;
+        have_num = parse_number_full(raw_state, &nv);
+        num = nv;
+        if (have_num) {
+            view->number = (float)nv;
+            if (cfg && cfg->has_decimals) {
+                fmt_num(nv, view->value, sizeof(view->value), cfg->decimals);
+            } else {
+                snprintf(view->value, sizeof(view->value), "%s", raw_state);
+            }
+        } else {
+            snprintf(view->value, sizeof(view->value), "%s", raw_state);
+        }
         break;
+    }
     }
 
     /* Optional attribute override: read attributes.<name> as the primary value.
@@ -931,6 +1359,200 @@ void ha_domain_apply_entity(const ha_tile_cfg_t *cfg, const cJSON *entity,
     }
 
     if (unit[0]) snprintf(view->unit, sizeof(view->unit), "%s", unit);
+}
+
+/* ── Rules, history, calendar, status parsers ────────────────────────── */
+
+bool ha_tile_rules_apply(const ha_tile_cfg_t *cfg, const ha_entity_view_t *view,
+                         bool *has_color, uint32_t *color,
+                         char *icon, size_t icon_len)
+{
+    if (!cfg || !view) return false;
+    if (has_color) *has_color = false;
+    if (icon && icon_len) icon[0] = '\0';
+    if (!view->available) return false;
+
+    float num = view->number;
+    bool have_num = ha_state_to_number(view->value, &num);
+    if (!have_num) have_num = ha_state_to_number(view->state, &num);
+    for (int i = 0; i < cfg->rule_count && i < HA_RULE_MAX; i++) {
+        const ha_tile_rule_t *r = &cfg->rules[i];
+        if (!r->state[0] && !r->has_above && !r->has_below &&
+            !r->has_color && !r->icon[0]) continue;
+        bool match = true;
+        if (r->state[0]) {
+            const char *want = r->state;
+            if (strcasecmp(want, "on") == 0 || strcasecmp(want, "true") == 0) {
+                if (!view->on) match = false;
+            } else if (strcasecmp(want, "off") == 0 || strcasecmp(want, "false") == 0) {
+                if (view->on) match = false;
+            } else if (strcasecmp(view->state, want) != 0) {
+                match = false;
+            }
+        }
+        if (r->has_above || r->has_below) {
+            if (!have_num) match = false;
+            if (r->has_above && !(num > r->above)) match = false;
+            if (r->has_below && !(num < r->below)) match = false;
+        }
+        if (!match) continue;
+        if (r->has_color) {
+            if (has_color) *has_color = true;
+            if (color) *color = r->color;
+        }
+        if (r->icon[0] && icon && icon_len) {
+            snprintf(icon, icon_len, "%s", r->icon);
+        }
+        return true;
+    }
+    return false;
+}
+
+static void append_series_point(const cJSON *arr, bool binary, float *vals, int *count, int cap)
+{
+    if (!cJSON_IsArray(arr) || !vals || !count || cap <= 0) return;
+    /* Collect numeric samples from this series, then downsample to cap. */
+    float raw[128];
+    int n = 0;
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, arr) {
+        if (!cJSON_IsObject(item) || n >= (int)(sizeof(raw) / sizeof(raw[0]))) continue;
+        const cJSON *st = cJSON_GetObjectItem(item, "state");
+        if (!cJSON_IsString(st) || !st->valuestring) continue;
+        double v = 0.0;
+        if (binary) {
+            if (state_is_on(st->valuestring)) v = 1.0;
+            else if (strcasecmp(st->valuestring, "off") == 0) v = 0.0;
+            else continue;
+        } else if (!parse_number_full(st->valuestring, &v)) {
+            continue;
+        }
+        raw[n++] = (float)v;
+    }
+    if (n <= 0) return;
+    if (n <= cap) {
+        for (int i = 0; i < n && *count < cap; i++) vals[(*count)++] = raw[i];
+        return;
+    }
+    /* Keep the shape but sample evenly across the whole window. */
+    for (int i = 0; i < cap && *count < cap; i++) {
+        int idx = (int)((int64_t)i * (n - 1) / (cap - 1));
+        vals[(*count)++] = raw[idx];
+    }
+}
+
+int ha_history_parse(const char *json, bool binary, float *out, int max_points)
+{
+    if (!json || !json[0] || !out || max_points <= 0) return 0;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return 0;
+    int count = 0;
+    if (cJSON_IsArray(root)) {
+        /* /api/history/period returns [[{state,...},...], ...] (one series per
+         * entity). Take the first non-empty series. */
+        const cJSON *series = NULL;
+        cJSON_ArrayForEach(series, root) {
+            if (!cJSON_IsArray(series)) continue;
+            int before = count;
+            append_series_point(series, binary, out, &count, max_points);
+            if (count > before) break;
+        }
+    }
+    cJSON_Delete(root);
+    return count;
+}
+
+int ha_calendar_parse(const char *json, ha_entity_view_t *view)
+{
+    if (!json || !json[0] || !view) return 0;
+    cJSON *root = cJSON_Parse(json);
+    if (!cJSON_IsArray(root)) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    view->calendar_count = 0;
+    const cJSON *ev = NULL;
+    cJSON_ArrayForEach(ev, root) {
+        if (view->calendar_count >= HA_CAL_EVENTS_MAX) break;
+        if (!cJSON_IsObject(ev)) continue;
+        char summary[HA_CAL_TITLE_LEN] = {0};
+        if (!json_string(ev, "summary", summary, sizeof(summary)) || !summary[0]) continue;
+        const cJSON *start = cJSON_GetObjectItem(ev, "start");
+        char when[HA_CAL_WHEN_LEN] = {0};
+        bool all_day = false;
+        if (cJSON_IsObject(start)) {
+            char dt[40] = {0}, d[24] = {0};
+            if (json_string(start, "dateTime", dt, sizeof(dt))) {
+                ha_entity_view_t tmp;
+                memset(&tmp, 0, sizeof(tmp));
+                if (parse_iso_naive(dt, &tmp, &all_day)) {
+                    snprintf(when, sizeof(when), "%02d:%02d", tmp.hour, tmp.minute);
+                }
+            } else if (json_string(start, "date", d, sizeof(d))) {
+                if (parse_iso_naive(d, NULL, &all_day)) {
+                    snprintf(when, sizeof(when), "All day");
+                }
+            }
+        }
+        if (!when[0]) snprintf(when, sizeof(when), "Upcoming");
+        uint8_t idx = view->calendar_count++;
+        snprintf(view->calendar_titles[idx], HA_CAL_TITLE_LEN, "%s", summary);
+        snprintf(view->calendar_when[idx], HA_CAL_WHEN_LEN, "%s", when);
+    }
+    cJSON_Delete(root);
+    if (view->calendar_count > 0) {
+        snprintf(view->value, sizeof(view->value), "%s", view->calendar_when[0]);
+        snprintf(view->secondary, sizeof(view->secondary), "%s", view->calendar_titles[0]);
+        view->available = true;
+    } else {
+        snprintf(view->value, sizeof(view->value), "No events");
+        snprintf(view->secondary, sizeof(view->secondary), "Calendar");
+    }
+    return view->calendar_count;
+}
+
+int ha_status_parse(const char *json, ha_status_t *out)
+{
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!json || !json[0]) return 0;
+    cJSON *root = cJSON_Parse(json);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return 0;
+    }
+    const cJSON *notes = cJSON_GetObjectItem(root, "notes");
+    if (cJSON_IsArray(notes)) {
+        const cJSON *n = NULL;
+        cJSON_ArrayForEach(n, notes) {
+            if (out->note_count >= HA_STATUS_MAX_NOTES) break;
+            if (!cJSON_IsObject(n)) continue;
+            char title[HA_NOTE_TITLE_LEN] = {0}, msg[HA_NOTE_MSG_LEN] = {0};
+            if (!json_string(n, "title", title, sizeof(title))) continue;
+            json_string(n, "message", msg, sizeof(msg));
+            ha_note_t *dst = &out->notes[out->note_count++];
+            snprintf(dst->title, sizeof(dst->title), "%s", title);
+            snprintf(dst->message, sizeof(dst->message), "%s", msg);
+        }
+    }
+    const cJSON *timers = cJSON_GetObjectItem(root, "timers");
+    if (cJSON_IsArray(timers)) {
+        const cJSON *t = NULL;
+        cJSON_ArrayForEach(t, timers) {
+            if (out->timer_count >= HA_STATUS_MAX_TIMERS) break;
+            if (!cJSON_IsObject(t)) continue;
+            char name[HA_TIMER_NAME_LEN] = {0}, state[HA_TIMER_STATE_LEN] = {0};
+            if (!json_string(t, "name", name, sizeof(name))) continue;
+            json_string(t, "state", state, sizeof(state));
+            ha_timer_t *dst = &out->timers[out->timer_count++];
+            snprintf(dst->name, sizeof(dst->name), "%s", name);
+            snprintf(dst->state, sizeof(dst->state), "%s", state);
+            json_string(t, "finishes", dst->finishes_at, sizeof(dst->finishes_at));
+            json_string(t, "entity_id", dst->entity_id, sizeof(dst->entity_id));
+        }
+    }
+    cJSON_Delete(root);
+    return out->note_count + out->timer_count;
 }
 
 // =============================================================================
