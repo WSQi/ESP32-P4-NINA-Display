@@ -1,5 +1,21 @@
+      <div class="adm-hero" style="--adm-accent:#f3a34f">
+        <div class="adm-hero-main">
+          <div class="adm-hero-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.2 2"/></svg>
+          </div>
+          <div>
+            <div class="adm-eyebrow">Pages · Time & Weather</div>
+            <h1 class="adm-hero-title">Clock</h1>
+            <p class="adm-hero-sub">Choose how the clock page is composed and how its weather forecast is fetched and displayed.</p>
+          </div>
+        </div>
+        <div class="adm-hero-chips">
+          <span class="adm-chip"><i class="dot"></i>7 layouts</span><span class="adm-chip">Weather aware</span><span class="adm-chip">12h / 24h</span>
+        </div>
+      </div>
 
-      <div class="card">
+
+      <div class="card" data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Appearance</span></div>
         <div class="field">
           <label class="field-label" for="clockLayout">Page Layout</label>
@@ -16,7 +32,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Weather <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Weather</div><p>Drives the weather overlay shown on the Clock page. Pick a provider and supply an API key if the provider needs one. Open-Meteo needs no key; OpenWeatherMap and Weather Underground each require a key. The forecast uses the device location set on the System tab.</p><p>The Time Format option switches the clock between 14:30 and 2:30 PM. Temperature Units switches all weather readings between degrees F and degrees C. Update Interval sets how often the device fetches new weather data.</p><p>Example: choose Open-Meteo, set units to degrees C, and the Clock page shows local conditions refreshed on the chosen interval.</p></div>
         <div class="subsection">

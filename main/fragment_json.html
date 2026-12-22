@@ -177,18 +177,36 @@
     #jd-root .jd-col-settings { min-width:0; }
     #jd-root .jd-col-settings > .card:last-child { margin-bottom:0; }
     #jd-root .jd-col-preview { min-width:0; }
-    #jd-root .jd-sticky { position:sticky; top:76px; }
+    #jd-root .jd-hero { width:min(calc(100vw - 32px),1200px); margin-left:calc(50% - min(50vw - 16px,600px)); }
+    #jd-root .jd-sticky { position:sticky; top:calc(var(--nav-height, 100px) + 16px); }
     #jd-root .jd-sticky > .card { margin-bottom:0; }
     @media (max-width:900px){
       #jd-root .jd-layout { grid-template-columns:1fr; }
+      #jd-root .jd-hero { width:auto; margin-left:0; }
       #jd-root .jd-sticky { position:static; top:auto; }
     }
   </style>
 
+      <div class="adm-hero jd-hero" style="--adm-accent:#6fd3a4">
+        <div class="adm-hero-main">
+          <div class="adm-hero-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4c-2 0-3 1-3 3v2c0 1.2-.7 2-2 3 1.3 1 2 1.8 2 3v2c0 2 1 3 3 3M16 4c2 0 3 1 3 3v2c0 1.2.7 2 2 3-1.3 1-2 1.8-2 3v2c0 2-1 3-3 3"/><path d="M10 9.5h4M10 14.5h4"/></svg>
+          </div>
+          <div>
+            <div class="adm-eyebrow">Pages · Data feed</div>
+            <h1 class="adm-hero-title">JSON Display</h1>
+            <p class="adm-hero-sub">Map any JSON endpoint onto rows of tiles, choose how values are formatted, and preview real responses before saving.</p>
+          </div>
+        </div>
+        <div class="adm-hero-chips">
+          <span class="adm-chip"><i class="dot"></i>Live preview</span><span class="adm-chip">Tiles <b>15</b></span><span class="adm-chip">Row layout</span>
+        </div>
+      </div>
+
   <div class="jd-layout">
   <div class="jd-col-settings">
   <!-- SOURCE -->
-  <div class="card">
+  <div class="card" data-default-expanded="1">
     <div class="card-title"><span class="card-title-label">Source</span></div>
     <div class="toggle-row" style="border-bottom:1px solid rgba(255,255,255,0.06)">
       <span class="toggle-label">Enable JSON Display</span>
@@ -261,7 +279,7 @@
   <div class="jd-col-preview">
     <div class="jd-sticky">
       <!-- PREVIEW -->
-      <div class="card">
+      <div class="card" data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Preview</span></div>
         <div class="field-hint" style="margin-bottom:12px">720x720 layout. Each row splits the height evenly; tiles in a row grow to fill the width. Values recolor by threshold, value map, or true/false state. Fetch JSON to preview with live values.</div>
         <div class="jd-device">

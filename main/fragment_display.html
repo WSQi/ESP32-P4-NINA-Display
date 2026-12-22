@@ -1,5 +1,21 @@
+      <div class="adm-hero" style="--adm-accent:#7aa2f7">
+        <div class="adm-hero-main">
+          <div class="adm-hero-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="M8.5 10.3a5 5 0 0 1 7 0M10.7 12.6a2.2 2.2 0 0 1 2.6 0"/></svg>
+          </div>
+          <div>
+            <div class="adm-eyebrow">Device · Appearance</div>
+            <h1 class="adm-hero-title">Display</h1>
+            <p class="adm-hero-sub">Tune the dashboard theme, widget style, text brightness, panel hardware, and automatic backlight rules.</p>
+          </div>
+        </div>
+        <div class="adm-hero-chips">
+          <span class="adm-chip"><i class="dot"></i>Live apply</span><span class="adm-chip">Themes <b>11</b></span><span class="adm-chip">Styles <b>13</b></span>
+        </div>
+      </div>
 
-      <div class="card">
+
+      <div class="card" data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Appearance <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Appearance</div><p>Controls the look of the dashboard: the color theme, the visual style applied to widget panels, and the brightness of on-screen text. All three apply live as you change them and persist when you save.</p><p>Theme sets the color palette across every page. Widget Style changes only how the dashboard panels are drawn (borders, glass, inset, and similar). Text brightness scales the foreground text color, separate from the backlight in the Hardware card below.</p><p>Example: pick the Red Night theme to preserve dark adaptation at the telescope, then lower Text brightness to 50% if labels are still too bright.</p></div>
         <div class="field">
@@ -48,7 +64,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Hardware <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Hardware</div><p>Physical display controls: screen rotation, backlight level, and automatic screen off. All apply live and persist when you save.</p><p>Screen Rotation reorients the entire UI in 90-degree steps for sideways or upside-down mounting. Backlight sets the panel brightness, separate from the Text brightness control above. Turn off screen when idle blanks the backlight after a period with no touch; the firmware keeps running and the next touch wakes the screen.</p><p>Example: if the device is mounted with the USB port facing up, set Screen Rotation to 180 degrees so the dashboard reads right-side up.</p></div>
         <div class="field" id="panel_size_field" style="display:none">

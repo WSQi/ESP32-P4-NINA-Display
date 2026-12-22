@@ -1,5 +1,21 @@
+      <div class="adm-hero" style="--adm-accent:#b69df5">
+        <div class="adm-hero-main">
+          <div class="adm-hero-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m15.8 8.2-2.2 5.4-5.4 2.2 2.2-5.4 5.4-2.2Z"/></svg>
+          </div>
+          <div>
+            <div class="adm-eyebrow">Device · Navigation</div>
+            <h1 class="adm-hero-title">Behavior</h1>
+            <p class="adm-hero-sub">Decide how pages rotate, return home, respond to taps, and announce notifications from your telescope rigs.</p>
+          </div>
+        </div>
+        <div class="adm-hero-chips">
+          <span class="adm-chip"><i class="dot"></i>Page navigation</span><span class="adm-chip">Auto cycle</span><span class="adm-chip">Notifications</span>
+        </div>
+      </div>
 
-      <div class="card">
+
+      <div class="card" data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Spotify Playback <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Spotify Playback</div><p>When Spotify starts playing on any device using the linked account, the display switches to the Spotify page as its Home Page. When playback stops, it returns to the configured Home Page. Detection runs every 15 seconds while the display is on the Clock or Settings page and no NINA WebSocket is connected, so it stays out of the way of other TLS traffic and idles cheaply. If the Home Assistant dashboard is already on screen with a media player card, playback keeps you there instead of switching: that card shows the same artwork, transport controls and output-device picker.</p><p>If an account is bound to a Home Assistant person in the Spotify tab, the switch only happens while that person is home. If the person leaves, the device switches to another account whose person is home, or pauses Spotify when no eligible account remains. Unbound accounts keep the original always-follow behavior.</p></div>
         <div class="toggle-row">
@@ -11,7 +27,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Page Navigation <span id="pm_summary" style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-muted);font-size:0.7rem"></span> <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Page Navigation</div><p>The display chooses a page automatically. Swipe or tap any time to take over; it returns to its automatic choice after the stay-on-page time. This table shows what appears in each situation.</p><table class="help-scenario"><thead><tr><th>In this situation</th><th>You'll see</th></tr></thead><tbody><tr><td>Always show the Home Page is on</td><td>Your Home Page, always (swipes return after the stay-on-page time)</td></tr><tr><td>You just swiped or tapped</td><td>That page, held briefly</td></tr><tr><td>Auto Cycle is on</td><td>Pages rotate in turn</td></tr><tr><td>One NINA instance online</td><td>That instance's dashboard</td></tr><tr><td>Several instances online</td><td>Your Home instance if it is one of them, otherwise the Summary page</td></tr><tr><td>All instances offline, "Switch when no connections" on</td><td>Your chosen fallback page</td></tr><tr><td>All instances offline, that option off</td><td>Your Home Page</td></tr><tr><td>Quiet, nothing happening</td><td>Your Home Page</td></tr></tbody></table></div>
 

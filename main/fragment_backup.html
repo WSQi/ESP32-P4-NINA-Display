@@ -1,6 +1,23 @@
+      <div class="adm-hero" style="--adm-accent:#ecc45a">
+        <div class="adm-hero-main">
+          <div class="adm-hero-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9M12 8v5M9.7 10.8 12 13l2.3-2.2"/></svg>
+          </div>
+          <div>
+            <div class="adm-eyebrow">Tools · Backup & transfer</div>
+            <h1 class="adm-hero-title">Backup & restore</h1>
+            <p class="adm-hero-sub">Export a configuration snapshot, clone settings from another display, or preview a restore before applying it.</p>
+          </div>
+        </div>
+        <div class="adm-hero-chips">
+          <span class="adm-chip"><i class="dot"></i>JSON export</span><span class="adm-chip">Device-to-device</span><span class="adm-chip">Preview first</span>
+        </div>
+      </div>
+
+      <div class="adm-grid-2">
       <!-- Export Card: every control here is an action or an export option,
            never a device setting, so it is excluded from dirty tracking. -->
-      <div class="card" data-no-dirty>
+      <div class="card" data-no-dirty data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Export Configuration <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Export configuration</div><p>Downloads the device configuration as a JSON file for backup or for cloning settings to another unit. The header shows the configuration version and running firmware version embedded in the file; the restore screen uses these to flag version mismatches.</p><p>Include sensitive data controls whether secrets are written to the file. With it off, the export omits every secret: the weather API key, MQTT username, password, and broker URL, the Spotify Client ID, the Home Assistant token, the JSON source auth header, the hostname, your saved WiFi passwords, and the admin password. Turn it on only for a private full backup that can restore those values.</p><p>Example: leave Include sensitive data off when sharing a configuration as a template, and turn it on only for a private full backup of one device.</p></div>
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;font-size:0.82rem;color:#a1a1aa">
@@ -19,7 +36,7 @@
       </div>
 
       <!-- Import From Another Device Card: transfer parameters only. -->
-      <div class="card" data-no-dirty>
+      <div class="card" data-no-dirty data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Import from another device <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Import from another device</div><p>Copies the configuration straight from another display on your network, without downloading a file first. Enter that device's address and its admin password, then choose whether to bring its secrets across.</p><p>The settings arrive as the same preview you get from a file: nothing changes until you press Restore. The other device's hostname is always left behind, so both displays keep their own name and stay reachable.</p><p>Example: set up one display the way you like it, then point a second one at it to copy the layout and thresholds in one step.</p></div>
         <div class="field">
@@ -44,7 +61,7 @@
       </div>
 
       <!-- Import Card: file picker and restore actions only. -->
-      <div class="card" data-no-dirty>
+      <div class="card adm-span-2" data-no-dirty data-default-expanded="1">
         <div class="card-title"><span class="card-title-label">Restore Configuration <button type="button" class="help-btn" aria-label="About this section" onclick="toggleHelp(event,this)"></button></span></div>
         <div class="help-popover"><div class="help-popover-title">Restore configuration</div><p>Loads a previously exported JSON file and previews the effect before applying it. The metadata header shows the source hostname and MAC, the firmware version the file came from, and the export date. A version warning appears when the backup's configuration version differs from this device.</p><p>The preview lists each setting that would change, plus notices for settings missing from the backup, settings this firmware does not recognize, sensitive values that were excluded from the file, and any validation issues. Nothing is written until you press Restore; Cancel discards the file.</p><p>Example: restoring a file exported without sensitive data leaves the current MQTT password and other secrets in place, shown as excluded in the preview.</p></div>
         <div class="field">
@@ -92,4 +109,5 @@
             <button class="btn btn-primary" id="restoreConfirmBtn" onclick="confirmRestore()" style="flex:1">Restore</button>
           </div>
         </div>
+      </div>
       </div>
