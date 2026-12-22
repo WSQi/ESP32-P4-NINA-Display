@@ -1534,19 +1534,23 @@ static void ha_viz_draw_cb(lv_event_t *e) {
     case 3: {
         draw_gauge_ring(layer, &area, ha_view_fraction(&tw->view), accent, track);
         if (tw->view_valid && tw->view.available) {
-            char vbuf[112];
-            if (tw->view.unit[0]) {
-                snprintf(vbuf, sizeof(vbuf), "%s %s", tw->view.value, tw->view.unit);
-            } else {
-                snprintf(vbuf, sizeof(vbuf), "%s", tw->view.value);
-            }
+            char vbuf[80];
+            snprintf(vbuf, sizeof(vbuf), "%s", tw->view.value);
             int aw = lv_area_get_width(&area);
             int ah = lv_area_get_height(&area);
-            const lv_font_t *gf = (strlen(vbuf) > 6) ? &lv_font_montserrat_18
+            const lv_font_t *gf = (strlen(vbuf) > 5) ? &lv_font_montserrat_16
                                                       : &lv_font_montserrat_20;
             int glh = lv_font_get_line_height(gf);
-            ha_draw_text(layer, area.x1, area.y1 + (ah - glh) / 2, aw, glh, vbuf,
+            int cy = area.y1 + ah / 2;
+            int val_y = tw->view.unit[0] ? cy - glh : cy - glh / 2;
+            ha_draw_text(layer, area.x1, val_y, aw, glh, vbuf,
                          gf, tile_title_color(gb), LV_TEXT_ALIGN_CENTER);
+            if (tw->view.unit[0]) {
+                int ulh = lv_font_get_line_height(&lv_font_montserrat_12);
+                ha_draw_text(layer, area.x1, val_y + glh - 1, aw, ulh,
+                             tw->view.unit, &lv_font_montserrat_12, dim,
+                             LV_TEXT_ALIGN_CENTER);
+            }
         }
         break;
     }
