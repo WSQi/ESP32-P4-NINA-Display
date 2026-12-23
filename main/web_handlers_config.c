@@ -2,6 +2,7 @@
 #include "mqtt_ha.h"
 #include "auto_brightness.h"
 #include "http_fetch.h"                 /* http_fetch_text — /api/config/pull proxy */
+#include "web_async.h"                   /* async offload for the pull proxy */
 #include <string.h>
 #include <strings.h>                    /* strncasecmp */
 #include <time.h>
@@ -2444,6 +2445,66 @@ static esp_err_t pull_send_error(httpd_req_t *req, const char *code, int status)
     return ESP_OK;
 }
 
+typedef struct {
+    char host[128];
+    char url[192];
+    char auth_hdr[64];
+    bool include_sensitive;
+} config_pull_job_ctx_t;
+
+/* Runs the up-to-15 s peer fetch on the web_async PSRAM-stack worker instead of
+ * stalling the single httpd task and every other admin request behind it. The
+ * context (including auth_hdr) is zeroed and freed by web_async on completion. */
+static void config_pull_job(httpd_req_t *req, void *vctx)
+{
+    config_pull_job_ctx_t *ctx = (config_pull_job_ctx_t *)vctx;
+    int status = 0;
+    http_fetch_opts_t opts = {
+        .timeout_ms         = PULL_TIMEOUT_MS,
+        .max_redirects      = 0,   /* a peer device never redirects; refuse to chase one */
+        .max_attempts       = 1,
+        .max_response_bytes = PULL_MAX_RESPONSE,
+        .extra_header       = (ctx->auth_hdr[0] != '\0') ? ctx->auth_hdr : NULL,
+        .status_out         = &status,
+    };
+
+    char *body = NULL;
+    size_t body_len = 0;
+    esp_err_t err = http_fetch_text(ctx->url, &opts, &body, &body_len);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "config pull: %s failed (status=%d, %s)",
+                 ctx->host, status, esp_err_to_name(err));
+        if (status == 0) {
+            pull_send_error(req, "unreachable", 0);
+        } else if (status == 401 || status == 403) {
+            pull_send_error(req, "auth", status);
+        } else {
+            pull_send_error(req, "bad_response", status);
+        }
+        return;
+    }
+
+    /* A 200 is not proof we reached a NINA display: a captive portal or a login
+     * page also answers 200. Require the body to parse and carry the "meta"
+     * object every backup has. */
+    cJSON *probe = cJSON_Parse(body);
+    bool looks_like_backup = (probe != NULL && cJSON_IsObject(cJSON_GetObjectItem(probe, "meta")));
+    if (probe) cJSON_Delete(probe);
+    if (!looks_like_backup) {
+        ESP_LOGW(TAG, "config pull: %s returned a non-backup body", ctx->host);
+        heap_caps_free(body);
+        pull_send_error(req, "bad_response", status);
+        return;
+    }
+
+    ESP_LOGI(TAG, "config pull: %s ok (%u bytes, secrets=%d)",
+             ctx->host, (unsigned)body_len, ctx->include_sensitive ? 1 : 0);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, body, body_len);
+    heap_caps_free(body);
+}
+
 /**
  * @brief POST /api/config/pull  -- fetch another device's backup through this
  *        device and forward it, so one panel can be cloned from another.
@@ -2527,61 +2588,21 @@ esp_err_t config_pull_post_handler(httpd_req_t *req)
     }
     cJSON_Delete(root);   /* password is now only in auth_hdr, a local */
 
-    /* url[192] covers "http://" + host[<=127] + the fixed query string (45). */
-    char url[192];
-    snprintf(url, sizeof(url), "http://%s/api/config/backup?include_sensitive=%d",
-             host, include_sensitive ? 1 : 0);
-
-    int status = 0;
-    http_fetch_opts_t opts = {
-        .timeout_ms         = PULL_TIMEOUT_MS,
-        .max_redirects      = 0,   /* a peer device never redirects; refuse to chase one */
-        .max_attempts       = 1,
-        .max_response_bytes = PULL_MAX_RESPONSE,
-        .extra_header       = (auth_hdr[0] != '\0') ? auth_hdr : NULL,
-        .status_out         = &status,
-    };
-
-    char *body = NULL;
-    size_t body_len = 0;
-    esp_err_t err = http_fetch_text(url, &opts, &body, &body_len);
-
-    /* Scrub the password from the stack copy as soon as the fetch is done. */
+    config_pull_job_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_SPIRAM);
+    if (!ctx) {
+        memset(auth_hdr, 0, sizeof(auth_hdr));
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    strlcpy(ctx->host, host, sizeof(ctx->host));
+    strlcpy(ctx->auth_hdr, auth_hdr, sizeof(ctx->auth_hdr));
     memset(auth_hdr, 0, sizeof(auth_hdr));
-
-    if (err != ESP_OK) {
-        /* status 0 == no HTTP response at all (DNS/connect/timeout). Never log
-         * the password or the header; host and status are safe. */
-        ESP_LOGW(TAG, "config pull: %s failed (status=%d, %s)",
-                 host, status, esp_err_to_name(err));
-        if (status == 0) {
-            return pull_send_error(req, "unreachable", 0);
-        }
-        if (status == 401 || status == 403) {
-            return pull_send_error(req, "auth", status);
-        }
-        return pull_send_error(req, "bad_response", status);
+    snprintf(ctx->url, sizeof(ctx->url),
+             "http://%s/api/config/backup?include_sensitive=%d",
+             host, include_sensitive ? 1 : 0);
+    ctx->include_sensitive = include_sensitive;
+    if (web_async_submit(req, config_pull_job, ctx, sizeof(*ctx)) != ESP_OK) {
+        return web_async_send_busy(req);
     }
-
-    /* A 200 is not proof we reached a NINA display: a captive portal or a login
-     * page also answers 200. Require the body to parse and to carry the "meta"
-     * object every backup has, so the browser is never handed something the
-     * restore endpoint will reject. Parse-and-discard: the raw text is what gets
-     * forwarded, since it is already the exact restore input. */
-    cJSON *probe = cJSON_Parse(body);
-    bool looks_like_backup = (probe != NULL && cJSON_IsObject(cJSON_GetObjectItem(probe, "meta")));
-    if (probe) cJSON_Delete(probe);
-    if (!looks_like_backup) {
-        ESP_LOGW(TAG, "config pull: %s returned a non-backup body", host);
-        heap_caps_free(body);
-        return pull_send_error(req, "bad_response", status);
-    }
-
-    ESP_LOGI(TAG, "config pull: %s ok (%u bytes, secrets=%d)",
-             host, (unsigned)body_len, include_sensitive ? 1 : 0);
-
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, body, body_len);
-    heap_caps_free(body);
     return ESP_OK;
 }

@@ -2195,6 +2195,7 @@
        fragment cannot retry-loop. */
     let _prefetchIdx=0;
     function prefetchNextTab(){
+      if(document.hidden){ setTimeout(prefetchNextTab, 1500); return; }
       while(_prefetchIdx<TAB_ORDER.length && loadedTabs.has(TAB_ORDER[_prefetchIdx])) _prefetchIdx++;
       if(_prefetchIdx>=TAB_ORDER.length) return;
       var name=TAB_ORDER[_prefetchIdx++];
@@ -2340,6 +2341,7 @@
       // Pull fresh device metrics the moment the System tab is opened so the
       // status widgets populate instantly instead of waiting for the next poll.
       if(name==='system' && typeof refreshNavMetrics==='function') refreshNavMetrics();
+      if(name==='display' && typeof window.brInit==='function') window.brInit();
       if(name==='api' && typeof apiInjectHost==='function') apiInjectHost();
       /* Home Page / idle target lists are registry-driven; if the boot-time
          /api/pages fetch lost the race, try again whenever Behavior opens. */
@@ -4728,9 +4730,23 @@
         });
       }
       _prevSnap=data;
+      return data;
     }
-    document.querySelector('.content').addEventListener('input',(e)=>{if(isNonSettingTarget(e))return;markTouched(e);checkDirty();liveApply();});
-    document.querySelector('.content').addEventListener('change',(e)=>{if(isNonSettingTarget(e))return;markTouched(e);checkDirty();liveApply();});
+    /* One form-snapshot collection per edit event: markTouched() already has
+       the freshly collected object, so reuse it for the dirty probe instead of
+       running getConfigData() twice per keystroke. */
+    function handleFormEdit(e){
+      if(isNonSettingTarget(e)) return;
+      var data=markTouched(e);
+      if(data && !_populating && _cfgCache && !_populateFailed){
+        var dirty=_deviceDirty||_pageOrderDirty||pageFragmentsDirty()||
+                  Object.keys(touchedPayload(data)).length>0;
+        $('saveBar').classList.toggle('visible',dirty);
+      }
+      liveApply();
+    }
+    document.querySelector('.content').addEventListener('input',handleFormEdit);
+    document.querySelector('.content').addEventListener('change',handleFormEdit);
 
     /* === Spotify Configuration === */
 
@@ -6813,8 +6829,10 @@
         })
         .then(renderVol);
       loadVersion();
-      refreshNavMetrics();
-      setInterval(refreshNavMetrics, 5000);
+      if(_currentTab==='system') refreshNavMetrics();
+      setInterval(function(){
+        if(!document.hidden && _currentTab==='system') refreshNavMetrics();
+      }, 5000);
       setTimeout(function(){
         if(!window._updateChecked && typeof checkUpdateBadge==='function'){ window._updateChecked=true; checkUpdateBadge(); }
       }, 1500);

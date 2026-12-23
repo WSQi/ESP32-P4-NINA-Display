@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"      /* EXT_RAM_BSS_ATTR: keep poll scratch in PSRAM */
 #include "cJSON.h"
 #include <string.h>
 #include <strings.h>   /* strncasecmp / strcasecmp */
@@ -39,7 +40,10 @@ static const char *TAG = "ha_client";
 #define HA_STATES_BUF_SIZE     1048576
 
 /* HTTP timeout for HA state requests */
-#define HA_HTTP_TIMEOUT_MS     10000
+#define HA_HTTP_TIMEOUT_MS     5000
+/* Hard wall-clock budget for one poll cycle. A failed HA host must not turn
+ * N sequential entity requests into minutes of task time. */
+#define HA_POLL_BUDGET_US      (8LL * 1000000LL)
 
 /* Longest entity_id we store per de-dupe slot. */
 #define HA_ENTITY_ID_LEN       128
@@ -53,7 +57,7 @@ static const char *TAG = "ha_client";
 
 /* Cached parsed layout + its source string -- avoids re-parsing and re-walking
  * the layout on every poll cycle. */
-static ha_dashboard_t s_cached_layout;
+static EXT_RAM_BSS_ATTR ha_dashboard_t s_cached_layout;
 static char          *s_cached_layout_str = NULL;
 static bool           s_cached_layout_ok = false;
 
@@ -120,7 +124,8 @@ static cJSON *fetch_path_core(const char *base_url, const char *token,
                               const char *path, http_fetch_conn_t *conn,
                               int *status_out);
 static cJSON *fetch_entity_core(const char *base_url, const char *token,
-                                const char *entity_id, http_fetch_conn_t *conn);
+                                const char *entity_id, http_fetch_conn_t *conn,
+                                int *status_out);
 static bool   fetch_binary_core(const char *base_url, const char *token,
                                 const char *path, uint8_t **out_buf,
                                 size_t *out_len);
@@ -265,7 +270,7 @@ static int get_layout(const char *json, ha_dashboard_t *out) {
     }
 
     /* ha_dashboard_t is ~7.6 KB; keep the parse scratch off the poll stack. */
-    static ha_dashboard_t parsed;
+    static EXT_RAM_BSS_ATTR ha_dashboard_t parsed;
     char err[96];
     if (ha_dashboard_parse(json, &parsed, err, sizeof(err)) != 0) {
         ESP_LOGW(TAG, "ha_tiles parse failed: %s", err);
@@ -371,7 +376,8 @@ static cJSON *fetch_path_core(const char *base_url, const char *token,
 
 /** Build "api/states/<entity_id>" and fetch it. Status is not reported. */
 static cJSON *fetch_entity_core(const char *base_url, const char *token,
-                                const char *entity_id, http_fetch_conn_t *conn) {
+                                const char *entity_id, http_fetch_conn_t *conn,
+                                int *status_out) {
     if (!entity_id || entity_id[0] == '\0') {
         return NULL;
     }
@@ -381,7 +387,7 @@ static cJSON *fetch_entity_core(const char *base_url, const char *token,
         ESP_LOGW(TAG, "HA entity path truncated: %s", entity_id);
         return NULL;
     }
-    return fetch_path_core(base_url, token, path, conn, NULL);
+    return fetch_path_core(base_url, token, path, conn, status_out);
 }
 
 /**
@@ -537,7 +543,7 @@ static bool fetch_binary_core(const char *base_url, const char *token,
 
 cJSON *ha_client_fetch_entity(const char *base_url, const char *token,
                               const char *entity_id) {
-    return fetch_entity_core(base_url, token, entity_id, NULL);
+    return fetch_entity_core(base_url, token, entity_id, NULL, NULL);
 }
 
 int ha_client_fetch_entity_states(const char *base_url, const char *token,
@@ -690,7 +696,7 @@ void ha_client_poll(const char *base_url, const char *token,
         return;
     }
 
-    static ha_dashboard_t layout;
+    static EXT_RAM_BSS_ATTR ha_dashboard_t layout;
     int count = get_layout(tiles_config_json, &layout);
     if (count > HA_DASH_MAX_TILES) {
         count = HA_DASH_MAX_TILES;
@@ -744,8 +750,8 @@ void ha_client_poll(const char *base_url, const char *token,
     /* Poll-task static scratch: this task also runs TLS handshakes and JPEG
      * fallback decodes, so the entity/history/status buffers stay off its
      * small stack. Only ha_poll_task ever calls ha_client_poll(). */
-    static char   unique_ids[HA_POLL_MAX_ENTITIES][HA_ENTITY_ID_LEN];
-    static cJSON *unique_json[HA_POLL_MAX_ENTITIES];
+    static EXT_RAM_BSS_ATTR char   unique_ids[HA_POLL_MAX_ENTITIES][HA_ENTITY_ID_LEN];
+    static EXT_RAM_BSS_ATTR cJSON *unique_json[HA_POLL_MAX_ENTITIES];
     int    unique_count = 0;
     int    fetched_ok = 0;
     for (int i = 0; i < HA_POLL_MAX_ENTITIES; i++) {
@@ -761,43 +767,68 @@ void ha_client_poll(const char *base_url, const char *token,
         }
     }
 
+    const int64_t poll_start_us = esp_timer_get_time();
+    int consecutive_transport_fail = 0;
     for (int u = 0; u < unique_count; u++) {
-        cJSON *ej = fetch_entity_core(base_url, token, unique_ids[u], s_conn);
+        if (esp_timer_get_time() - poll_start_us > HA_POLL_BUDGET_US) {
+            ESP_LOGW(TAG, "HA poll: entity budget exceeded at %d/%d", u, unique_count);
+            break;
+        }
+        int ent_status = 0;
+        cJSON *ej = fetch_entity_core(base_url, token, unique_ids[u], s_conn, &ent_status);
         unique_json[u] = ej;
-        if (ej) fetched_ok++;
+        if (ej) {
+            fetched_ok++;
+            consecutive_transport_fail = 0;
+        } else if (ent_status == 0 || ent_status == 401 || ent_status == 403) {
+            /* Connection/auth failure would repeat identically for every
+             * remaining entity; stop after two so one poll cannot stall for
+             * N * timeout. */
+            if (++consecutive_transport_fail >= 2) {
+                ESP_LOGW(TAG, "HA poll: transport failure, skipping %d remaining entities",
+                         unique_count - u - 1);
+                break;
+            }
+        }
     }
 
-    /* Rich support polls (history / calendar / status). Throttled; the UI
-     * request flag set by invalidate_config_cache resets the timer. */
+    /* Rich support polls (history / calendar / status). Throttled; skipped if
+     * the entity fetch already showed the host is unreachable. */
     bool support_due = false;
     int64_t now_ms = esp_timer_get_time() / 1000;
-    if (s_last_support_ms == 0 || now_ms - s_last_support_ms >= HA_SUPPORT_POLL_MS) {
+    bool transport_dead = (unique_count > 0 && fetched_ok == 0);
+    if (!transport_dead &&
+        (s_last_support_ms == 0 || now_ms - s_last_support_ms >= HA_SUPPORT_POLL_MS)) {
         support_due = true;
-        s_last_support_ms = now_ms;
     }
-    static float   hist_vals[HA_DASH_MAX_TILES][HA_VIEW_HISTORY_POINTS];
-    static uint8_t hist_count[HA_DASH_MAX_TILES];
-    static bool    hist_binary[HA_DASH_MAX_TILES];
+    bool support_ok = true;
+    static EXT_RAM_BSS_ATTR float   hist_vals[HA_DASH_MAX_TILES][HA_VIEW_HISTORY_POINTS];
+    static EXT_RAM_BSS_ATTR uint8_t hist_count[HA_DASH_MAX_TILES];
+    static EXT_RAM_BSS_ATTR bool    hist_binary[HA_DASH_MAX_TILES];
     memset(hist_count, 0, sizeof(hist_count));
     memset(hist_binary, 0, sizeof(hist_binary));
 
     /* Per-tile calendar/status payloads are parsed after the connection is
      * released, into the same local_views array used for entity projection. */
-    static char *calendar_json[HA_DASH_MAX_TILES];
+    static EXT_RAM_BSS_ATTR char *calendar_json[HA_DASH_MAX_TILES];
     memset(calendar_json, 0, sizeof(calendar_json));
-    static char status_buf[2048];
+    static EXT_RAM_BSS_ATTR char status_buf[2048];
     status_buf[0] = '\0';
     bool status_fetched = false;
 
     if (support_due) {
         /* History for sensor / binary_sensor / energy tiles (one request per
          * unique entity, capped to keep the poll bounded). */
-        static char hist_done[HA_POLL_MAX_ENTITIES][HA_ENTITY_ID_LEN];
+        static EXT_RAM_BSS_ATTR char hist_done[HA_POLL_MAX_ENTITIES][HA_ENTITY_ID_LEN];
         int  hist_done_count = 0;
         int  hist_requests = 0;
         char start_iso[32];
         iso_utc(-24 * 3600, start_iso, sizeof(start_iso));
         for (int i = 0; i < count && hist_requests < 8; i++) {
+            if (esp_timer_get_time() - poll_start_us > HA_POLL_BUDGET_US) {
+                support_ok = false;
+                break;
+            }
             const ha_tile_cfg_t *t = &layout.tiles[i];
             bool want_hist = (t->domain == HA_DOMAIN_SENSOR ||
                               t->domain == HA_DOMAIN_BINARY_SENSOR ||
@@ -818,10 +849,14 @@ void ha_client_poll(const char *base_url, const char *token,
                               start_iso, t->entity_id);
             if (pn <= 0 || pn >= (int)sizeof(path)) continue;
             hist_requests++;
-            cJSON *hj = fetch_path_core(base_url, token, path, s_conn, NULL);
-            if (!hj) hj = fetch_path_core(base_url, token, path, s_conn, NULL);
+            int hstatus = 0;
+            cJSON *hj = fetch_path_core(base_url, token, path, s_conn, &hstatus);
             if (!hj) {
                 ESP_LOGW(TAG, "history fetch failed for %s", t->entity_id);
+                if (hstatus == 0 || hstatus == 401 || hstatus == 403) {
+                    support_ok = false;
+                    break;
+                }
                 continue;
             }
             char *hraw = cJSON_PrintUnformatted(hj);
@@ -848,7 +883,11 @@ void ha_client_poll(const char *base_url, const char *token,
         char cal_start[32], cal_end[32];
         iso_utc(0, cal_start, sizeof(cal_start));
         iso_utc(7 * 24 * 3600, cal_end, sizeof(cal_end));
-        for (int i = 0; i < count && i < HA_DASH_MAX_TILES; i++) {
+        for (int i = 0; i < count && i < HA_DASH_MAX_TILES && support_ok; i++) {
+            if (esp_timer_get_time() - poll_start_us > HA_POLL_BUDGET_US) {
+                support_ok = false;
+                break;
+            }
             const ha_tile_cfg_t *t = &layout.tiles[i];
             if (t->domain != HA_DOMAIN_CALENDAR || !t->entity_id[0]) continue;
             char path[256];
@@ -856,20 +895,31 @@ void ha_client_poll(const char *base_url, const char *token,
                               "api/calendars/%s?start=%s&end=%s",
                               t->entity_id, cal_start, cal_end);
             if (pn <= 0 || pn >= (int)sizeof(path)) continue;
-            cJSON *cj = fetch_path_core(base_url, token, path, s_conn, NULL);
-            if (!cj) cj = fetch_path_core(base_url, token, path, s_conn, NULL);
-            if (!cj) continue;
+            int cstatus = 0;
+            cJSON *cj = fetch_path_core(base_url, token, path, s_conn, &cstatus);
+            if (!cj) {
+                if (cstatus == 0 || cstatus == 401 || cstatus == 403) {
+                    support_ok = false;
+                    break;
+                }
+                continue;
+            }
             calendar_json[i] = cJSON_PrintUnformatted(cj);
             cJSON_Delete(cj);
         }
 
         /* Status: persistent notifications + running timers. */
-        char *st = fetch_template_core(base_url, token, s_conn, HA_STATUS_TEMPLATE);
-        if (st) {
-            snprintf(status_buf, sizeof(status_buf), "%s", st);
-            status_fetched = true;
-            heap_caps_free(st);
+        if (support_ok && esp_timer_get_time() - poll_start_us <= HA_POLL_BUDGET_US) {
+            char *st = fetch_template_core(base_url, token, s_conn, HA_STATUS_TEMPLATE);
+            if (st) {
+                snprintf(status_buf, sizeof(status_buf), "%s", st);
+                status_fetched = true;
+                heap_caps_free(st);
+            }
         }
+        /* Only advance the slow-poll clock when the pass wasn't cut short, so a
+         * failed/over-budget pass retries on the next regular poll. */
+        if (support_ok) s_last_support_ms = now_ms;
     }
 
     /* Local Spotify-capable players for the rich media card's device sheet.
@@ -912,7 +962,7 @@ void ha_client_poll(const char *base_url, const char *token,
         portEXIT_CRITICAL(&s_watch_mux);
 
         if (watch_entity[0] != '\0') {
-            cJSON *ej = fetch_entity_core(base_url, token, watch_entity, s_conn);
+            cJSON *ej = fetch_entity_core(base_url, token, watch_entity, s_conn, NULL);
             float lux = 0.0f;
             bool valid = false;
             if (ej) {
@@ -1264,7 +1314,7 @@ void ha_client_poll_cameras(const char *base_url, const char *token,
         return;
     }
 
-    static ha_dashboard_t layout;
+    static EXT_RAM_BSS_ATTR ha_dashboard_t layout;
     int count = 0;
     if (ha_client_lock(data, 100)) {
         layout = data->layout;
@@ -1339,7 +1389,7 @@ void ha_client_poll_media_art(const char *base_url, const char *token,
         return;
     }
 
-    static ha_dashboard_t layout;
+    static EXT_RAM_BSS_ATTR ha_dashboard_t layout;
     bool available[HA_DASH_MAX_TILES];
     uint32_t keys[HA_DASH_MAX_TILES];
     char *pictures = NULL;

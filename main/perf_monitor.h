@@ -31,7 +31,7 @@ int64_t  perf_timer_stop(perf_timer_t *t);
 
 // Minimum seconds between low-DMA-heap WARN blocks (rate-limit so a sustained
 // low-heap condition does not spam the log).
-#define PERF_DMA_HEAP_WARN_MIN_INTERVAL_S 10
+#define PERF_DMA_HEAP_WARN_MIN_INTERVAL_S 60
 
 typedef struct {
     char       name[16];          // Task name (configMAX_TASK_NAME_LEN)

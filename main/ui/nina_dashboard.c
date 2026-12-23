@@ -118,13 +118,13 @@ static bool ha_avail2(void) { return app_config_get()->ha_enabled && ha_page_get
 
 static const page_ops_t s_ha_page_ops[HA_DASH_MAX_PAGES] = {
     { .create = ha_create0, .destroy = NULL, .get_obj = ha_ops_get_obj0,
-      .show = NULL, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
+      .show = ha_page_show, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
       .is_available = ha_avail0 },
     { .create = ha_create1, .destroy = NULL, .get_obj = ha_ops_get_obj1,
-      .show = NULL, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
+      .show = ha_page_show, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
       .is_available = ha_avail1 },
     { .create = ha_create2, .destroy = NULL, .get_obj = ha_ops_get_obj2,
-      .show = NULL, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
+      .show = ha_page_show, .hide = ha_page_hide, .apply_theme = ha_page_apply_theme,
       .is_available = ha_avail2 },
 };
 

@@ -1196,6 +1196,66 @@
     return "color-mix(in srgb, var(--ha-bento) 84%, " + haAccentFor(t) + " 16%)";
   }
 
+  /* ── incremental tile paint ─────────────────────────────────────────── */
+  /* Typing in the inspector updates only the matching grid/preview nodes
+     instead of destroying and rebuilding every tile DOM node per keystroke. */
+  let _haPreviewPaintTimer = null;
+  function haSchedulePreviewPaint(){
+    clearTimeout(_haPreviewPaintTimer);
+    _haPreviewPaintTimer = setTimeout(() => {
+      _haPreviewPaintTimer = null;
+      haRenderPreview();
+    }, 140);
+  }
+  function haPatchTileDom(t){
+    if (!t) return false;
+    const id = String(t.id);
+    const accent = haAccentFor(t);
+    const label = haLabelFor(t);
+    const glyph = haGlyphFor(t);
+    const value = haValueFor(t);
+    const sub = haSubFor(t);
+    const rule = haRuleFor(t);
+    let found = false;
+
+    document.querySelectorAll(".ha-gtile").forEach(el => {
+      if (el.dataset.id !== id) return;
+      found = true;
+      el.style.background = haCardBg(t);
+      el.style.setProperty("--tile-accent", accent);
+      const chip = el.querySelector(".gt-chip");
+      if (chip) { chip.style.background = accent + "30"; chip.style.color = accent; chip.textContent = glyph; }
+      const name = el.querySelector(".gt-name"); if (name) name.textContent = label;
+      const val = el.querySelector(".gt-value"); if (val) val.textContent = value;
+      const subEl = el.querySelector(".gt-sub"); if (subEl) subEl.textContent = sub;
+    });
+    document.querySelectorAll(".dev-tile").forEach(el => {
+      if (el.dataset.id !== id) return;
+      found = true;
+      el.style.background = haCardBg(t);
+      el.style.borderColor = accent + "55";
+      const chip = el.querySelector(".t-chip");
+      if (chip) { chip.style.background = accent + "33"; chip.style.color = accent; chip.textContent = glyph; }
+      const lbl = el.querySelector(".t-label"); if (lbl) lbl.textContent = label;
+      const val = el.querySelector(".t-value");
+      if (val) {
+        val.textContent = value;
+        val.style.color = (rule && rule.color) ? rule.color : "";
+      }
+      const subEl = el.querySelector(".t-sub"); if (subEl) subEl.textContent = sub;
+    });
+    return found;
+  }
+  function haRefreshTilePaint(t, repaintPreviewNow){
+    if (!haPatchTileDom(t)) {
+      haRenderGrid();
+      haRenderPreview();
+      return;
+    }
+    if (repaintPreviewNow) haRenderPreview();
+    else haSchedulePreviewPaint();
+  }
+
   /* ── editor grid ───────────────────────────────────────────────────── */
   function haRenderGrid(){
     const host = $("ha_editor"); if (!host) return;
@@ -1242,7 +1302,14 @@
       });
 
       el.appendChild(grip); el.appendChild(head); el.appendChild(val); el.appendChild(sub); el.appendChild(size);
-      el.onclick = () => { haSelectedId = t.id; haRenderGrid(); haRenderInspector(); };
+      el.onclick = () => {
+        if (haSelectedId === t.id) return;
+        haSelectedId = t.id;
+        host.querySelectorAll(".ha-gtile").forEach(n => {
+          n.classList.toggle("selected", n.dataset.id === String(t.id));
+        });
+        haRenderInspector();
+      };
       el.ondragstart = (ev) => {
         haDragId = t.id;
         ev.dataTransfer.effectAllowed = "move";
@@ -1515,7 +1582,7 @@
     const entityInput = haTextInput(t.entity_id || "", v => {
       t.entity_id = v.trim();
       updateEntityMeta();
-      haRenderGrid(); haRenderPreview();
+      haRefreshTilePaint(t, false);
     }, { mono: true, list: "ha_entity_list", placeholder: "light.living_room" });
     const entityMeta = document.createElement("div"); entityMeta.className = "ha-entity-meta";
     function updateEntityMeta(){
@@ -1533,7 +1600,7 @@
     ew.appendChild(entityMeta);
     egrid.appendChild(ew);
     egrid.appendChild(haMiniInput("Display label", t.label || "", v => {
-      t.label = v; nameEl.textContent = haLabelFor(t); haRenderGrid(); haRenderPreview();
+      t.label = v; nameEl.textContent = haLabelFor(t); haRefreshTilePaint(t, false);
     }, { placeholder: "Uses entity name when empty" }));
     egrid.appendChild(haFieldWrap("Size", (() => {
       const row = document.createElement("div"); row.className = "ha-seg-row";
@@ -1556,15 +1623,15 @@
       HA_ICONS.filter(Boolean).map(k => [k, (HA_ICON_GLYPH[k] || "•") + "  " + k])
     );
     lgrid.appendChild(haFieldWrap("Icon", haSelectInput(t.icon || "", iconOptions, v => {
-      t.icon = v; haRenderGrid(); haRenderPreview();
+      t.icon = v; haRefreshTilePaint(t, false);
     }), "ha-span2"));
-    lgrid.appendChild(haMiniInput("Unit override", t.unit || "", v => { t.unit = v; haRenderGrid(); haRenderPreview(); }, { placeholder: "Auto" }));
-    lgrid.appendChild(haMiniInput("Attribute", t.attribute || "", v => { t.attribute = v; haRenderGrid(); haRenderPreview(); }, { placeholder: "Optional" }));
+    lgrid.appendChild(haMiniInput("Unit override", t.unit || "", v => { t.unit = v; haRefreshTilePaint(t, false); }, { placeholder: "Auto" }));
+    lgrid.appendChild(haMiniInput("Attribute", t.attribute || "", v => { t.attribute = v; haRefreshTilePaint(t, false); }, { placeholder: "Optional" }));
     lgrid.appendChild(haColorField("Accent color", t.color || "", accent, v => {
-      t.color = v; haMarkDirty(); haRenderGrid(); haRenderPreview();
+      t.color = v; haMarkDirty(); haRefreshTilePaint(t, false);
     }, () => { t.color = ""; }));
     lgrid.appendChild(haColorField("Tile background", t.bg || "", "#1a1d24", v => {
-      t.bg = v; haMarkDirty(); haRenderGrid(); haRenderPreview();
+      t.bg = v; haMarkDirty(); haRefreshTilePaint(t, false);
     }, () => { t.bg = ""; }));
     secLook.appendChild(lgrid);
     host.appendChild(secLook);
@@ -1608,7 +1675,7 @@
       ["", "Auto"], ["value", "Value"], ["bar", "Bar"], ["gauge", "Gauge"], ["graph", "Graph"]
     ], v => { t.display = v; haMarkDirty(); haRenderGrid(); haRenderPreview(); })));
     bgrid.appendChild(haFieldWrap("Decimals", haTextInput(t.decimals != null ? t.decimals : "", v => {
-      t.decimals = v; haRenderGrid(); haRenderPreview();
+      t.decimals = v; haRefreshTilePaint(t, false);
     }, { type: "number", min: 0, max: 3, placeholder: "Auto" })));
     if (t.type === "power_flow" || t.type === "folder") {
       if (!Array.isArray(t.aux)) t.aux = ["", "", ""];
@@ -1623,7 +1690,7 @@
           : (a === 0 ? "Grid entity" : a === 1 ? "Battery entity" : "Home entity");
         const ph = t.type === "folder" ? "light.kitchen" : (a === 0 ? "sensor.grid_power" : a === 1 ? "sensor.battery_power" : "sensor.home_power");
         bgrid.appendChild(haMiniInput(label, t.aux[a] || "", v => {
-          t.aux[a] = v.trim(); haRenderGrid(); haRenderPreview();
+          t.aux[a] = v.trim(); haRefreshTilePaint(t, false);
         }, { mono: true, list: "ha_entity_list", placeholder: ph }));
       }
     }
@@ -1655,13 +1722,13 @@
       rm.onclick = () => { t.rules.splice(ri, 1); haMarkDirty(); haRenderInspector(); haRenderGrid(); haRenderPreview(); };
       rh.appendChild(rt); rh.appendChild(rm);
       const rg = document.createElement("div"); rg.className = "ha-rule-grid";
-      rg.appendChild(haMiniInput("State match", r.state || "", v => { r.state = v; haRenderGrid(); haRenderPreview(); }, { placeholder: "on / off" }));
+      rg.appendChild(haMiniInput("State match", r.state || "", v => { r.state = v; haRefreshTilePaint(t, false); }, { placeholder: "on / off" }));
       rg.appendChild(haFieldWrap("Icon override", haSelectInput(r.icon || "",
         [["", "No icon override"]].concat(
           HA_ICONS.filter(Boolean).map(k => [k, (HA_ICON_GLYPH[k] || "•") + "  " + k])
-        ), v => { r.icon = v; haRenderGrid(); haRenderPreview(); })));
-      rg.appendChild(haMiniInput("Above", r.above != null ? r.above : "", v => { r.above = v; haRenderGrid(); haRenderPreview(); }, { type: "number", placeholder: "value >" }));
-      rg.appendChild(haMiniInput("Below", r.below != null ? r.below : "", v => { r.below = v; haRenderGrid(); haRenderPreview(); }, { type: "number", placeholder: "value <" }));
+        ), v => { r.icon = v; haRefreshTilePaint(t, false); })));
+      rg.appendChild(haMiniInput("Above", r.above != null ? r.above : "", v => { r.above = v; haRefreshTilePaint(t, false); }, { type: "number", placeholder: "value >" }));
+      rg.appendChild(haMiniInput("Below", r.below != null ? r.below : "", v => { r.below = v; haRefreshTilePaint(t, false); }, { type: "number", placeholder: "value <" }));
       const colorWrap = document.createElement("div"); colorWrap.className = "ha-span2";
       const colorLabel = document.createElement("div"); colorLabel.className = "mini-label"; colorLabel.textContent = "Color override";
       const cRow = document.createElement("div"); cRow.className = "ha-color-field";
@@ -1669,7 +1736,7 @@
       const val = document.createElement("span"); val.className = "ha-color-val"; val.textContent = r.color ? String(r.color).toLowerCase() : "No color";
       const clear = document.createElement("button"); clear.type = "button"; clear.className = "ha-mini-btn"; clear.textContent = "Clear";
       clear.disabled = !r.color;
-      sw.oninput = () => { r.color = sw.value; val.textContent = sw.value; haRenderGrid(); haRenderPreview(); };
+      sw.oninput = () => { r.color = sw.value; val.textContent = sw.value; haRefreshTilePaint(t, false); };
       clear.onclick = () => { r.color = ""; haMarkDirty(); haRenderInspector(); haRenderGrid(); haRenderPreview(); };
       cRow.appendChild(sw); cRow.appendChild(val); cRow.appendChild(clear);
       colorWrap.appendChild(colorLabel); colorWrap.appendChild(cRow);
@@ -1808,6 +1875,7 @@
       el.style.gridColumn = (t.x+1) + " / span " + t.w;
       el.style.gridRow = (t.y+1) + " / span " + t.h;
       el.style.background = haCardBg(t);
+      el.dataset.id = t.id;
       const accent = haAccentFor(t);
       el.style.borderColor = accent + "55";
 

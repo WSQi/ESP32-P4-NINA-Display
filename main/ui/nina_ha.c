@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "esp_heap_caps.h"
+#include "esp_attr.h"      /* EXT_RAM_BSS_ATTR: keep large UI state in PSRAM */
 #include "esp_log.h"
 #include "esp_timer.h"
 
@@ -440,9 +441,9 @@ static lv_obj_t *s_head_gear[HA_DASH_MAX_PAGES];
 static int       s_page_count = 1;
 static bool      s_stale = false;
 
-static ha_dashboard_t s_layout;
-static ha_dashboard_t s_parse_scratch;   /* UI-task parse scratch (keeps ~4 KB off the stack) */
-static ha_tile_w_t    s_tiles[HA_DASH_MAX_TILES];
+static EXT_RAM_BSS_ATTR ha_dashboard_t s_layout;
+static EXT_RAM_BSS_ATTR ha_dashboard_t s_parse_scratch;   /* UI-task parse scratch (keeps ~4 KB off the stack) */
+static EXT_RAM_BSS_ATTR ha_tile_w_t    s_tiles[HA_DASH_MAX_TILES];
 static int            s_tile_count = 0;
 
 /* Home-wide status snapshot copied from ha_data_t in ha_page_update. */
@@ -6131,8 +6132,13 @@ void ha_page_play_spotify_local(const char *entity_id, const char *platform) {
     queue_service_media_app(entity_id, type, app_id);
 }
 
+void ha_page_show(void) {
+    if (s_pf_timer) lv_timer_resume(s_pf_timer);
+}
+
 void ha_page_hide(void) {
     popup_close();
+    if (s_pf_timer) lv_timer_pause(s_pf_timer);
 }
 
 bool ha_page_popup_open(void) {

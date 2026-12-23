@@ -2775,6 +2775,7 @@ void nina_spotify_on_show(void)
 
     ESP_LOGI(TAG, "Spotify page shown");
     set_refr_period(REFR_PERIOD_ACTIVE_MS);
+    if (local_timer) lv_timer_resume(local_timer);
 
     /* Warm the local Cast/AirPlay list so the picker opens with rows. */
     ha_page_request_local_media();
@@ -2815,9 +2816,12 @@ void nina_spotify_on_hide(void)
 
     ESP_LOGI(TAG, "Spotify page hidden");
 
-    /* Stop idle timer */
+    /* Stop idle and 1 Hz local-picker housekeeping timers while hidden. */
     if (idle_timer) {
         lv_timer_pause(idle_timer);
+    }
+    if (local_timer) {
+        lv_timer_pause(local_timer);
     }
 
     /* Dismiss the Connect picker if it was open. */

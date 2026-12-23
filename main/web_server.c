@@ -1,6 +1,7 @@
 #include "web_server.h"
 #include "web_server_internal.h"
 #include "web_route_auth.h"
+#include "web_async.h"
 #include "net_trace.h"
 #include <string.h>
 #include <stdio.h>
@@ -341,18 +342,17 @@ static esp_err_t auth_gate_handler(httpd_req_t *req)
 void start_web_server(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    /* 40 KB: the httpd worker runs one-shot outbound fetches INLINE on this
-     * task's stack (json-proxy, ha-probe → ha_client_fetch_entity, allsky
-     * proxy). The httpd baseline alone is ~15 KB here; a plain-HTTP HA probe
-     * fetch pushed the total to ~24.5 KB and overran 24576 (coredump: httpd
-     * worker crashed at the URL snprintf in fetch_entity_core, ~1 KB free,
-     * stack full of the 0xa5 fill pattern). An https source adds a TLS
-     * handshake on top. 40 KB covers an inline fetch (HTTP or TLS) with margin.
-     * The proper long-term fix is to offload these outbound fetches off the
-     * httpd worker onto a dedicated task; until then this stack must stay large. */
-    config.stack_size = 40960;
+    /* Outbound HTTP/TLS work runs on web_async's dedicated PSRAM-stack worker
+     * (see web_async_submit), so this task only parses requests, builds small
+     * JSON responses and streams embedded assets. 24 KB covers the ~15 KB httpd
+     * baseline plus roomy handler stack margin without the old 40 KB TLS
+     * reservation pinning internal SRAM. */
+    config.stack_size = 24576;
     config.max_uri_handlers = 104;
-    config.max_open_sockets = 16;
+    /* Browser + API use at most a handful of keep-alive sockets. 10 covers the
+     * 6 browser connections plus async/API clients while leaving more internal
+     * TCP/socket memory for the esp-hosted SDIO RX pool. */
+    config.max_open_sockets = 10;
     config.lru_purge_enable = true;
     config.keep_alive_enable = true;
     config.keep_alive_idle = 5;
@@ -361,6 +361,10 @@ void start_web_server(void)
     config.enable_so_linger = true;
     config.linger_timeout = 1;
     httpd_handle_t server = NULL;
+
+    /* Must exist before any handler can offload work. Failure only degrades to
+     * 503 on the offloaded endpoints; the synchronous server still starts. */
+    web_async_init();
 
     if (httpd_start(&server, &config) != ESP_OK) {
         ESP_LOGE(TAG, "Error starting server!");

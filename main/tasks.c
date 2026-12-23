@@ -19,6 +19,7 @@
 #include "spotify_client.h"
 #include "spotify_presence.h"
 #include "app_config.h"
+#include "esp_attr.h"      /* EXT_RAM_BSS_ATTR: keep large poll state in PSRAM */
 #include "screen_geom.h"
 #include "mqtt_ha.h"
 #include "auto_brightness.h"
@@ -263,15 +264,15 @@ _Atomic bool clock_page_active   = false;
 _Atomic bool nina_pages_active   = false;
 
 /* AllSky polling state */
-static allsky_data_t allsky_data;
+static EXT_RAM_BSS_ATTR allsky_data_t allsky_data;
 static TaskHandle_t allsky_task_handle = NULL;
 
 /* JSON Display polling state */
-static json_data_t json_data;
+static EXT_RAM_BSS_ATTR json_data_t json_data;
 static TaskHandle_t json_task_handle = NULL;
 
 /* Home Assistant polling state */
-static ha_data_t ha_data;
+static EXT_RAM_BSS_ATTR ha_data_t ha_data;
 static TaskHandle_t ha_task_handle = NULL;
 
 /* Set by ha_poll_burst(): keeps the HA poller running for a short window while
@@ -596,7 +597,7 @@ void instance_poll_task(void *arg) {
                 const char *host_end = strchr(host, ':');
                 if (!host_end) host_end = strchr(host, '/');
                 int host_len = host_end ? (int)(host_end - host) : (int)strlen(host);
-                ESP_LOGI(TAG, "Poll[%d]: %.*s — data received", idx + 1, host_len, host);
+                ESP_LOGD(TAG, "Poll[%d]: %.*s — data received", idx + 1, host_len, host);
             }
         } else {
             if (now_ms - ctx->last_heartbeat_ms >= HEARTBEAT_INTERVAL_MS) {

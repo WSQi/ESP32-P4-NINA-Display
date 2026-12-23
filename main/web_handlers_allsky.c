@@ -1,5 +1,6 @@
 #include "web_server_internal.h"
 #include "http_fetch.h"
+#include "web_async.h"
 #include "esp_heap_caps.h"
 #include <string.h>
 
@@ -29,6 +30,34 @@ esp_err_t allsky_config_get_handler(httpd_req_t *req)
     return send_json_response(req, root);
 }
 
+typedef struct {
+    char url[192];
+} allsky_proxy_job_ctx_t;
+
+static void allsky_proxy_job(httpd_req_t *req, void *vctx)
+{
+    allsky_proxy_job_ctx_t *ctx = (allsky_proxy_job_ctx_t *)vctx;
+    /* One-shot fetch (conn=NULL) on a dedicated PSRAM-stack worker; 3s timeout
+     * bounds a slow/unreachable AllSky host without stalling other admin work. */
+    http_fetch_opts_t opts = {
+        .timeout_ms = 3000,
+        .max_response_bytes = ALLSKY_PROXY_BUF_SIZE,
+    };
+    char *body = NULL;
+    size_t body_len = 0;
+    esp_err_t err = http_fetch_text(ctx->url, &opts, &body, &body_len);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "AllSky proxy: fetch failed for %s (%s)", ctx->url, esp_err_to_name(err));
+        httpd_resp_set_status(req, "502 Bad Gateway");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Failed to reach AllSky API\"}", HTTPD_RESP_USE_STRLEN);
+        return;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, body, body_len);
+    heap_caps_free(body);
+}
+
 /**
  * @brief GET /api/allsky-proxy  -- proxy the AllSky /all endpoint through the ESP32
  *        so that the browser config UI avoids CORS issues.
@@ -55,33 +84,14 @@ esp_err_t allsky_proxy_get_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    /* Build URL: http://<hostname>/all */
-    char url[192];
-    snprintf(url, sizeof(url), "http://%s/all", allsky_hostname);
-
-    /* One-shot fetch (conn=NULL): this runs on an httpd worker task, not a
-     * persistent poll loop, so there is no task-owned keep-alive slot to
-     * reuse here. 3s timeout keeps the httpd worker from blocking on a slow
-     * or unreachable AllSky host; cap matches the previous fixed buffer. */
-    http_fetch_opts_t opts = {
-        .timeout_ms = 3000,
-        .max_response_bytes = ALLSKY_PROXY_BUF_SIZE,
-    };
-    char *body = NULL;
-    size_t body_len = 0;
-    esp_err_t err = http_fetch_text(url, &opts, &body, &body_len);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "AllSky proxy: fetch failed for %s (%s)", url, esp_err_to_name(err));
-        httpd_resp_set_status(req, "502 Bad Gateway");
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_send(req, "{\"error\":\"Failed to reach AllSky API\"}", HTTPD_RESP_USE_STRLEN);
-        return ESP_OK;
+    allsky_proxy_job_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_SPIRAM);
+    if (!ctx) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
     }
-
-    /* Forward the AllSky JSON response to the browser */
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, body, body_len);
-
-    heap_caps_free(body);
+    snprintf(ctx->url, sizeof(ctx->url), "http://%s/all", allsky_hostname);
+    if (web_async_submit(req, allsky_proxy_job, ctx, sizeof(*ctx)) != ESP_OK) {
+        return web_async_send_busy(req);
+    }
     return ESP_OK;
 }

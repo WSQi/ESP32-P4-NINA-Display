@@ -30,7 +30,12 @@
 #include "display_defs.h"         /* LVGL_LOCK_TIMEOUT_MS */
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"          /* bsp_display_lock / bsp_display_unlock */
+#include "web_async.h"    /* offload blocking outbound fetches off httpd */
 #include "esp_heap_caps.h"
+#include "esp_attr.h"      /* EXT_RAM_BSS_ATTR: layout scratch in PSRAM */
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include <string.h>
 #include <strings.h>              /* strncasecmp */
 
@@ -151,7 +156,7 @@ esp_err_t ha_config_post_handler(httpd_req_t *req)
     cJSON *layout_item = cJSON_GetObjectItem(root, "ha_tiles_config");
     if (cJSON_IsString(layout_item) && layout_item->valuestring &&
         layout_item->valuestring[0] != '\0') {
-        static ha_dashboard_t layout;   /* ~7.6 KB: keep off the httpd stack */
+        static EXT_RAM_BSS_ATTR ha_dashboard_t layout;   /* ~7.6 KB: PSRAM, off the httpd stack */
         char err[96];
         if (ha_dashboard_parse(layout_item->valuestring, &layout, err, sizeof(err)) != 0) {
             cJSON_Delete(root);
@@ -275,15 +280,35 @@ static bool ha_resolve_credentials(httpd_req_t *req, char *base, char *token)
     return true;
 }
 
+/* ── /api/ha-probe & /api/ha-test: async offload ───────────────────────
+ *
+ * Both used to run ha_client_fetch_* inline on the single httpd task, blocking
+ * every admin request for up to the 10 s HA timeout and forcing the 40 KB httpd
+ * stack reservation. They now hand a small PSRAM context to web_async, whose
+ * PSRAM-stack worker does the outbound HTTP and sends the response. */
+typedef struct {
+    char base[HA_BASE_BUF];
+    char token[HA_TOKEN_BUF];
+    char entity[160];
+} ha_probe_job_ctx_t;
+
+static void ha_probe_job(httpd_req_t *req, void *vctx)
+{
+    ha_probe_job_ctx_t *ctx = (ha_probe_job_ctx_t *)vctx;
+    cJSON *ent = ha_client_fetch_entity(ctx->base, ctx->token, ctx->entity);
+    if (ent == NULL) {
+        ESP_LOGW(TAG, "HA probe: fetch failed for entity %s", ctx->entity);
+        httpd_resp_set_status(req, "502 Bad Gateway");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Failed to reach Home Assistant\"}", HTTPD_RESP_USE_STRLEN);
+        return;
+    }
+    send_json_response(req, ent);
+}
+
 /**
  * @brief GET /api/ha-probe?entity=<entity_id>  -- fetch one HA entity through
  *        the device and forward the parsed entity JSON.
- *
- * Lets the browser config UI's "Probe" button read a single entity (state +
- * attributes) to build the attribute dropdown, without a CORS problem and
- * without exposing the token to the browser. Base+token come from saved config,
- * overridden by X-HA-BASE / X-HA-TOKEN request headers when present so the
- * probe works before Save (mirrors X-JSON-URL / X-JSON-AUTH in json_proxy).
  */
 esp_err_t ha_probe_get_handler(httpd_req_t *req)
 {
@@ -295,7 +320,6 @@ esp_err_t ha_probe_get_handler(httpd_req_t *req)
         return ESP_FAIL;   /* 500 already sent */
     }
 
-    /* Read the ?entity=<entity_id> query parameter. */
     char entity[160] = {0};
     char qbuf[256] = {0};
     if (httpd_req_get_url_query_str(req, qbuf, sizeof(qbuf)) == ESP_OK) {
@@ -314,34 +338,73 @@ esp_err_t ha_probe_get_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    cJSON *ent = ha_client_fetch_entity(base, token, entity);
-    if (ent == NULL) {
-        ESP_LOGW(TAG, "HA probe: fetch failed for entity %s", entity);
-        httpd_resp_set_status(req, "502 Bad Gateway");
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_send(req, "{\"error\":\"Failed to reach Home Assistant\"}", HTTPD_RESP_USE_STRLEN);
-        return ESP_OK;
+    ha_probe_job_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_SPIRAM);
+    if (!ctx) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    strlcpy(ctx->base, base, sizeof(ctx->base));
+    strlcpy(ctx->token, token, sizeof(ctx->token));
+    strlcpy(ctx->entity, entity, sizeof(ctx->entity));
+    if (web_async_submit(req, ha_probe_job, ctx, sizeof(*ctx)) != ESP_OK) {
+        return web_async_send_busy(req);
+    }
+    return ESP_OK;
+}
+
+typedef struct {
+    char base[HA_BASE_BUF];
+    char token[HA_TOKEN_BUF];
+} ha_test_job_ctx_t;
+
+static void ha_test_job(httpd_req_t *req, void *vctx)
+{
+    ha_test_job_ctx_t *ctx = (ha_test_job_ctx_t *)vctx;
+    cJSON *upstream = NULL;
+    int status = ha_client_fetch_config(ctx->base, ctx->token, &upstream);
+
+    bool ok = false;
+    const char *stage = "not_ha";
+    const char *version = "";
+    const char *location_name = "";
+
+    if (status == 0) {
+        stage = "unreachable";
+    } else if (status == 401 || status == 403) {
+        stage = "auth";
+    } else if (status == 200) {
+        cJSON *v = upstream ? cJSON_GetObjectItem(upstream, "version") : NULL;
+        if (cJSON_IsString(v) && v->valuestring != NULL && v->valuestring[0] != '\0') {
+            ok = true;
+            stage = "ok";
+            version = v->valuestring;
+            cJSON *ln = cJSON_GetObjectItem(upstream, "location_name");
+            if (cJSON_IsString(ln) && ln->valuestring != NULL) {
+                location_name = ln->valuestring;
+            }
+        }
     }
 
-    return send_json_response(req, ent);
+    ESP_LOGI(TAG, "HA test: %s (stage=%s, status=%d)", ctx->base, stage, status);
+
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        if (upstream) cJSON_Delete(upstream);
+        httpd_resp_send_500(req);
+        return;
+    }
+    cJSON_AddBoolToObject(root,   "ok",            ok);
+    cJSON_AddStringToObject(root, "stage",         stage);
+    cJSON_AddNumberToObject(root, "status",        status);
+    cJSON_AddStringToObject(root, "version",       version);
+    cJSON_AddStringToObject(root, "location_name", location_name);
+    if (upstream) cJSON_Delete(upstream);
+    send_json_response(req, root);
 }
 
 /**
  * @brief GET /api/ha-test  -- verify the Home Assistant base URL + token.
- *
- * Fetches GET {base}/api/config (the smallest authenticated HA endpoint that
- * identifies the server) and reports a coarse verdict instead of the raw body,
- * so the config UI can tell the three failure modes apart: host not reachable,
- * token rejected, and reachable-but-not-Home-Assistant. Base+token come from
- * saved config, overridden by X-HA-BASE / X-HA-TOKEN when present, so Test works
- * before Save (same resolution as Probe -- see ha_resolve_credentials).
- *
- * Always answers 200 with the verdict in the body (the one exception is an
- * unconfigured base URL -> 400 {"error":...}, matching ha-probe):
- *   {"ok":bool, "stage":"unreachable"|"auth"|"not_ha"|"ok",
- *    "status":<upstream HTTP status, 0 if none>, "version":"", "location_name":""}
- * version/location_name are populated only when stage=="ok". The token is never
- * echoed, in the response or in a log line.
+ *        Reports {"ok", "stage", "status", "version", "location_name"}.
  */
 esp_err_t ha_test_get_handler(httpd_req_t *req)
 {
@@ -359,55 +422,17 @@ esp_err_t ha_test_get_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    /* status 0 == no response at all (DNS/connect/timeout). */
-    cJSON *upstream = NULL;
-    int status = ha_client_fetch_config(base, token, &upstream);
-
-    bool ok = false;
-    const char *stage = "not_ha";
-    const char *version = "";
-    const char *location_name = "";
-
-    if (status == 0) {
-        stage = "unreachable";
-    } else if (status == 401 || status == 403) {
-        stage = "auth";
-    } else if (status == 200) {
-        /* A real HA /api/config always carries "version". Anything else on 200
-         * (wrong host, captive portal, reverse proxy error page) is not_ha. */
-        cJSON *v = upstream ? cJSON_GetObjectItem(upstream, "version") : NULL;
-        if (cJSON_IsString(v) && v->valuestring != NULL && v->valuestring[0] != '\0') {
-            ok = true;
-            stage = "ok";
-            version = v->valuestring;
-            cJSON *ln = cJSON_GetObjectItem(upstream, "location_name");
-            if (cJSON_IsString(ln) && ln->valuestring != NULL) {
-                location_name = ln->valuestring;
-            }
-        }
-    }
-
-    ESP_LOGI(TAG, "HA test: %s (stage=%s, status=%d)", base, stage, status);
-
-    cJSON *root = cJSON_CreateObject();
-    if (root == NULL) {
-        if (upstream) {
-            cJSON_Delete(upstream);
-        }
+    ha_test_job_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_SPIRAM);
+    if (!ctx) {
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
-    /* AddString copies, so the borrowed pointers into `upstream` are safe here. */
-    cJSON_AddBoolToObject(root,   "ok",            ok);
-    cJSON_AddStringToObject(root, "stage",         stage);
-    cJSON_AddNumberToObject(root, "status",        status);
-    cJSON_AddStringToObject(root, "version",       version);
-    cJSON_AddStringToObject(root, "location_name", location_name);
-    if (upstream) {
-        cJSON_Delete(upstream);
+    strlcpy(ctx->base, base, sizeof(ctx->base));
+    strlcpy(ctx->token, token, sizeof(ctx->token));
+    if (web_async_submit(req, ha_test_job, ctx, sizeof(*ctx)) != ESP_OK) {
+        return web_async_send_busy(req);
     }
-
-    return send_json_response(req, root);
+    return ESP_OK;
 }
 
 /* Raw entity-id domain prefix (text before the first dot). Kept independent of
@@ -450,69 +475,144 @@ static bool ha_entity_domain_allowed(const char *entity_id, const char *domains_
     return false;
 }
 
-/**
- * @brief GET /api/ha-entities -- the entity list for the dashboard builder.
+/* ── /api/ha-entities: async fetch + short-lived compact cache ─────────
  *
- * Fetches GET {base}/api/states through the device (so the token never reaches
- * the browser) and returns a compact array:
- *   {"entities":[{"entity_id","name","domain","state"}, ...],
- *    "total":N,"truncated":bool}
- * Optional ?domains=person,device_tracker,binary_sensor filters before the cap,
- * so large installs can still retrieve every presence-relevant entity. Honours
- * X-HA-BASE / X-HA-TOKEN like Probe/Test so the builder can load the list before
- * Save. Capped so a huge install cannot exhaust memory.
- */
-esp_err_t ha_entities_get_handler(httpd_req_t *req)
+ * Fetching /api/states is 100s of KB and parsing it allocates a large cJSON
+ * tree. Keep the compact response for a short TTL so repeated builder/presence
+ * loads do not re-hit Home Assistant, and run misses on the web_async worker
+ * so the httpd task stays responsive. Cache keys hash base+token+domain filter
+ * so changing credentials naturally misses the old entry. */
+#define HA_ENT_CACHE_SLOTS     2
+#define HA_ENT_CACHE_TTL_US    (45LL * 1000000LL)
+
+typedef struct {
+    uint64_t key;
+    int64_t  ts_us;
+    char    *body;
+    size_t   len;
+} ha_ent_cache_slot_t;
+
+static ha_ent_cache_slot_t s_ent_cache[HA_ENT_CACHE_SLOTS];
+static SemaphoreHandle_t   s_ent_cache_mux = NULL;
+
+static uint64_t ha_ent_cache_key(const char *base, const char *token, const char *domains)
 {
-    REQUIRE_AUTH(req);
-
-    char base[HA_BASE_BUF];
-    char token[HA_TOKEN_BUF];
-    if (!ha_resolve_credentials(req, base, token)) {
-        return ESP_FAIL;   /* 500 already sent */
+    uint64_t h = 1469598103934665603ULL;
+    const char *parts[3] = { base ? base : "", token ? token : "", domains ? domains : "" };
+    for (int p = 0; p < 3; p++) {
+        for (const unsigned char *s = (const unsigned char *)parts[p]; *s; s++) {
+            h ^= (uint64_t)*s;
+            h *= 1099511628211ULL;
+        }
+        h ^= 0xffu;
+        h *= 1099511628211ULL;
     }
-    if (base[0] == '\0') {
-        httpd_resp_set_status(req, "400 Bad Request");
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_send(req, "{\"error\":\"Home Assistant base URL not configured\"}", HTTPD_RESP_USE_STRLEN);
-        return ESP_OK;
-    }
+    return h ? h : 1;
+}
 
-    char qbuf[160] = {0};
-    char domain_filter[128] = {0};
-    if (httpd_req_get_url_query_str(req, qbuf, sizeof(qbuf)) == ESP_OK) {
-        if (httpd_query_key_value(qbuf, "domains", domain_filter,
-                                  sizeof(domain_filter)) != ESP_OK) {
-            domain_filter[0] = '\0';
+static void ha_ent_cache_ensure_mux(void)
+{
+    if (!s_ent_cache_mux) {
+        s_ent_cache_mux = xSemaphoreCreateMutex();
+    }
+}
+
+static char *ha_ent_cache_get(uint64_t key, size_t *out_len)
+{
+    if (!out_len) return NULL;
+    *out_len = 0;
+    ha_ent_cache_ensure_mux();
+    if (!s_ent_cache_mux) return NULL;
+
+    char *copy = NULL;
+    size_t len = 0;
+    int64_t now = esp_timer_get_time();
+    if (xSemaphoreTake(s_ent_cache_mux, pdMS_TO_TICKS(50)) != pdTRUE) return NULL;
+    for (int i = 0; i < HA_ENT_CACHE_SLOTS; i++) {
+        ha_ent_cache_slot_t *sl = &s_ent_cache[i];
+        if (sl->body && sl->key == key) {
+            if (now - sl->ts_us <= HA_ENT_CACHE_TTL_US) {
+                copy = heap_caps_malloc(sl->len ? sl->len : 1, MALLOC_CAP_SPIRAM);
+                if (copy) {
+                    memcpy(copy, sl->body, sl->len);
+                    len = sl->len;
+                }
+            } else {
+                heap_caps_free(sl->body);
+                sl->body = NULL;
+                sl->len = 0;
+                sl->key = 0;
+            }
+            break;
         }
     }
-    bool filtered = domain_filter[0] != '\0';
+    xSemaphoreGive(s_ent_cache_mux);
+    if (copy) *out_len = len;
+    return copy;
+}
 
-    cJSON *states = ha_client_fetch_states(base, token);
+static void ha_ent_cache_put(uint64_t key, const char *body, size_t len)
+{
+    if (!body || len == 0) return;
+    ha_ent_cache_ensure_mux();
+    if (!s_ent_cache_mux) return;
+    char *copy = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    if (!copy) return;
+    memcpy(copy, body, len);
+
+    int target = 0;
+    int64_t oldest = INT64_MAX;
+    if (xSemaphoreTake(s_ent_cache_mux, pdMS_TO_TICKS(100)) == pdTRUE) {
+        for (int i = 0; i < HA_ENT_CACHE_SLOTS; i++) {
+            if (!s_ent_cache[i].body) { target = i; oldest = -1; break; }
+            if (s_ent_cache[i].key == key) { target = i; oldest = -1; break; }
+            if (s_ent_cache[i].ts_us < oldest) { oldest = s_ent_cache[i].ts_us; target = i; }
+        }
+        if (s_ent_cache[target].body) heap_caps_free(s_ent_cache[target].body);
+        s_ent_cache[target].key = key;
+        s_ent_cache[target].ts_us = esp_timer_get_time();
+        s_ent_cache[target].body = copy;
+        s_ent_cache[target].len = len;
+        copy = NULL;
+        xSemaphoreGive(s_ent_cache_mux);
+    }
+    if (copy) heap_caps_free(copy);
+}
+
+typedef struct {
+    char     base[HA_BASE_BUF];
+    char     token[HA_TOKEN_BUF];
+    char     domains[128];
+    uint64_t cache_key;
+} ha_entities_job_ctx_t;
+
+static void ha_entities_job(httpd_req_t *req, void *vctx)
+{
+    ha_entities_job_ctx_t *ctx = (ha_entities_job_ctx_t *)vctx;
+    bool filtered = ctx->domains[0] != '\0';
+
+    cJSON *states = ha_client_fetch_states(ctx->base, ctx->token);
     if (!states) {
         httpd_resp_set_status(req, "502 Bad Gateway");
         httpd_resp_set_type(req, "application/json");
         httpd_resp_send(req, "{\"error\":\"Could not read entities from Home Assistant\"}", HTTPD_RESP_USE_STRLEN);
-        return ESP_OK;
+        return;
     }
 
     cJSON *root = cJSON_CreateObject();
     if (!root) {
         cJSON_Delete(states);
         httpd_resp_send_500(req);
-        return ESP_FAIL;
+        return;
     }
     cJSON *arr = cJSON_AddArrayToObject(root, "entities");
     if (!arr) {
         cJSON_Delete(states);
         cJSON_Delete(root);
         httpd_resp_send_500(req);
-        return ESP_FAIL;
+        return;
     }
 
-    /* A domain-filtered presence/picker request gets a higher cap because the
-     * filtered set is much smaller and must not silently drop binary sensors
-     * or people behind unrelated dashboard entities. */
     const int max_entities = filtered ? 1500 : 600;
     int n = 0;
     int total = 0;
@@ -524,7 +624,7 @@ esp_err_t ha_entities_get_handler(httpd_req_t *req)
         if (!cJSON_IsString(eid) || !eid->valuestring || !strchr(eid->valuestring, '.')) {
             continue;
         }
-        if (!ha_entity_domain_allowed(eid->valuestring, domain_filter)) continue;
+        if (!ha_entity_domain_allowed(eid->valuestring, ctx->domains)) continue;
         total++;
         if (n >= max_entities) {
             truncated = true;
@@ -556,7 +656,72 @@ esp_err_t ha_entities_get_handler(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "total", total);
     cJSON_AddBoolToObject(root, "truncated", truncated);
 
-    return send_json_response(req, root);
+    char *out = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!out) {
+        httpd_resp_send_500(req);
+        return;
+    }
+    size_t out_len = strlen(out);
+    ha_ent_cache_put(ctx->cache_key, out, out_len);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, out, out_len);
+    cJSON_free(out);
+}
+
+/**
+ * @brief GET /api/ha-entities -- compact entity list for the dashboard builder
+ *        and presence pickers. Served from a short-lived cache when fresh;
+ *        misses are fetched off the httpd worker.
+ */
+esp_err_t ha_entities_get_handler(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+
+    char base[HA_BASE_BUF];
+    char token[HA_TOKEN_BUF];
+    if (!ha_resolve_credentials(req, base, token)) {
+        return ESP_FAIL;   /* 500 already sent */
+    }
+    if (base[0] == '\0') {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Home Assistant base URL not configured\"}", HTTPD_RESP_USE_STRLEN);
+        return ESP_OK;
+    }
+
+    char domain_filter[128] = {0};
+    char qbuf[160] = {0};
+    if (httpd_req_get_url_query_str(req, qbuf, sizeof(qbuf)) == ESP_OK) {
+        if (httpd_query_key_value(qbuf, "domains", domain_filter,
+                                  sizeof(domain_filter)) != ESP_OK) {
+            domain_filter[0] = '\0';
+        }
+    }
+
+    uint64_t key = ha_ent_cache_key(base, token, domain_filter);
+    size_t cached_len = 0;
+    char *cached = ha_ent_cache_get(key, &cached_len);
+    if (cached) {
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, cached, cached_len);
+        heap_caps_free(cached);
+        return ESP_OK;
+    }
+
+    ha_entities_job_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_SPIRAM);
+    if (!ctx) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    strlcpy(ctx->base, base, sizeof(ctx->base));
+    strlcpy(ctx->token, token, sizeof(ctx->token));
+    strlcpy(ctx->domains, domain_filter, sizeof(ctx->domains));
+    ctx->cache_key = key;
+    if (web_async_submit(req, ha_entities_job, ctx, sizeof(*ctx)) != ESP_OK) {
+        return web_async_send_busy(req);
+    }
+    return ESP_OK;
 }
 
 /* ── GET/POST /api/ha-pages — sub-page count + default page ────────────

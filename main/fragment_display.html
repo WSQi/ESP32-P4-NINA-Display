@@ -480,8 +480,11 @@
             .catch(function(){ brEntitiesLoaded = false; });
         }
 
+        var brInited = false;
         function brInit(){
           if (!$("br_rules")) return;
+          if (brInited) { brStatusRefresh(); return; }
+          brInited = true;
           brLoad();
           var sensorEl = $("br_sensor");
           if (sensorEl) {
@@ -507,6 +510,8 @@
         window.brResume = brResume;
         window.brDefaultSlider = brDefaultSlider;
 
-        brInit();
+        /* Expose only; config_ui's populateTab_display calls this when the
+           Display tab is first opened, so background prefetch does no fetch. */
+        window.brInit = brInit;
       })();
       </script>

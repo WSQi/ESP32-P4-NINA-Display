@@ -181,7 +181,7 @@ void perf_monitor_init(uint32_t report_interval_s)
 // ── CPU utilization capture ─────────────────────────────────────────
 
 // Previous snapshot for delta computation
-static TaskStatus_t s_prev_tasks[CPU_MAX_TRACKED_TASKS];
+static EXT_RAM_BSS_ATTR TaskStatus_t s_prev_tasks[CPU_MAX_TRACKED_TASKS];
 static uint32_t     s_prev_total_runtime = 0;
 static uint8_t      s_prev_task_count = 0;
 static bool         s_cpu_first_sample = true;
@@ -402,7 +402,7 @@ void perf_monitor_get_core_loads(float *core0, float *core1, float *total)
 
     // Static rather than on the httpd worker stack (single-caller assumption
     // above makes this safe, same as the other statics here).
-    static TaskStatus_t tasks[CPU_MAX_TRACKED_TASKS];
+    static EXT_RAM_BSS_ATTR TaskStatus_t tasks[CPU_MAX_TRACKED_TASKS];
     UBaseType_t count = uxTaskGetNumberOfTasks();
     if (count > CPU_MAX_TRACKED_TASKS) count = CPU_MAX_TRACKED_TASKS;
 

@@ -121,6 +121,7 @@ void ha_page_request_local_media(void);
 void ha_page_play_spotify_local(const char *entity_id, const char *platform);
 
 /** Close any open tile/status popup (called when the HA page is hidden). */
+void ha_page_show(void);
 void ha_page_hide(void);
 
 /** True when an HA popup (tile detail or Status card) is currently open. */

@@ -543,7 +543,7 @@ void nina_client_poll(const char *base_url, nina_client_t *data, nina_poll_state
     // so there is no struct race to worry about. The connection state machine below
     // adds hysteresis on top of this per-poll value.
 
-    ESP_LOGI(TAG, "=== Polling NINA data (%s: %s) ===",
+    ESP_LOGD(TAG, "=== Polling NINA data (%s: %s) ===",
              state->bundle_not_available ? "tiered" : "bundled",
              state->bundle_not_available ? "equipment/*/info" : "equipment/info");
 
@@ -770,11 +770,11 @@ void nina_client_poll(const char *base_url, nina_client_t *data, nina_poll_state
 
     http_poll_ctx_set(NULL);
 
-    ESP_LOGI(TAG, "=== Poll Summary ===");
-    ESP_LOGI(TAG, "Connected: %d, Profile: %s", data->connected, data->profile_name);
-    ESP_LOGI(TAG, "Target: %s, Filter: %s", data->target_name, data->current_filter);
-    ESP_LOGI(TAG, "Exposure: %.1fs (%.1f/%.1f)", data->exposure_total, data->exposure_current, data->exposure_total);
-    ESP_LOGI(TAG, "Guiding: %.2f\", HFR: %.2f, Stars: %d", data->guider.rms_total, data->hfr, data->stars);
+    ESP_LOGD(TAG, "=== Poll Summary ===");
+    ESP_LOGD(TAG, "Connected: %d, Profile: %s", data->connected, data->profile_name);
+    ESP_LOGD(TAG, "Target: %s, Filter: %s", data->target_name, data->current_filter);
+    ESP_LOGD(TAG, "Exposure: %.1fs (%.1f/%.1f)", data->exposure_total, data->exposure_current, data->exposure_total);
+    ESP_LOGD(TAG, "Guiding: %.2f\", HFR: %.2f, Stars: %d", data->guider.rms_total, data->hfr, data->stars);
 }
 
 void nina_client_poll_heartbeat(const char *base_url, nina_client_t *data, int instance) {

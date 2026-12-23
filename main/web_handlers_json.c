@@ -17,6 +17,7 @@
 
 #include "web_server_internal.h"
 #include "http_fetch.h"
+#include "web_async.h"
 #include "json_client.h"          /* json_client_invalidate_config_cache */
 #include "ui/nina_json.h"         /* json_page_refresh_config */
 #include "ui/nina_dashboard.h"    /* nina_dashboard_set_json_enabled */
@@ -211,6 +212,43 @@ esp_err_t json_config_post_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* Async worker context/job for /api/json-proxy: the outbound fetch (possibly
+ * HTTPS/mbedTLS) used to run inline on the single httpd task. */
+typedef struct {
+    char url[256];
+    char auth_header[256];
+} json_proxy_job_ctx_t;
+
+static void json_proxy_job(httpd_req_t *req, void *vctx)
+{
+    json_proxy_job_ctx_t *ctx = (json_proxy_job_ctx_t *)vctx;
+    bool https = (strncmp(ctx->url, "https://", 8) == 0);
+    http_fetch_opts_t opts = {
+        .timeout_ms         = 3000,
+        .use_tls_bundle     = https,
+        .max_redirects      = 3,
+        .max_response_bytes = JSON_PROXY_BUF_SIZE,
+        /* Forward the configured auth header verbatim (any "Name: value" line,
+         * not just Authorization: Bearer). http_fetch splits at the first ':'. */
+        .extra_header       = (ctx->auth_header[0] != '\0') ? ctx->auth_header : NULL,
+    };
+
+    char *body = NULL;
+    size_t body_len = 0;
+    esp_err_t err = http_fetch_text(ctx->url, &opts, &body, &body_len);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "JSON proxy: fetch failed for %s (%s)", ctx->url, esp_err_to_name(err));
+        httpd_resp_set_status(req, "502 Bad Gateway");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Failed to reach JSON source\"}", HTTPD_RESP_USE_STRLEN);
+        return;
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, body, body_len);
+    heap_caps_free(body);
+}
+
 /**
  * @brief GET /api/json-proxy  -- fetch the configured JSON URL through the
  *        device (with the configured auth header) and forward the raw body.
@@ -268,31 +306,15 @@ esp_err_t json_proxy_get_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    bool https = (strncmp(url, "https://", 8) == 0);
-    http_fetch_opts_t opts = {
-        .timeout_ms         = 3000,
-        .use_tls_bundle     = https,
-        .max_redirects      = 3,
-        .max_response_bytes = JSON_PROXY_BUF_SIZE,
-        /* Forward the configured auth header verbatim (any "Name: value" line,
-         * not just Authorization: Bearer). http_fetch splits at the first ':'. */
-        .extra_header       = (auth_header[0] != '\0') ? auth_header : NULL,
-    };
-
-    char *body = NULL;
-    size_t body_len = 0;
-    esp_err_t err = http_fetch_text(url, &opts, &body, &body_len);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "JSON proxy: fetch failed for %s (%s)", url, esp_err_to_name(err));
-        httpd_resp_set_status(req, "502 Bad Gateway");
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_send(req, "{\"error\":\"Failed to reach JSON source\"}", HTTPD_RESP_USE_STRLEN);
-        return ESP_OK;
+    json_proxy_job_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_SPIRAM);
+    if (!ctx) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
     }
-
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, body, body_len);
-
-    heap_caps_free(body);
+    strlcpy(ctx->url, url, sizeof(ctx->url));
+    strlcpy(ctx->auth_header, auth_header, sizeof(ctx->auth_header));
+    if (web_async_submit(req, json_proxy_job, ctx, sizeof(*ctx)) != ESP_OK) {
+        return web_async_send_busy(req);
+    }
     return ESP_OK;
 }

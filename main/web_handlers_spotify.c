@@ -1,4 +1,5 @@
 #include "web_server_internal.h"
+#include "web_async.h"
 #include "spotify_auth.h"
 #include "spotify_client.h"
 #include "spotify_presence.h"
@@ -162,6 +163,28 @@ esp_err_t spotify_callback_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+typedef struct {
+    char code[1024];
+    char verifier[512];
+    char redirect[512];
+} spotify_token_job_ctx_t;
+
+static void spotify_token_job(httpd_req_t *req, void *vctx)
+{
+    spotify_token_job_ctx_t *ctx = (spotify_token_job_ctx_t *)vctx;
+    esp_err_t err = spotify_auth_exchange_code(ctx->code, ctx->verifier, ctx->redirect);
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) {
+        /* A newly linked slot may now be presence-gated; reload bindings and
+         * let the poll task reconcile immediately. */
+        spotify_presence_reset();
+        spotify_kick_poll();
+        httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
+    } else {
+        httpd_resp_send(req, "{\"success\":false,\"error\":\"Token exchange failed\"}", HTTPD_RESP_USE_STRLEN);
+    }
+}
+
 /**
  * @brief POST /api/spotify/token-exchange — receives {code, code_verifier, redirect_uri},
  *        exchanges for tokens via spotify_auth_exchange_code().
@@ -183,22 +206,26 @@ esp_err_t spotify_token_exchange_post_handler(httpd_req_t *req)
         return send_400(req, "Missing required fields: code, code_verifier, redirect_uri");
     }
 
-    esp_err_t err = spotify_auth_exchange_code(
-        code_item->valuestring,
-        verifier_item->valuestring,
-        redirect_item->valuestring
-    );
+    if (strlen(code_item->valuestring) >= sizeof(((spotify_token_job_ctx_t *)0)->code) ||
+        strlen(verifier_item->valuestring) >= sizeof(((spotify_token_job_ctx_t *)0)->verifier) ||
+        strlen(redirect_item->valuestring) >= sizeof(((spotify_token_job_ctx_t *)0)->redirect)) {
+        cJSON_Delete(root);
+        return send_400(req, "Token exchange field too long");
+    }
+
+    spotify_token_job_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_SPIRAM);
+    if (!ctx) {
+        cJSON_Delete(root);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    strlcpy(ctx->code, code_item->valuestring, sizeof(ctx->code));
+    strlcpy(ctx->verifier, verifier_item->valuestring, sizeof(ctx->verifier));
+    strlcpy(ctx->redirect, redirect_item->valuestring, sizeof(ctx->redirect));
     cJSON_Delete(root);
 
-    httpd_resp_set_type(req, "application/json");
-    if (err == ESP_OK) {
-        /* A newly linked slot may now be presence-gated; reload bindings and
-         * let the poll task reconcile immediately. */
-        spotify_presence_reset();
-        spotify_kick_poll();
-        httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
-    } else {
-        httpd_resp_send(req, "{\"success\":false,\"error\":\"Token exchange failed\"}", HTTPD_RESP_USE_STRLEN);
+    if (web_async_submit(req, spotify_token_job, ctx, sizeof(*ctx)) != ESP_OK) {
+        return web_async_send_busy(req);
     }
     return ESP_OK;
 }
@@ -251,6 +278,46 @@ esp_err_t spotify_status_get_handler(httpd_req_t *req)
     return send_json_response(req, root);
 }
 
+static void spotify_devices_job(httpd_req_t *req, void *unused)
+{
+    (void)unused;
+    if (!spotify_presence_account_active()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Spotify account is paused by presence\"}",
+                        HTTPD_RESP_USE_STRLEN);
+        return;
+    }
+    char *json = NULL;
+    size_t len = 0;
+    if (spotify_client_get_devices_json(&json, &len) != ESP_OK || !json) {
+        httpd_resp_set_status(req, "502 Bad Gateway");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"error\":\"Could not list Spotify devices\"}", HTTPD_RESP_USE_STRLEN);
+        return;
+    }
+
+    /* Wrap the device array with the currently selected target so the picker
+     * can show it without a second request. */
+    cJSON *dev_root = cJSON_Parse(json);
+    heap_caps_free(json);
+    cJSON *wrap = cJSON_CreateObject();
+    if (!wrap) {
+        if (dev_root) cJSON_Delete(dev_root);
+        httpd_resp_send_500(req);
+        return;
+    }
+    char target[64];
+    spotify_client_get_target_device(target, sizeof(target));
+    cJSON_AddStringToObject(wrap, "target_device", target);
+    if (dev_root) {
+        cJSON_AddItemToObject(wrap, "devices", dev_root);
+    } else {
+        cJSON_AddArrayToObject(wrap, "devices");
+    }
+    send_json_response(req, wrap);
+}
+
 /**
  * @brief GET /api/spotify/devices — proxy GET /me/player/devices for the picker.
  */
@@ -264,34 +331,10 @@ esp_err_t spotify_devices_get_handler(httpd_req_t *req)
                         HTTPD_RESP_USE_STRLEN);
         return ESP_OK;
     }
-    char *json = NULL;
-    size_t len = 0;
-    if (spotify_client_get_devices_json(&json, &len) != ESP_OK || !json) {
-        httpd_resp_set_status(req, "502 Bad Gateway");
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_send(req, "{\"error\":\"Could not list Spotify devices\"}", HTTPD_RESP_USE_STRLEN);
-        return ESP_OK;
+    if (web_async_submit(req, spotify_devices_job, NULL, 0) != ESP_OK) {
+        return web_async_send_busy(req);
     }
-
-    /* Wrap the device array with the currently selected target so the picker
-     * can show it without a second request. */
-    cJSON *dev_root = cJSON_Parse(json);
-    heap_caps_free(json);
-    cJSON *wrap = cJSON_CreateObject();
-    if (!wrap) {
-        if (dev_root) cJSON_Delete(dev_root);
-        httpd_resp_send_500(req);
-        return ESP_FAIL;
-    }
-    char target[64];
-    spotify_client_get_target_device(target, sizeof(target));
-    cJSON_AddStringToObject(wrap, "target_device", target);
-    if (dev_root) {
-        cJSON_AddItemToObject(wrap, "devices", dev_root);
-    } else {
-        cJSON_AddArrayToObject(wrap, "devices");
-    }
-    return send_json_response(req, wrap);
+    return ESP_OK;
 }
 
 /**
@@ -566,6 +609,34 @@ esp_err_t spotify_presence_refresh_post_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+typedef struct {
+    char action[16];
+} spotify_control_job_ctx_t;
+
+static void spotify_control_job(httpd_req_t *req, void *vctx)
+{
+    spotify_control_job_ctx_t *ctx = (spotify_control_job_ctx_t *)vctx;
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (!spotify_presence_account_active()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_send(req, "{\"success\":false,\"error\":\"Spotify account is paused by presence\"}",
+                        HTTPD_RESP_USE_STRLEN);
+        return;
+    }
+    if (strcmp(ctx->action, "play") == 0) err = spotify_client_play();
+    else if (strcmp(ctx->action, "pause") == 0) err = spotify_client_pause();
+    else if (strcmp(ctx->action, "next") == 0) err = spotify_client_next();
+    else if (strcmp(ctx->action, "previous") == 0) err = spotify_client_previous();
+
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) {
+        httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
+    } else {
+        httpd_resp_send(req, "{\"success\":false,\"error\":\"Spotify API call failed\"}", HTTPD_RESP_USE_STRLEN);
+    }
+}
+
 /**
  * @brief POST /api/spotify/control — accepts {action: "play"/"pause"/"next"/"previous"},
  *        calls the corresponding spotify_client function.
@@ -592,8 +663,6 @@ esp_err_t spotify_control_post_handler(httpd_req_t *req)
     }
 
     const char *action = action_item->valuestring;
-    esp_err_t err = ESP_ERR_INVALID_ARG;
-
     if (!spotify_presence_account_active()) {
         cJSON_Delete(root);
         httpd_resp_set_status(req, "409 Conflict");
@@ -602,27 +671,21 @@ esp_err_t spotify_control_post_handler(httpd_req_t *req)
                         HTTPD_RESP_USE_STRLEN);
         return ESP_OK;
     }
-
-    if (strcmp(action, "play") == 0) {
-        err = spotify_client_play();
-    } else if (strcmp(action, "pause") == 0) {
-        err = spotify_client_pause();
-    } else if (strcmp(action, "next") == 0) {
-        err = spotify_client_next();
-    } else if (strcmp(action, "previous") == 0) {
-        err = spotify_client_previous();
-    } else {
+    if (strcmp(action, "play") != 0 && strcmp(action, "pause") != 0 &&
+        strcmp(action, "next") != 0 && strcmp(action, "previous") != 0) {
         cJSON_Delete(root);
         return send_400(req, "Invalid action. Use: play, pause, next, previous");
     }
-
+    spotify_control_job_ctx_t *ctx = heap_caps_calloc(1, sizeof(*ctx), MALLOC_CAP_SPIRAM);
+    if (!ctx) {
+        cJSON_Delete(root);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    strlcpy(ctx->action, action, sizeof(ctx->action));
     cJSON_Delete(root);
-
-    httpd_resp_set_type(req, "application/json");
-    if (err == ESP_OK) {
-        httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
-    } else {
-        httpd_resp_send(req, "{\"success\":false,\"error\":\"Spotify API call failed\"}", HTTPD_RESP_USE_STRLEN);
+    if (web_async_submit(req, spotify_control_job, ctx, sizeof(*ctx)) != ESP_OK) {
+        return web_async_send_busy(req);
     }
     return ESP_OK;
 }
