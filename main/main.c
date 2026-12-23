@@ -932,7 +932,8 @@ void app_main(void)
 
     start_web_server();
 
-    /* Pre-allocate JPEG encoder DMA channel before display init claims DMA resources */
+    /* Initialize the JPEG encoder engine before display init claims DMA
+     * resources. Screenshot buffers are allocated lazily on first capture. */
     screenshot_encoder_init();
 
     bool setup_mode = (app_config_get()->wifi_networks[0].ssid[0] == '\0');
