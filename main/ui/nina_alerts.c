@@ -22,6 +22,7 @@
 #include "audio_alert.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "bsp/esp-bsp.h"      /* lvgl_port_lock/unlock */
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include <string.h>
@@ -156,7 +157,13 @@ static void alert_tick_cb(lv_timer_t *timer) {
         ESP_LOGD(TAG, "Flashing: type=%d instance=%d value=%.2f",
                  local.type, local.instance, local.value);
         do_flash();
+        return;
     }
+
+    /* Nothing queued and no flash animation running: park this timer until
+     * nina_alert_trigger() wakes it. Avoids a 10 Hz LVGL timer wakeup during
+     * normal idle operation. */
+    lv_timer_pause(timer);
 }
 
 /* ── Public API ─────────────────────────────────────────────────────── */
@@ -199,8 +206,9 @@ void nina_alerts_init(lv_obj_t *screen) {
     s_q_count = 0;
     portEXIT_CRITICAL(&s_alert_lock);
 
-    /* Drain timer: 100 ms interval */
+    /* Drain timer: 100 ms interval, parked until an alert is queued */
     s_alert_timer = lv_timer_create(alert_tick_cb, 100, NULL);
+    if (s_alert_timer) lv_timer_pause(s_alert_timer);
 
     ESP_LOGI(TAG, "Alert system initialized");
 }
@@ -234,6 +242,15 @@ void nina_alert_trigger(alert_type_t type, int instance, float value) {
 
     ESP_LOGI(TAG, "Alert queued: type=%d instance=%d value=%.2f%s",
              type, instance, value, dropped ? " (DROPPED, queue full)" : "");
+
+    /* The drain timer is paused while idle; wake it for this queued flash.
+     * The display lock serialises with the timer callback (which runs under
+     * the same lock on the LVGL task) and with screen sleep/resume. */
+    if (s_alert_timer && lvgl_port_lock(0)) {
+        lv_timer_resume(s_alert_timer);
+        lv_timer_ready(s_alert_timer);
+        lvgl_port_unlock();
+    }
 }
 
 /* ── Breach engine ──────────────────────────────────────────────────── */

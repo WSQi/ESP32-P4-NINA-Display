@@ -28,8 +28,12 @@ RTC_DATA_ATTR static uint32_t s_last_crash_reason  = 0;  /* esp_reset_reason_t *
 
 esp_err_t power_mgmt_init(void)
 {
+    /* Match the build's boot CPU frequency (360 on pre-rev3 P4, 400 on rev3).
+     * Hardcoding 360 broke esp_pm_configure on rev3 because its clock table only
+     * offers 400/200/100 MHz; CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ is already the
+     * Kconfig-selected, silicon-appropriate max for this build. */
     esp_pm_config_t pm_config = {
-        .max_freq_mhz = 360,
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
         .min_freq_mhz = 40,
         .light_sleep_enable = false,
     };

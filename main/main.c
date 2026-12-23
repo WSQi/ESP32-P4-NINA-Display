@@ -653,7 +653,7 @@ static void event_handler(void *arg, esp_event_base_t event_base,
              * two tasks take the LVGL lock and touch lv_scr_act(). */
             if (bsp_display_started()) {
                 xTaskCreatePinnedToCore(input_task, "input_task", 6144, NULL, 5, NULL, 0);
-                xTaskCreatePinnedToCore(data_update_task, "data_task", 12288, NULL, 4, &data_task_handle, 1);
+                xTaskCreatePinnedToCore(data_update_task, "data_task", 12288, NULL, 3, &data_task_handle, 1);
             }
             if (app_config_get()->spotify_enabled) {
                 spotify_ensure_task_running();
@@ -957,6 +957,10 @@ void app_main(void)
             }
         };
         cfg.lvgl_port_cfg.task_stack = 10240; /* Default 7168 is too tight for settings page */
+        /* Keep UI/touch/animations responsive: pin LVGL to core 1 and let it
+         * preempt the UI-coordinator data task (priority 3) on that core. */
+        cfg.lvgl_port_cfg.task_priority = 6;
+        cfg.lvgl_port_cfg.task_affinity = 1;
         (void)bsp_display_start_with_config(&cfg);
         bsp_display_backlight_on();
         auto_brightness_init();
@@ -1226,13 +1230,13 @@ void app_main(void)
             StackType_t *data_stack = heap_caps_malloc(12288 * sizeof(StackType_t), MALLOC_CAP_SPIRAM);
             StaticTask_t *data_tcb  = heap_caps_calloc(1, sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             if (data_stack && data_tcb) {
-                data_task_handle = xTaskCreateStaticPinnedToCore(data_update_task, "data_task", 12288, NULL, 4,
+                data_task_handle = xTaskCreateStaticPinnedToCore(data_update_task, "data_task", 12288, NULL, 3,
                                                                  data_stack, data_tcb, 1);
             } else {
                 ESP_LOGE(TAG, "Failed to alloc data_task stack from PSRAM, falling back");
                 if (data_stack) heap_caps_free(data_stack);
                 if (data_tcb) heap_caps_free(data_tcb);
-                xTaskCreatePinnedToCore(data_update_task, "data_task", 12288, NULL, 4, &data_task_handle, 1);
+                xTaskCreatePinnedToCore(data_update_task, "data_task", 12288, NULL, 3, &data_task_handle, 1);
             }
         }
 

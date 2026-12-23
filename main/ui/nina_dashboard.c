@@ -311,7 +311,7 @@ static lv_obj_t *main_cont = NULL;
 #define SWIPE_PREVIEW_OUT_MS    150
 #define SWIPE_PREVIEW_RISE_PX   26
 /* Force prompt frames while the dock animates (the project default cadence). */
-#define SWIPE_PREVIEW_REFR_PERIOD_MS 25
+#define SWIPE_PREVIEW_REFR_PERIOD_MS 16
 
 typedef struct {
     page_ref_t ref;
@@ -2468,6 +2468,9 @@ static lv_coord_t screen_press_x = -1;
 static void screen_press_cb(lv_event_t *e) {
     LV_UNUSED(e);
     screen_touch_wake = true;
+    /* LVGL is stopped during screen sleep; wake the data task NOW so the
+     * backlight/LVGL resume does not wait for its multi-second sleep cycle. */
+    if (data_task_handle) xTaskNotifyGive(data_task_handle);
     lv_indev_t *indev = lv_indev_active();
     if (indev) {
         lv_point_t p;
@@ -2574,7 +2577,7 @@ static void gesture_event_cb(lv_event_t *e) {
      * (nav_grace_s) protects this page from lower-priority sources until the
      * next resolve(). */
     /* Use the fade-out/fade-in transition (effect 1) for user swipes. The
-     * previous instant cut read as a glitch; the 500 ms cross-fade is cheap
+     * previous instant cut read as a glitch; the 180 ms cross-fade is cheap
      * because only the two page roots are invalidated, and the idle refresh
      * throttle resumes as soon as it lands. */
     nina_dashboard_show_page_user(new_page);
@@ -3205,7 +3208,7 @@ void nina_dashboard_rebuild_slot(int instance) {
             lv_anim_set_exec_cb(&a, fade_anim_cb);
             lv_anim_set_var(&a, pages[instance].page);
             lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
-            lv_anim_set_duration(&a, 300);
+            lv_anim_set_duration(&a, 180);
             lv_anim_start(&a);
         } else {
             lv_obj_add_flag(pages[instance].page, LV_OBJ_FLAG_HIDDEN);
@@ -3630,7 +3633,7 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
             goto instant;
         }
         /* Cross-fade: show the new page transparent UNDER the old one and fade
-         * both together over 300 ms. The old sequential fade-out-then-in took
+         * both together over 180 ms. The old sequential fade-out-then-in took
          * up to 1 s, delayed first paint and left a blank frame between the two;
          * this finishes in one duration and never blanks the screen. */
         slide_old_page_idx = active_page;
@@ -3646,7 +3649,7 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
         lv_anim_set_exec_cb(&a_old, fade_anim_cb);
         lv_anim_set_var(&a_old, old_obj);
         lv_anim_set_values(&a_old, LV_OPA_COVER, LV_OPA_TRANSP);
-        lv_anim_set_duration(&a_old, 300);
+        lv_anim_set_duration(&a_old, 180);
         lv_anim_start(&a_old);
 
         lv_anim_t a_in;
@@ -3654,7 +3657,7 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
         lv_anim_set_exec_cb(&a_in, fade_anim_cb);
         lv_anim_set_var(&a_in, new_obj);
         lv_anim_set_values(&a_in, LV_OPA_TRANSP, LV_OPA_COVER);
-        lv_anim_set_duration(&a_in, 300);
+        lv_anim_set_duration(&a_in, 180);
         lv_anim_set_ready_cb(&a_in, slide_new_ready_cb);
         lv_anim_start(&a_in);
     } else if ((effect == 2 || effect == 3) && old_obj) {
@@ -3685,7 +3688,7 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
         lv_anim_set_var(&a_old, old_obj);
         lv_anim_set_exec_cb(&a_old, slide_x_anim_cb);
         lv_anim_set_values(&a_old, 0, old_end_x);
-        lv_anim_set_duration(&a_old, 500);
+        lv_anim_set_duration(&a_old, 300);
         lv_anim_set_path_cb(&a_old, lv_anim_path_ease_in_out);
         lv_anim_start(&a_old);
 
@@ -3695,7 +3698,7 @@ void nina_dashboard_show_page_animated(int page_index, int instance_count, int e
         lv_anim_set_var(&a_new, new_obj);
         lv_anim_set_exec_cb(&a_new, slide_x_anim_cb);
         lv_anim_set_values(&a_new, new_start_x, 0);
-        lv_anim_set_duration(&a_new, 500);
+        lv_anim_set_duration(&a_new, 300);
         lv_anim_set_path_cb(&a_new, lv_anim_path_ease_in_out);
         lv_anim_set_ready_cb(&a_new, slide_new_ready_cb);
         lv_anim_start(&a_new);

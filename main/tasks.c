@@ -350,6 +350,7 @@ void input_task(void *arg) {
         /* Check if screen is asleep — wake it */
         if (screen_asleep) {
             screen_touch_wake = true;
+            if (data_task_handle) xTaskNotifyGive(data_task_handle);
             ESP_LOGI(TAG, "Button: waking screen");
             /* Wait for button release */
             while (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {

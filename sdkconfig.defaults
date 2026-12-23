@@ -41,9 +41,10 @@ CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 # (main/lv_mem_psram.c) to keep the internal/DMA SRAM pool free for the esp-hosted
 # WiFi RX path. Do not switch back to CLIB/BUILTIN without removing that file's hooks.
 CONFIG_LV_USE_CUSTOM_MALLOC=y
+CONFIG_LV_OBJ_STYLE_CACHE=y
 CONFIG_LV_USE_CLIB_STRING=y
 CONFIG_LV_USE_CLIB_SPRINTF=y
-CONFIG_LV_DEF_REFR_PERIOD=25
+CONFIG_LV_DEF_REFR_PERIOD=16
 CONFIG_LV_OS_FREERTOS=y
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
 # Radius masks kept between draws. The sky scene uses many radii per frame

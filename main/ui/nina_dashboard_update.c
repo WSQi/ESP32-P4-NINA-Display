@@ -315,7 +315,7 @@ void nina_dashboard_update_status(int instance, int rssi, bool nina_connected, b
 }
 
 /* ── Smooth RMS / HFR value animation ─────────────────────────────── */
-#define VALUE_ANIM_MS  500
+#define VALUE_ANIM_MS  250
 
 static void arcsec_anim_exec(void *obj, int32_t v) {
     lv_label_set_text_fmt((lv_obj_t *)obj, "%.2f\"", v / 100.0f);

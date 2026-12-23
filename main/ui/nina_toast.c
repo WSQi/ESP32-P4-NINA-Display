@@ -17,6 +17,7 @@
 #include "esp_attr.h"     /* EXT_RAM_BSS_ATTR */
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "bsp/esp-bsp.h"      /* lvgl_port_lock/unlock */
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include <string.h>
@@ -632,6 +633,12 @@ static void tick_cb(lv_timer_t *timer) {
         snprintf(buf, sizeof(buf), "%ds", remaining_s);
         lv_label_set_text(ts->lbl_age, buf);
     }
+
+    /* 6. Park the tick timer when there are no visible or backlogged toasts.
+     * toast_enqueue() wakes it under the display lock when new work arrives. */
+    if (active_count() == 0 && s_bl_count == 0) {
+        lv_timer_pause(timer);
+    }
 }
 
 /* ── Create a single toast bar widget (hidden initially) ────────────── */
@@ -723,8 +730,9 @@ void nina_toast_init(lv_obj_t *screen) {
     s_bl_tail = 0;
     s_bl_count = 0;
 
-    /* Tick timer: 200 ms interval, runs in LVGL context */
+    /* Tick timer: 200 ms interval, runs in LVGL context; parked while idle */
     s_tick_timer = lv_timer_create(tick_cb, TICK_INTERVAL_MS, NULL);
+    if (s_tick_timer) lv_timer_pause(s_tick_timer);
 
     ESP_LOGI(TAG, "Toast system initialized (pool=%d, backlog=%d)", TOAST_POOL_SIZE, BACKLOG_SIZE);
 }
@@ -758,6 +766,14 @@ static void toast_enqueue(toast_severity_t sev, const char *msg, uint32_t lifeti
     s_pending[slot].lifetime_ms = lifetime_ms;
     s_pending[slot].valid = true;
     portEXIT_CRITICAL(&s_pending_lock);
+
+    /* The tick timer is paused while idle; wake it for this toast. The display
+     * lock serialises with tick_cb() (LVGL task) and screen sleep/resume. */
+    if (s_tick_timer && lvgl_port_lock(0)) {
+        lv_timer_resume(s_tick_timer);
+        lv_timer_ready(s_tick_timer);
+        lvgl_port_unlock();
+    }
 }
 
 void nina_toast_show(toast_severity_t sev, const char *msg) {

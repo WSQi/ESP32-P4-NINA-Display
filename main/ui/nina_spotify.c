@@ -121,11 +121,11 @@ static void spotify_fonts_init(void)
 #define VOL_KNOB_PAD        7         /* 18 px knob = track + 2 * pad */
 #define VOL_HIT_PAD         11        /* 40 px touch target around the knob */
 #define VOL_SYNC_HOLD_MS    4000      /* Keep a local edit until Spotify confirms */
-/* Normal ~30fps refresh whenever Spotify is shown. Never throttle the display
- * refresh timer while idle: LVGL's refresh timer is one-shot and already sleeps
- * when nothing invalidates, so a multi-second period only stalls later swipes,
- * overlays and animations (for example the swipe preview dock). */
-#define REFR_PERIOD_ACTIVE_MS 33
+/* Match the global 60fps refresh period (CONFIG_LV_DEF_REFR_PERIOD=16) while
+ * Spotify is shown; on hide restore the same default so leaving the page never
+ * leaves the whole UI at a slower cadence. LVGL sleeps when nothing is dirty. */
+#define REFR_PERIOD_ACTIVE_MS 16
+#define REFR_PERIOD_DEFAULT_MS CONFIG_LV_DEF_REFR_PERIOD
 
 /* ── Static widget pointers ──────────────────────────────────────────── */
 
@@ -2827,8 +2827,8 @@ void nina_spotify_on_hide(void)
     /* Dismiss the Connect picker if it was open. */
     device_picker_close();
 
-    /* Restore normal refresh rate when leaving Spotify page */
-    set_refr_period(REFR_PERIOD_ACTIVE_MS);
+    /* Restore the shared refresh period when leaving Spotify page */
+    set_refr_period(REFR_PERIOD_DEFAULT_MS);
 }
 
 void nina_spotify_refresh_layout(void)
