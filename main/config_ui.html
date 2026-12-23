@@ -1478,7 +1478,7 @@
       setTimeout(function(){
         fetchPageRegistry().then(function(){
           if(!_pageRegistry.length){ retryPageRegistry(attempts-1); return; }
-          if(_cfgCache && loadedTabs.has('behavior') && POPULATE_TAB_FNS.behavior){
+          if(_cfgCache && _populatedTabs.has('behavior') && POPULATE_TAB_FNS.behavior){
             /* populateTab_behavior is async: adopt only once it has settled, or
                the baseline captures the pre-await defaults. Not adopted when it
                rejects. The pills only exist now, so the baseline's
@@ -2087,7 +2087,13 @@
        separate boot-time special case is needed for the default tab. */
     const TAB_ORDER=['nodes','json','ha','clock','spotify','octoprint','display','behavior','system','logs','backup','api'];
     const LAZY_TABS=new Set(TAB_ORDER);
+    /* loadedTabs = fragment markup injected + scripts active. _populatedTabs =
+       that fragment has also had its values filled from _cfgCache. Prefetch
+       injects markup only; loading a tab's hidden form defaults into the data
+       model before populate would make getConfigData() collect phantom edits. */
     const loadedTabs=new Set(TAB_ORDER.filter(n=>!LAZY_TABS.has(n)));
+    const _populatedTabs=new Set();
+    const _populateInFlight={};
 
     /* Serializes fragment fetches onto one chain so tabs never load in
        parallel -- each GET /ui/fragment reuses the browser's kept-alive
@@ -2116,42 +2122,37 @@
     async function loadTabFragment(name){
       var panel=$('tab-'+name);
       if(!panel) return;
+      var ac=null, abortTimer=null;
       try{
-        var resp=await fetch('/ui/fragment?tab='+encodeURIComponent(name));
+        /* Bound a wedged connection instead of leaving the whole tab queue
+           (and the "Loading..." placeholder) hanging forever. 8 s is far
+           longer than a healthy fragment fetch (<100 ms) and short enough
+           that the user sees a retry prompt promptly. */
+        if(typeof AbortController==='function'){
+          ac=new AbortController();
+          abortTimer=setTimeout(function(){ try{ ac.abort(); }catch(e){} }, 8000);
+        }
+        var fetchOpts=ac?{signal:ac.signal}:undefined;
+        var resp=await fetch('/ui/fragment?tab='+encodeURIComponent(name), fetchOpts);
         if(!resp.ok) throw new Error('HTTP '+resp.status);
-        panel.innerHTML=await resp.text();
+        var html=await resp.text();
+        if(abortTimer){ clearTimeout(abortTimer); abortTimer=null; }
+        panel.innerHTML=html;
         loadedTabs.add(name);
         /* innerHTML never executes <script> nodes, so fragments that ship
-           their own behavior (json, ha) need theirs re-created by hand --
-           see activateFragmentScripts. Runs before the populate hook below. */
+           their own behavior (json, ha) need theirs re-created by hand. */
         activateFragmentScripts(panel);
         /* Re-scan only the newly-injected subtree for collapsible cards --
            re-scanning the whole document here would re-attach a second click
            listener to every already-loaded tab's cards. */
         if(typeof initCollapsibleCards==='function') initCollapsibleCards(panel);
-        if(_cfgCache && POPULATE_TAB_FNS[name]){
-          try{
-            /* AWAIT: populateTab_behavior is async (it awaits the page registry
-               before setting any value), so calling it and adopting on the next
-               line would snapshot the fragment's raw HTML defaults -- zeroed
-               masks, active_page_override -1, an all-0xFF auto_rotate_order2 --
-               as this tab's baseline, i.e. exactly the permanent stale diff this
-               work exists to remove. await also covers the sync populators
-               (await on a non-promise is a no-op) and routes an async rejection
-               into the same catch as a sync throw. */
-            await POPULATE_TAB_FNS[name](_cfgCache);
-            /* Populated after the baseline was taken: adopt this tab's values so
-               its untouched keys never ride a Save (see baselineAdoptTab). Skipped
-               on failure -- a half-populated tab's DOM is not a baseline. */
-            baselineAdoptTab(name);
-          }
-          catch(e){
-            console.error('populateTab_'+name+' failed',e);
-            _populateFailed=true;
-            cfgOverlay('error');
-          }
-        }
+        /* Deliberately NO populate here: prefetch injects every fragment in
+           the background, and populating a hidden tab fires its data/API
+           requests (HA entities, JSON config, version info) even if the user
+           never opens it. switchTab() populates the active tab after this
+           resolves; populateConfig() does the same after a config reload. */
       }catch(e){
+        if(abortTimer){ clearTimeout(abortTimer); abortTimer=null; }
         console.error('Failed to load tab fragment: '+name,e);
         /* Leave the tab out of loadedTabs so the next attempt refetches; give
            the user an explicit retry instead of a stuck "Loading..." panel. */
@@ -2174,7 +2175,11 @@
        retried by the next click. */
     const _queuedTabs=new Set();
     function ensureTabLoaded(name){
-      if(loadedTabs.has(name)||_queuedTabs.has(name)) return _fragInFlight;
+      /* A loaded fragment is ready immediately even while the prefetch chain
+         is still fetching some other tab -- waiting on _fragInFlight here made
+         clicks on already-cached tabs ride behind the prefetch queue. */
+      if(loadedTabs.has(name)) return Promise.resolve();
+      if(_queuedTabs.has(name)) return _fragInFlight;
       _queuedTabs.add(name);
       _fragInFlight=_fragInFlight.then(()=>loadTabFragment(name));
       return _fragInFlight;
@@ -2193,7 +2198,7 @@
       while(_prefetchIdx<TAB_ORDER.length && loadedTabs.has(TAB_ORDER[_prefetchIdx])) _prefetchIdx++;
       if(_prefetchIdx>=TAB_ORDER.length) return;
       var name=TAB_ORDER[_prefetchIdx++];
-      ensureTabLoaded(name).then(function(){ setTimeout(prefetchNextTab,300); });
+      ensureTabLoaded(name).then(function(){ setTimeout(prefetchNextTab,400); });
     }
     function startTabPrefetch(){
       if(typeof requestIdleCallback==='function') requestIdleCallback(prefetchNextTab,{timeout:2000});
@@ -2316,8 +2321,13 @@
       highlightGroup(name);
       try{localStorage.setItem('nina_tab',name);}catch(e){}
       await ensureTabLoaded(name);
-      /* User moved on while this fragment loaded: skip activation hooks; the
-         current tab's own switchTab() call owns them now. */
+      /* User moved on while this fragment loaded: skip populate + activation
+         hooks; the current tab's own switchTab() call owns them now. Populating
+         only the still-current tab avoids a burst of API calls when quickly
+         clicking through several unvisited tabs. */
+      if(_currentTab!==name) return;
+      if(!loadedTabs.has(name)) return;
+      await populateTabIfReady(name);
       if(_currentTab!==name) return;
       if(name==='logs'){
         /* Re-enter the currently selected source; refreshes it and (for device)
@@ -3010,7 +3020,7 @@
     function getConfigData(){
       var data=_cfgCache?structuredClone(_cfgCache):{};
       TAB_ORDER.forEach(function(name){
-        if(loadedTabs.has(name)) COLLECT_TAB_FNS[name](data);
+        if(loadedTabs.has(name) && _populatedTabs.has(name)) COLLECT_TAB_FNS[name](data);
       });
       return data;
     }
@@ -3513,6 +3523,33 @@
       api: populateTab_api
     };
 
+    /* Fill one injected fragment from the cached config, once. Shared by tab
+       activation and by populateConfig()'s per-tab loop; the in-flight map
+       stops two callers from populating the same DOM concurrently. */
+    function runPopulateTab(name, data, adopt){
+      if(!POPULATE_TAB_FNS[name]) return Promise.resolve();
+      if(!data) return Promise.resolve();
+      if(_populateInFlight[name]) return _populateInFlight[name];
+      var p=Promise.resolve().then(function(){
+        return POPULATE_TAB_FNS[name](data);
+      }).then(function(){
+        _populatedTabs.add(name);
+        if(adopt) baselineAdoptTab(name);
+      }).catch(function(e){
+        console.error('populateTab_'+name+' failed',e);
+        _populateFailed=true;
+        cfgOverlay('error');
+      });
+      _populateInFlight[name]=p;
+      p.then(function(){ if(_populateInFlight[name]===p) delete _populateInFlight[name]; });
+      return p;
+    }
+    function populateTabIfReady(name){
+      if(_populatedTabs.has(name) || !loadedTabs.has(name)) return Promise.resolve();
+      if(!_cfgCache || !POPULATE_TAB_FNS[name]) return Promise.resolve();
+      return runPopulateTab(name, _cfgCache, true);
+    }
+
     async function populateConfig(data){
       _populating=true;
       /* Async ordering: load the page registry FIRST so the Home Page pills and
@@ -3539,14 +3576,7 @@
       var pending=[];
       TAB_ORDER.forEach(function(name){
         if(!loadedTabs.has(name)) return;
-        try{ pending.push(Promise.resolve(POPULATE_TAB_FNS[name](data)).catch(function(e){
-          console.error('populateTab_'+name+' failed',e);
-          _populateFailed=true;
-        })); }
-        catch(e){
-          console.error('populateTab_'+name+' failed',e);
-          _populateFailed=true;
-        }
+        pending.push(runPopulateTab(name, data, false));
       });
       await Promise.all(pending);
       if(_populateFailed){ cfgOverlay('error'); }
@@ -4940,9 +4970,10 @@
         });
         host.appendChild(row);
       });
-      if(d.ha_configured && !_spotifyHaLoaded && !_spotifyHaLoading && !_spotifyHaError){
-        spotifyLoadHaEntities(false);
-      }
+      /* Entity names are loaded explicitly (Load HA entities button or
+         focusing the entity box). Auto-fetching here runs /api/ha-entities
+         on the device's single httpd worker and can stall every admin tab
+         for the 10 s HA timeout while the Spotify page is merely open. */
       spotifyUpdateEntityStatus();
     }
     var _spotifyAccountsTimer=null;
@@ -5262,7 +5293,7 @@
       if($('spotifyPresenceCard')) $('spotifyPresenceCard').style.display=on?'block':'none';
       if($('spotifyPlayerCard')) $('spotifyPlayerCard').style.display=on?'block':'none';
       pgSetRowsAvail(6,on); /* Spotify page rows in all three lists */
-      if(on){ updateSpotifyStatus(); spotifyRefreshAccounts(); if(!_spotifyHaLoaded && !_spotifyHaLoading && !_spotifyHaError) spotifyLoadHaEntities(false); }
+      if(on){ updateSpotifyStatus(); spotifyRefreshAccounts(); }
     }
 
     /* Spotify OAuth callback is now handled via popup polling in spotifyLogin() —

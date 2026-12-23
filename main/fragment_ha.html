@@ -2001,7 +2001,11 @@
         haSyncAll();
         haLoaded = true;
         haStored = JSON.stringify(haPayload(false));
-        if ((d.ha_base_url || "").trim()) haLoadEntities(false);
+        /* Do not auto-fetch /api/ha-entities here. That request runs an
+           outbound HA fetch inline on the device's single httpd worker, so
+           opening (or background-prefetching) this tab stalled every other
+           admin page until the HA request timed out. The Load entities button
+           still loads the list explicitly when the user needs it. */
       })
       .catch(e => {
         console.error("Load Home Assistant config failed", e);
