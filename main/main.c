@@ -64,6 +64,7 @@
 #include "ui/nina_setup_hint.h"
 #include "ui/nina_nav_arbiter.h"
 #include "ui/nina_image_page.h"
+#include "ui/nina_clock.h"
 #include "ui/themes.h"
 #include "image_red_remap.h"
 #include "board_profile.h"
@@ -78,6 +79,14 @@ extern const uint8_t logo_jpg_start[] asm("_binary_logo_jpg_start");
 extern const uint8_t logo_jpg_end[]   asm("_binary_logo_jpg_end");
 
 static const char *TAG = "main";
+
+/** Wake the clock face as soon as SNTP sets the system time, so a cold boot
+ *  does not sit on the placeholder 12:00 reading until the next minute tick. */
+static void sntp_sync_notification_cb(struct timeval *tv) {
+    (void)tv;
+    ESP_LOGI(TAG, "SNTP time synchronized");
+    clock_page_request_update();
+}
 
 /*
  * ── PPA hardware rotation for DPI avoid-tearing mode ───────────────
@@ -673,6 +682,7 @@ static void event_handler(void *arg, esp_event_base_t event_base,
             esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
             const char *ntp = app_config_get()->ntp_server;
             esp_sntp_setservername(0, (ntp[0] != '\0') ? ntp : "pool.ntp.org");
+            esp_sntp_set_time_sync_notification_cb(sntp_sync_notification_cb);
             esp_sntp_init();
         }
 

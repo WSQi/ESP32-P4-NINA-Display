@@ -918,6 +918,19 @@ static const char *part_of_day_words(int hour) {
 
 /* ── Timer callback ──────────────────────────────────────────────────── */
 
+/** Next tick delay: every second until SNTP has set the clock, then align to
+ *  the next minute (or to the round face's sweep period). */
+static uint32_t clock_next_period_ms(time_t now, const struct tm *tm_now) {
+    if (clock_round_tick_ms) return clock_round_tick_ms;
+    /* Cold boot shows 12:00 until SNTP sets the system time. Keep polling at
+     * 1 Hz so the face catches up as soon as the sync lands instead of
+     * sleeping until the next boot-minute boundary. */
+    if (now < 1700000000) return 1000;
+    uint32_t ms_to_next_min = (uint32_t)(60 - tm_now->tm_sec) * 1000;
+    if (ms_to_next_min < 1000) ms_to_next_min = 60000;  /* Just ticked, wait full minute */
+    return ms_to_next_min;
+}
+
 static void clock_timer_cb(lv_timer_t *timer) {
     (void)timer;
     clock_page_update();
@@ -928,11 +941,7 @@ static void clock_timer_cb(lv_timer_t *timer) {
     time_t now = time(NULL);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
-    uint32_t ms_to_next_min = (uint32_t)(60 - tm_now.tm_sec) * 1000;
-    if (ms_to_next_min < 1000) ms_to_next_min = 60000;  /* Just ticked, wait full minute */
-    /* A round face that sweeps seconds (Classic) ticks every second instead. */
-    lv_timer_set_period(clock_timer, clock_round_tick_ms ? clock_round_tick_ms
-                                                         : ms_to_next_min);
+    lv_timer_set_period(clock_timer, clock_next_period_ms(now, &tm_now));
 }
 
 /**
@@ -945,8 +954,7 @@ static void create_clock_timer(void) {
     time_t t0 = time(NULL);
     struct tm tm0;
     localtime_r(&t0, &tm0);
-    uint32_t init_ms = (uint32_t)(60 - tm0.tm_sec) * 1000;
-    if (init_ms < 1000) init_ms = 60000;
+    uint32_t init_ms = clock_next_period_ms(t0, &tm0);
 
     clock_timer = lv_timer_create(clock_timer_cb, init_ms, NULL);
     lv_timer_set_repeat_count(clock_timer, -1);
@@ -4293,9 +4301,7 @@ void clock_page_on_show(void) {
         time_t now = time(NULL);
         struct tm tm_now;
         localtime_r(&now, &tm_now);
-        uint32_t ms_to_next_min = (uint32_t)(60 - tm_now.tm_sec) * 1000;
-        if (ms_to_next_min < 1000) ms_to_next_min = 60000;
-        lv_timer_set_period(clock_timer, ms_to_next_min);
+        lv_timer_set_period(clock_timer, clock_next_period_ms(now, &tm_now));
         lv_timer_resume(clock_timer);
         lv_timer_ready(clock_timer);  /* Immediate refresh on show */
     }
