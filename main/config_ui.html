@@ -4849,6 +4849,7 @@
             if(j.success){
               showToast('Spotify connected!','success');
               updateSpotifyStatus();
+              if(typeof spotifyRefreshAccounts==='function') spotifyRefreshAccounts();
               $('spotifyPasteDiv').style.display='none';
               $('spotifyPasteUrl').value='';
             } else showToast('Token exchange failed: '+(j.error||'unknown'),'error');

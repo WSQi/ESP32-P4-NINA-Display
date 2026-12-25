@@ -173,13 +173,38 @@ void spotify_presence_init(void) {
     if (s_slot_count > (int)(sizeof(s_slots) / sizeof(s_slots[0]))) {
         s_slot_count = (int)(sizeof(s_slots) / sizeof(s_slots[0]));
     }
+    int recover_to = -1;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     memset(s_slots, 0, sizeof(s_slots));
     load_all_locked();
     s_suspended = false;
     s_force_poll = true;
     s_last_poll_ms = 0;
+    /* A restored active slot can point at an empty/logged-out slot (for
+     * example after selecting an unlinked slot to add an account and then
+     * rebooting). The poll loop only runs when the active slot has tokens, so
+     * pick an authorized slot now; presence reconciliation takes over on the
+     * next poll. */
+    int active = spotify_auth_get_active_slot();
+    if (active < 0 || active >= s_slot_count || !s_slots[active].authorized) {
+        for (int i = 0; i < s_slot_count; i++) {
+            if (s_slots[i].authorized) {
+                recover_to = i;
+                break;
+            }
+        }
+    }
     xSemaphoreGive(s_mutex);
+    if (recover_to >= 0) {
+        esp_err_t err = spotify_auth_switch_slot(recover_to);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "Recovered active Spotify account to authorized slot %d",
+                     recover_to);
+        } else {
+            ESP_LOGW(TAG, "Could not recover Spotify account slot: %s",
+                     esp_err_to_name(err));
+        }
+    }
     ESP_LOGI(TAG, "Spotify presence gate initialized (bound=%d)",
              s_any_bound ? 1 : 0);
 }
@@ -232,7 +257,6 @@ bool spotify_presence_has_bindings(void) {
 
 bool spotify_presence_needs_poll(void) {
     if (!s_mutex) return false;
-    if (spotify_auth_get_state() != SPOTIFY_AUTH_AUTHORIZED) return false;
     if (!app_config_get()->spotify_enabled) return false;
 
     bool force;
@@ -245,6 +269,13 @@ bool spotify_presence_needs_poll(void) {
     xSemaphoreGive(s_mutex);
 
     if (!any) return false;
+    /* An expired/invalid active token (ERROR) can be rescued by switching to
+     * another eligible bound account, so keep presence polling alive for it.
+     * NONE is left alone while an unlinked slot is being used for OAuth. */
+    spotify_auth_state_t state = spotify_auth_get_state();
+    if (state != SPOTIFY_AUTH_AUTHORIZED && state != SPOTIFY_AUTH_ERROR) {
+        return false;
+    }
     if (force) return true;
     /* Poll whenever any account is bound. Inactive bound slots need fresh
      * states for the admin UI and for validating a manual account switch, even
@@ -369,6 +400,15 @@ void spotify_presence_poll(void) {
     bool may_switch = (active >= 0 && active < s_slot_count)
                           ? may_switch_away_locked(&s_slots[active], now)
                           : true;
+    /* If the active account's stored token was rejected (invalid_grant), its
+     * presence being home must not keep it pinned as eligible: allow the
+     * normal decision to pick another eligible account instead. */
+    if (spotify_auth_get_state() == SPOTIFY_AUTH_ERROR) {
+        if (active >= 0 && active < s_slot_count) {
+            snaps[active].authorized = false;
+        }
+        may_switch = true;
+    }
     spotify_presence_decision_t decision;
     spotify_presence_decide(active, snaps, s_slot_count, may_switch, &decision);
     int switch_to = decision.switch_to;

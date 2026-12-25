@@ -1039,7 +1039,15 @@ void spotify_poll_task(void *arg)
         }
 
         app_config_t *cfg = app_config_get();
-        if (!cfg->spotify_enabled || spotify_auth_get_state() != SPOTIFY_AUTH_AUTHORIZED) {
+        spotify_auth_state_t auth_state = spotify_auth_get_state();
+        /* A rejected active token (ERROR) can still recover through a presence
+         * switch to another eligible bound account; keep the loop alive so the
+         * presence gate gets a chance to run on a safe/active page. */
+        bool presence_rescue = cfg->spotify_enabled &&
+                               auth_state == SPOTIFY_AUTH_ERROR &&
+                               spotify_presence_has_bindings();
+        if (!cfg->spotify_enabled ||
+            (auth_state != SPOTIFY_AUTH_AUTHORIZED && !presence_rescue)) {
             /* Push the current setup/connection status to the UI so it updates
              * live (e.g. when the user links the account or a token error
              * occurs). Cheap — just sets label text. */

@@ -32,6 +32,7 @@ typedef struct {
 static app_config_t g_cfg;
 static mock_slot_t g_slots[SLOTS];
 static int g_active;
+static spotify_auth_state_t g_auth_state;
 static int g_switch_calls;
 static int g_fetch_calls;
 
@@ -42,6 +43,7 @@ static void reset_mocks(void) {
     strncpy(g_cfg.ha_base_url, "http://ha.local:8123", sizeof(g_cfg.ha_base_url) - 1);
     strncpy(g_cfg.ha_token, "test-token", sizeof(g_cfg.ha_token) - 1);
     g_active = 0;
+    g_auth_state = SPOTIFY_AUTH_AUTHORIZED;
     g_switch_calls = 0;
     g_fetch_calls = 0;
     for (int i = 0; i < SLOTS; i++) {
@@ -58,7 +60,7 @@ app_config_t *app_config_get(void) { return &g_cfg; }
 /* ── Spotify auth mocks ──────────────────────────────────────────────── */
 int spotify_auth_account_count(void) { return SLOTS; }
 int spotify_auth_get_active_slot(void) { return g_active; }
-spotify_auth_state_t spotify_auth_get_state(void) { return SPOTIFY_AUTH_AUTHORIZED; }
+spotify_auth_state_t spotify_auth_get_state(void) { return g_auth_state; }
 
 bool spotify_auth_slot_authorized(int slot) {
     return slot >= 0 && slot < SLOTS && g_slots[slot].authorized;
@@ -75,6 +77,7 @@ bool spotify_auth_get_slot_presence(int slot, char *entity, size_t entity_len,
 esp_err_t spotify_auth_switch_slot(int slot) {
     if (slot < 0 || slot >= SLOTS) return ESP_ERR_INVALID_ARG;
     g_active = slot;
+    g_auth_state = SPOTIFY_AUTH_AUTHORIZED;
     g_switch_calls++;
     return ESP_OK;
 }
@@ -157,7 +160,18 @@ int main(void) {
     /* Bind slot 0 to a person and slot 1 to another; slot 2 stays unbound. */
     bind_slot(0, "person.a");
     bind_slot(1, "person.b");
+
+    /* Boot with the active slot stranded on an unlinked slot; init must pick
+     * an authorized slot so presence polling can run. */
+    g_slots[2].authorized = false;
+    g_active = 2;
     spotify_presence_init();
+    expect(g_active == 0, "init recovers stranded unlinked active slot");
+    expect(g_switch_calls == 1, "init recovery switched once");
+    g_slots[2].authorized = true;
+    g_switch_calls = 0;
+    spotify_presence_reset();
+
     expect(spotify_presence_has_bindings(), "bindings loaded");
     expect(!spotify_presence_account_active(), "bound active starts paused until sampled");
 
@@ -242,6 +256,29 @@ int main(void) {
     poll();
     advance_ms(31000);
     expect(spotify_presence_needs_poll(), "bound inactive slot still needs polling");
+
+    /* 10. A rejected active token still gets a presence poll so another
+     *     eligible account can rescue playback. */
+    bind_slot(0, "person.a");
+    bind_slot(1, "person.b");
+    g_slots[2].authorized = false;
+    g_active = 0;
+    g_auth_state = SPOTIFY_AUTH_ERROR;
+    set_state(0, "home");
+    set_state(1, "home");
+    expect(spotify_presence_needs_poll(), "ERROR state keeps polling when bound");
+    poll();
+    expect(g_active == 1, "rejected active token switches to eligible account");
+    expect(g_auth_state == SPOTIFY_AUTH_AUTHORIZED, "switch restores authorization");
+    expect(spotify_presence_account_active(), "rescued account active");
+    expect(!spotify_presence_is_suspended(), "rescue clears suspended");
+
+    /* 11. While an unlinked slot is selected for OAuth the poller stays idle
+     *     so the login target is not switched away mid-flow. */
+    g_auth_state = SPOTIFY_AUTH_NONE;
+    spotify_presence_request_refresh();
+    expect(!spotify_presence_needs_poll(), "NONE stays idle during OAuth");
+    g_auth_state = SPOTIFY_AUTH_AUTHORIZED;
 
     puts("test_spotify_presence_state: all checks passed");
     return 0;
